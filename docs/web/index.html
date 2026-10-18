@@ -328,6 +328,88 @@
             font-size: 1.05rem;
         }
 
+        .storage-layout {
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+            align-items: start;
+        }
+
+        .storage-diagram {
+            width: 100%;
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            background: #fbfffc;
+            padding: 0.75rem;
+        }
+
+        .storage-diagram svg {
+            width: 100%;
+            height: auto;
+            display: block;
+        }
+
+        .diagram-legend {
+            margin-top: 0.7rem;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.55rem;
+        }
+
+        .legend-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.45rem;
+            border: 1px solid #dbe9de;
+            border-radius: 999px;
+            background: #ffffff;
+            padding: 0.28rem 0.62rem;
+            font-family: "IBM Plex Mono", "Consolas", monospace;
+            font-size: 0.78rem;
+            color: #254837;
+        }
+
+        .legend-swatch {
+            width: 1.2rem;
+            height: 0;
+            border-top-width: 3px;
+            border-top-style: solid;
+        }
+
+        .legend-swatch.read {
+            border-top-color: #1e7a55;
+        }
+
+        .legend-swatch.write {
+            border-top-color: #185f96;
+        }
+
+        .legend-swatch.fallback {
+            border-top-color: #b5750a;
+        }
+
+        .storage-notes {
+            width: 100%;
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            background: var(--paper);
+            padding: 1rem;
+        }
+
+        .storage-notes h3 {
+            font-size: 1rem;
+            margin-bottom: 0.6rem;
+            color: #114738;
+        }
+
+        .storage-notes ul {
+            margin: 0;
+            padding-left: 1rem;
+            color: #1d3b2b;
+            line-height: 1.5;
+            font-size: 0.93rem;
+        }
+
         .cta {
             margin-top: 2.2rem;
             border-radius: var(--radius);
@@ -496,6 +578,111 @@
         </section>
 
         <section class="section" style="--delay: .14s;">
+            <h2>Copy-on-Write Disk Flow</h2>
+            <p class="section-sub">kube-vm boots from an immutable base disk while persisting mutations in a writable
+                CoW overlay.</p>
+            <div class="storage-layout" aria-label="Base and CoW disk access flow">
+                <div class="storage-diagram">
+                    <svg viewBox="0 0 980 420" role="img"
+                        aria-label="Diagram of read and write path between VM, CoW disk, and base disk">
+                        <defs>
+                            <marker id="arrowGreen" markerWidth="7" markerHeight="6" refX="6" refY="3" orient="auto">
+                                <path d="M0,0 L7,3 L0,6 Z" fill="#1e7a55"></path>
+                            </marker>
+                            <marker id="arrowAmber" markerWidth="7" markerHeight="6" refX="6" refY="3" orient="auto">
+                                <path d="M0,0 L7,3 L0,6 Z" fill="#b5750a"></path>
+                            </marker>
+                            <marker id="arrowBlue" markerWidth="7" markerHeight="6" refX="6" refY="3" orient="auto">
+                                <path d="M0,0 L7,3 L0,6 Z" fill="#185f96"></path>
+                            </marker>
+                        </defs>
+
+                        <rect x="30" y="30" width="210" height="150" rx="14" fill="#edf8f0" stroke="#9fceb1"
+                            stroke-width="2"></rect>
+                        <text x="135" y="78" text-anchor="middle" font-size="21" fill="#114738"
+                            font-family="Space Grotesk">Guest VM</text>
+                        <text x="135" y="112" text-anchor="middle" font-size="15" fill="#2d5946"
+                            font-family="IBM Plex Mono">filesystem I/O</text>
+
+                        <rect x="390" y="30" width="210" height="150" rx="14" fill="#e6f6ff" stroke="#87c7ea"
+                            stroke-width="2"></rect>
+                        <text x="495" y="74" text-anchor="middle" font-size="21" fill="#16496f"
+                            font-family="Space Grotesk">CoW Disk Overlay</text>
+                        <text x="495" y="108" text-anchor="middle" font-size="15" fill="#2f5873"
+                            font-family="IBM Plex Mono">updated blocks</text>
+                        <text x="495" y="134" text-anchor="middle" font-size="15" fill="#2f5873"
+                            font-family="IBM Plex Mono">writes land here</text>
+
+                        <rect x="740" y="30" width="210" height="150" rx="14" fill="#fff7e8" stroke="#f1cc87"
+                            stroke-width="2"></rect>
+                        <text x="845" y="74" text-anchor="middle" font-size="21" fill="#77520f"
+                            font-family="Space Grotesk">Base Disk</text>
+                        <text x="845" y="108" text-anchor="middle" font-size="15" fill="#7a5a1f"
+                            font-family="IBM Plex Mono">immutable image</text>
+                        <text x="845" y="134" text-anchor="middle" font-size="15" fill="#7a5a1f"
+                            font-family="IBM Plex Mono">original blocks</text>
+
+                        <line x1="242" y1="74" x2="384" y2="74" stroke="#1e7a55" stroke-width="3"
+                            marker-end="url(#arrowGreen)"></line>
+                        <text x="313" y="58" text-anchor="middle" font-size="12" fill="#1e7a55"
+                            font-family="IBM Plex Mono">read request</text>
+
+                        <line x1="242" y1="118" x2="384" y2="118" stroke="#185f96" stroke-width="3"
+                            marker-end="url(#arrowBlue)"></line>
+                        <text x="313" y="138" text-anchor="middle" font-size="12" fill="#185f96"
+                            font-family="IBM Plex Mono">write request</text>
+
+                        <line x1="602" y1="74" x2="736" y2="74" stroke="#b5750a" stroke-width="3"
+                            marker-end="url(#arrowAmber)"></line>
+                        <text x="669" y="58" text-anchor="middle" font-size="12" fill="#9a690f"
+                            font-family="IBM Plex Mono">read miss</text>
+
+                        <line x1="740" y1="118" x2="606" y2="118" stroke="#b5750a" stroke-width="3"
+                            marker-end="url(#arrowAmber)"></line>
+                        <text x="673" y="138" text-anchor="middle" font-size="12" fill="#9a690f"
+                            font-family="IBM Plex Mono">fallback data</text>
+
+                        <line x1="390" y1="162" x2="242" y2="162" stroke="#1e7a55" stroke-width="3"
+                            marker-end="url(#arrowGreen)"></line>
+                        <text x="316" y="182" text-anchor="middle" font-size="12" fill="#1e7a55"
+                            font-family="IBM Plex Mono">read hit returned</text>
+
+                        <rect x="30" y="238" width="920" height="152" rx="12" fill="#f6fbf7" stroke="#d4e9db"
+                            stroke-width="2"></rect>
+                        <text x="50" y="270" font-size="18" fill="#124532" font-family="Space Grotesk">Read Resolution
+                            Logic</text>
+                        <text x="50" y="300" font-size="15" fill="#2d5946" font-family="IBM Plex Mono">1) VM issues
+                            read(block=N) -> check CoW overlay first.</text>
+                        <text x="50" y="326" font-size="15" fill="#2d5946" font-family="IBM Plex Mono">2) If block N
+                            exists in CoW, return updated data from CoW.</text>
+                        <text x="50" y="352" font-size="15" fill="#2d5946" font-family="IBM Plex Mono">3) If block N is
+                            not in CoW, read original data from base disk.</text>
+                        <text x="50" y="378" font-size="15" fill="#2d5946" font-family="IBM Plex Mono">4) All writes
+                            create/update block N in CoW; base disk remains unchanged.</text>
+                    </svg>
+                    <div class="diagram-legend" aria-label="Diagram legend">
+                        <span class="legend-item"><span class="legend-swatch read" aria-hidden="true"></span>Read
+                            path</span>
+                        <span class="legend-item"><span class="legend-swatch write" aria-hidden="true"></span>Write
+                            path</span>
+                        <span class="legend-item"><span class="legend-swatch fallback"
+                                aria-hidden="true"></span>Fallback path</span>
+                    </div>
+                </div>
+                <aside class="storage-notes">
+                    <h3>What This Enables</h3>
+                    <ul>
+                        <li>One shared base image can boot many VMs without duplication.</li>
+                        <li>Write amplification is isolated to the CoW disk per VM instance.</li>
+                        <li>Unchanged blocks are still read from the base disk for efficiency.</li>
+                        <li>Changed blocks are read from CoW, giving each VM isolated state.</li>
+                        <li>You can discard or snapshot overlays without modifying the base image.</li>
+                    </ul>
+                </aside>
+            </div>
+        </section>
+
+        <section class="section" style="--delay: .14s;">
             <h2>CLI Workflow</h2>
             <p class="section-sub">The kube-vm CLI is designed for scriptability and repeatable VM lifecycle automation.
             </p>
@@ -525,6 +712,34 @@
             </div>
         </section>
 
+        <section class="section" style="--delay: .17s;">
+            <h2>VM Image Build Pipeline</h2>
+            <p class="section-sub">kube-vm images can be assembled from Dockerfiles and container builds, then exported as raw VM disk files for fast, repeatable provisioning.</p>
+            <div class="grid">
+                <article class="card">
+                    <h3>Dockerfile as Source of Truth</h3>
+                    <p>Define packages, system configuration, and bootstrap assets in Dockerfiles so image construction stays versioned and reviewable.</p>
+                </article>
+                <article class="card">
+                    <h3>Container Build Stage</h3>
+                    <p>Build the root filesystem in a containerized environment to make image creation deterministic across developer machines and CI runners.</p>
+                </article>
+                <article class="card">
+                    <h3>Raw Disk Output</h3>
+                    <p>Convert the resulting filesystem artifact into raw disk images that kube-vm can boot directly as base disks or templates.</p>
+                </article>
+            </div>
+            <div class="flow" aria-label="Image build flow">
+                <span class="step">Dockerfile definition</span>
+                <span class="arrow">→</span>
+                <span class="step">Containerized build</span>
+                <span class="arrow">→</span>
+                <span class="step">Raw disk export</span>
+                <span class="arrow">→</span>
+                <span class="step">Repeatable VM boot images</span>
+            </div>
+        </section>
+
         <section class="section" style="--delay: .2s;">
             <h2>WebUI Experience</h2>
             <p class="section-sub">Browser-based VM operations and console tooling when you want observability without
@@ -548,12 +763,16 @@
 
         <section class="section" style="--delay: .26s;">
             <h2>Animated Startup Terminal</h2>
-            <p class="section-sub">Interactive CLI demos: fast Ubuntu boot, template discovery, and detached lifecycle with pause/resume networking behavior.
+            <p class="section-sub">Interactive CLI demos: fast Ubuntu boot, template discovery, and detached lifecycle
+                with pause/resume networking behavior.
             </p>
             <div class="terminal-tabs" role="tablist" aria-label="Console demo scenarios">
-                <button class="terminal-tab active" role="tab" aria-selected="true" aria-controls="terminalBody" data-scenario="boot">Fast Ubuntu Boot</button>
-                <button class="terminal-tab" role="tab" aria-selected="false" aria-controls="terminalBody" data-scenario="templates">Templates and Start</button>
-                <button class="terminal-tab" role="tab" aria-selected="false" aria-controls="terminalBody" data-scenario="detached">Detached, List, Pause/Resume</button>
+                <button class="terminal-tab active" role="tab" aria-selected="true" aria-controls="terminalBody"
+                    data-scenario="boot">Fast Ubuntu Boot</button>
+                <button class="terminal-tab" role="tab" aria-selected="false" aria-controls="terminalBody"
+                    data-scenario="templates">Templates and Start</button>
+                <button class="terminal-tab" role="tab" aria-selected="false" aria-controls="terminalBody"
+                    data-scenario="detached">Detached, List, Pause/Resume</button>
             </div>
             <div class="terminal-shell" role="region" aria-label="Animated terminal output">
                 <div class="terminal-head">
