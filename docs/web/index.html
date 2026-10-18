@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>kube-vm.io | Lightweight Kubernetes VMs</title>
+    <meta name="description"
+        content="kube-vm combines KVM performance with a practical CLI and browser-based WebUI for local clusters, snapshots, networking, and observability." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+        href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
+        rel="stylesheet" />
+    <style>
+        :root {
+            --bg: #f2f7f2;
+            --paper: #ffffff;
+            --ink: #112015;
+            --muted: #405b46;
+            --brand: #146356;
+            --brand-2: #2e8f4e;
+            --accent: #f59e0b;
+            --line: #dce9dd;
+            --terminal-bg: #09120d;
+            --terminal-ink: #cbf3d4;
+            --terminal-dim: #7db693;
+            --shadow: 0 18px 60px rgba(15, 54, 31, 0.14);
+            --radius: 18px;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        html,
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: "Space Grotesk", "Segoe UI", sans-serif;
+            background:
+                radial-gradient(circle at 15% -10%, rgba(46, 143, 78, 0.18) 0, rgba(46, 143, 78, 0) 45%),
+                radial-gradient(circle at 85% 120%, rgba(245, 158, 11, 0.16) 0, rgba(245, 158, 11, 0) 40%),
+                var(--bg);
+            color: var(--ink);
+            min-height: 100%;
+        }
+
+        .page-wrap {
+            width: min(1120px, 92vw);
+            margin: 0 auto;
+            padding: 2.2rem 0 4rem;
+        }
+
+        .hero {
+            position: relative;
+            border-radius: calc(var(--radius) + 10px);
+            overflow: hidden;
+            background:
+                linear-gradient(160deg, rgba(20, 99, 86, 0.98), rgba(9, 53, 45, 0.96)),
+                repeating-linear-gradient(120deg, rgba(255, 255, 255, 0.08) 0, rgba(255, 255, 255, 0.08) 2px, transparent 2px, transparent 14px);
+            color: #f7fff9;
+            padding: 2.8rem;
+            box-shadow: var(--shadow);
+            transform: translateY(14px);
+            opacity: 0;
+            animation: heroIn 850ms cubic-bezier(.2, .8, .2, 1) forwards;
+        }
+
+        .hero::after {
+            content: "";
+            position: absolute;
+            width: 360px;
+            height: 360px;
+            top: -120px;
+            right: -120px;
+            border-radius: 50%;
+            background: radial-gradient(circle, rgba(245, 158, 11, 0.5), rgba(245, 158, 11, 0));
+            pointer-events: none;
+        }
+
+        .brand-tag {
+            display: inline-block;
+            padding: 0.34rem 0.7rem;
+            font-size: 0.82rem;
+            letter-spacing: 0.08em;
+            border: 1px solid rgba(255, 255, 255, 0.4);
+            border-radius: 999px;
+            text-transform: uppercase;
+            margin-bottom: 1.2rem;
+        }
+
+        h1,
+        h2,
+        h3 {
+            margin: 0;
+            line-height: 1.1;
+        }
+
+        h1 {
+            font-size: clamp(2.05rem, 5vw, 3.4rem);
+            max-width: 14ch;
+            letter-spacing: -0.015em;
+        }
+
+        .hero p {
+            margin-top: 1rem;
+            max-width: 62ch;
+            color: rgba(245, 255, 248, 0.92);
+            font-size: 1.03rem;
+            line-height: 1.55;
+        }
+
+        .hero-metrics {
+            margin-top: 1.6rem;
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.75rem;
+        }
+
+        .metric {
+            border: 1px solid rgba(255, 255, 255, 0.26);
+            border-radius: 14px;
+            padding: 0.8rem;
+            backdrop-filter: blur(2px);
+            background: rgba(255, 255, 255, 0.08);
+        }
+
+        .metric b {
+            font-size: 1.2rem;
+            display: block;
+            margin-bottom: 0.2rem;
+        }
+
+        .section {
+            margin-top: 2.2rem;
+            padding: 1.45rem;
+            border: 1px solid var(--line);
+            border-radius: var(--radius);
+            background: rgba(255, 255, 255, 0.8);
+            backdrop-filter: blur(2px);
+            box-shadow: 0 8px 30px rgba(9, 43, 27, 0.06);
+            opacity: 0;
+            transform: translateY(14px);
+            animation: liftIn 700ms ease forwards;
+            animation-delay: var(--delay, 0s);
+        }
+
+        .section h2 {
+            font-size: clamp(1.4rem, 2.5vw, 1.9rem);
+            margin-bottom: 0.35rem;
+            color: #0f3f31;
+        }
+
+        .section-sub {
+            margin: 0 0 1.2rem;
+            color: var(--muted);
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.95rem;
+        }
+
+        .card {
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            padding: 1rem;
+            background: var(--paper);
+            transition: transform 180ms ease, box-shadow 180ms ease;
+        }
+
+        .card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 10px 24px rgba(18, 54, 32, 0.1);
+        }
+
+        .card h3 {
+            font-size: 1rem;
+            margin-bottom: 0.5rem;
+            color: #114738;
+        }
+
+        .card p {
+            margin: 0;
+            color: #1d3b2b;
+            line-height: 1.45;
+            font-size: 0.94rem;
+        }
+
+        .terminal-shell {
+            border-radius: 16px;
+            border: 1px solid #203226;
+            overflow: hidden;
+            background: var(--terminal-bg);
+            box-shadow: 0 14px 40px rgba(6, 14, 10, 0.45);
+        }
+
+        .terminal-tabs {
+            width: 100%;
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.5rem;
+            margin-bottom: 0.9rem;
+        }
+
+        .terminal-tab {
+            border: 1px solid #b9d9c3;
+            background: #f6fcf8;
+            color: #1b5137;
+            border-radius: 999px;
+            padding: 0.42rem 0.82rem;
+            width: 100%;
+            text-align: center;
+            font-family: "Space Grotesk", "Segoe UI", sans-serif;
+            font-size: 0.87rem;
+            cursor: pointer;
+            transition: all 180ms ease;
+        }
+
+        .terminal-tab:hover {
+            border-color: #85b59b;
+            transform: translateY(-1px);
+        }
+
+        .terminal-tab.active {
+            background: #154f39;
+            border-color: #154f39;
+            color: #e7fff0;
+            box-shadow: 0 8px 20px rgba(13, 49, 35, 0.25);
+        }
+
+        .terminal-head {
+            display: flex;
+            align-items: center;
+            gap: 0.42rem;
+            padding: 0.75rem 0.9rem;
+            border-bottom: 1px solid #1b2b20;
+            background: #111c15;
+        }
+
+        .dot {
+            width: 0.66rem;
+            height: 0.66rem;
+            border-radius: 50%;
+            background: #2f4f3e;
+        }
+
+        .dot:nth-child(1) {
+            background: #f97316;
+        }
+
+        .dot:nth-child(2) {
+            background: #facc15;
+        }
+
+        .dot:nth-child(3) {
+            background: #34d399;
+        }
+
+        .terminal-title {
+            margin-left: 0.45rem;
+            font-size: 0.8rem;
+            color: #9ec8a8;
+            letter-spacing: 0.03em;
+        }
+
+        .terminal-body {
+            padding: 1rem;
+            min-height: 310px;
+            max-height: 420px;
+            overflow: auto;
+            font-family: "IBM Plex Mono", "Consolas", monospace;
+            font-size: 0.9rem;
+            line-height: 1.45;
+            color: var(--terminal-ink);
+            scrollbar-width: thin;
+            scrollbar-color: #31503d #0e1912;
+        }
+
+        .line {
+            white-space: pre-wrap;
+            margin: 0;
+        }
+
+        .line.dim {
+            color: var(--terminal-dim);
+        }
+
+        .line.cmd {
+            color: #86efac;
+        }
+
+        .line.ok {
+            color: #bbf7d0;
+        }
+
+        .cursor {
+            display: inline-block;
+            width: 0.58rem;
+            height: 1.05em;
+            background: #cbf3d4;
+            vertical-align: text-bottom;
+            margin-left: 0.1rem;
+            animation: blink 850ms steps(1, end) infinite;
+        }
+
+        .flow {
+            margin-top: 1rem;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.6rem;
+            align-items: center;
+            color: #1f563a;
+            font-size: 0.94rem;
+        }
+
+        .flow .step {
+            border: 1px dashed #7cb490;
+            background: #f5fbf6;
+            border-radius: 999px;
+            padding: 0.35rem 0.8rem;
+        }
+
+        .flow .arrow {
+            color: #3f7656;
+            font-size: 1.05rem;
+        }
+
+        .cta {
+            margin-top: 2.2rem;
+            border-radius: var(--radius);
+            background: linear-gradient(135deg, #f4ffd9, #ecf8ed 45%, #d7f7e2);
+            border: 1px solid #cae8d5;
+            padding: 1.45rem;
+            display: grid;
+            grid-template-columns: 1fr auto;
+            gap: 1rem;
+            align-items: center;
+        }
+
+        .cta code {
+            font-family: "IBM Plex Mono", monospace;
+            background: #112015;
+            color: #c9f4d3;
+            padding: 0.6rem 0.85rem;
+            border-radius: 8px;
+            display: inline-block;
+        }
+
+        .cta p {
+            margin: 0.2rem 0 0;
+            color: #355240;
+        }
+
+        .footer {
+            margin-top: 1.8rem;
+            color: #4f6d59;
+            font-size: 0.85rem;
+            text-align: center;
+        }
+
+        @media (max-width: 920px) {
+            .grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .hero-metrics {
+                grid-template-columns: 1fr;
+            }
+
+            .cta {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 640px) {
+            .page-wrap {
+                width: min(1120px, 94vw);
+                padding-top: 1.2rem;
+            }
+
+            .hero {
+                padding: 1.35rem;
+            }
+
+            .section {
+                padding: 1rem;
+            }
+
+            .grid {
+                grid-template-columns: 1fr;
+            }
+
+            .terminal-body {
+                min-height: 270px;
+            }
+
+            .terminal-tabs {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @keyframes blink {
+            0% {
+                opacity: 1;
+            }
+
+            50% {
+                opacity: 0;
+            }
+
+            100% {
+                opacity: 1;
+            }
+        }
+
+        @keyframes heroIn {
+            to {
+                transform: translateY(0);
+                opacity: 1;
+            }
+        }
+
+        @keyframes liftIn {
+            to {
+                transform: translateY(0);
+                opacity: 1;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <main class="page-wrap">
+        <section class="hero">
+            <span class="brand-tag">kube-vm.io</span>
+            <h1>Run Kubernetes-ready virtual machines with speed and control.</h1>
+            <p>
+                kube-vm is a focused VM runtime and toolchain: KVM-backed compute, predictable networking,
+                snapshot support, ergonomic CLI workflows, and an integrated WebUI for control-plane visibility.
+                It natively supports various VirtIO devices, including block, net, console, and vsock.
+            </p>
+            <div class="hero-metrics">
+                <div class="metric">
+                    <b>Fast Boot Paths</b>
+                    Tuned loading and VM orchestration for iterative local development loops.
+                </div>
+                <div class="metric">
+                    <b>CLI + WebUI</b>
+                    Work from shell or browser with a coherent set of VM operations and diagnostics.
+                </div>
+                <div class="metric">
+                    <b>Snapshot-Aware</b>
+                    Capture and restore VM state to speed up repeatable test scenarios.
+                </div>
+            </div>
+        </section>
+
+        <section class="section" style="--delay: .08s;">
+            <h2>Core kube-vm Features</h2>
+            <p class="section-sub">Infrastructure capabilities that make virtualized Kubernetes experimentation
+                practical.</p>
+            <div class="grid">
+                <article class="card">
+                    <h3>KVM Virtualization Engine</h3>
+                    <p>Native Linux virtualization with architecture-aware validation and boot loaders for stable VM
+                        execution.</p>
+                </article>
+                <article class="card">
+                    <h3>Disk and COW Storage</h3>
+                    <p>Base disk layering and copy-on-write behavior for efficient VM provisioning and reduced image
+                        duplication.</p>
+                </article>
+                <article class="card">
+                    <h3>Snapshot and Restore</h3>
+                    <p>Persist VM state and recover quickly for integration tests, debugging checkpoints, and
+                        deterministic demos.</p>
+                </article>
+                <article class="card">
+                    <h3>VirtIO Device Stack</h3>
+                    <p>Block, network, console, MMIO, and queue abstractions to support performant guest I/O behavior.
+                    </p>
+                </article>
+                <article class="card">
+                    <h3>NAT and VM Networking</h3>
+                    <p>Host-side attachment and packet routing support to expose services and maintain predictable
+                        connectivity.</p>
+                </article>
+                <article class="card">
+                    <h3>Resource and Host Stats</h3>
+                    <p>Collect VM and task-level runtime metrics to monitor CPU usage and runtime health.</p>
+                </article>
+            </div>
+        </section>
+
+        <section class="section" style="--delay: .14s;">
+            <h2>CLI Workflow</h2>
+            <p class="section-sub">The kube-vm CLI is designed for scriptability and repeatable VM lifecycle automation.
+            </p>
+            <div class="grid">
+                <article class="card">
+                    <h3>Lifecycle Commands</h3>
+                    <p>Create, start, stop, pause, and inspect VMs quickly from terminal-first workflows.</p>
+                </article>
+                <article class="card">
+                    <h3>Identity and Listing</h3>
+                    <p>UID utilities and list operations simplify tracking active workloads and automation targets.</p>
+                </article>
+                <article class="card">
+                    <h3>Config-Driven VM Specs</h3>
+                    <p>Builder-based configuration for disks, block devices, and snapshot metadata keeps environments
+                        reproducible.</p>
+                </article>
+            </div>
+            <div class="flow" aria-label="CLI flow">
+                <span class="step">Define VM config</span>
+                <span class="arrow">→</span>
+                <span class="step">Launch via kube-vmctl</span>
+                <span class="arrow">→</span>
+                <span class="step">Observe + snapshot</span>
+                <span class="arrow">→</span>
+                <span class="step">Restore for next run</span>
+            </div>
+        </section>
+
+        <section class="section" style="--delay: .2s;">
+            <h2>WebUI Experience</h2>
+            <p class="section-sub">Browser-based VM operations and console tooling when you want observability without
+                leaving the desktop.</p>
+            <div class="grid">
+                <article class="card">
+                    <h3>Frontend and Console Views</h3>
+                    <p>Dedicated UI routes expose VM status surfaces and interactive console features.</p>
+                </article>
+                <article class="card">
+                    <h3>Console Session Management</h3>
+                    <p>Console manager components coordinate stream handling for VM interaction from the browser.</p>
+                </article>
+                <article class="card">
+                    <h3>HTTP Helper Layer</h3>
+                    <p>Lightweight server-side handlers and helper utilities support robust request/response behavior.
+                    </p>
+                </article>
+            </div>
+        </section>
+
+        <section class="section" style="--delay: .26s;">
+            <h2>Animated Startup Terminal</h2>
+            <p class="section-sub">Interactive CLI demos: fast Ubuntu boot, template discovery, and detached lifecycle with pause/resume networking behavior.
+            </p>
+            <div class="terminal-tabs" role="tablist" aria-label="Console demo scenarios">
+                <button class="terminal-tab active" role="tab" aria-selected="true" aria-controls="terminalBody" data-scenario="boot">Fast Ubuntu Boot</button>
+                <button class="terminal-tab" role="tab" aria-selected="false" aria-controls="terminalBody" data-scenario="templates">Templates and Start</button>
+                <button class="terminal-tab" role="tab" aria-selected="false" aria-controls="terminalBody" data-scenario="detached">Detached, List, Pause/Resume</button>
+            </div>
+            <div class="terminal-shell" role="region" aria-label="Animated terminal output">
+                <div class="terminal-head">
+                    <span class="dot"></span>
+                    <span class="dot"></span>
+                    <span class="dot"></span>
+                    <span class="terminal-title" id="terminalTitle">terminal • kube-vmctl start dev-node-01</span>
+                </div>
+                <div class="terminal-body" id="terminalBody"></div>
+            </div>
+        </section>
+
+        <section class="cta">
+            <div>
+                <h2>Start experimenting in minutes.</h2>
+                <p>Use the CLI to boot your first VM, then open the WebUI for live interaction and console visibility.
+                </p>
+            </div>
+            <code>kube-vmctl start dev-node-01 --cpus 2 --memory 4096</code>
+        </section>
+
+        <p class="footer">kube-vm.io • KVM-powered Kubernetes virtualization with CLI and WebUI parity.</p>
+    </main>
+
+    <script>
+        const terminalBody = document.getElementById("terminalBody");
+        const terminalTitle = document.getElementById("terminalTitle");
+        const tabButtons = Array.from(document.querySelectorAll(".terminal-tab"));
+
+        const scenarios = {
+            boot: {
+                title: "terminal • kube-vmctl start dev-node-01",
+                lines: [
+                    { text: "$ kube-vmctl start dev-node-01 --cpus 2 --memory 4096 --disk ./disks/kube-vm-disk.img_v.31", cls: "line cmd", at: 0 },
+                    { text: "", cls: "line", at: 20 },
+                    { text: "[kube-vmctl] launching ubuntu guest image...", cls: "line dim", at: 40 },
+                    { text: "[kube-vmctl] kvm: vcpus=2 memory=4096MB virtio=block,net,console,vsock", cls: "line dim", at: 60 },
+                    { text: "[    0.000000] Linux version 6.8.0-kubevm (gcc 13.2.0) #1 SMP PREEMPT_DYNAMIC", cls: "line", at: 80 },
+                    { text: "[    0.031902] BIOS-provided physical RAM map:", cls: "line", at: 110 },
+                    { text: "[    0.109774] Kernel command line: console=ttyS0 root=/dev/vda1 rw", cls: "line", at: 140 },
+                    { text: "[    0.192610] virtio_blk virtio0: [vda] 83886080 512-byte logical blocks", cls: "line", at: 180 },
+                    { text: "[    0.254303] EXT4-fs (vda1): mounted filesystem with ordered data mode", cls: "line", at: 220 },
+                    { text: "[    0.312488] systemd[1]: Started udev Kernel Device Manager.", cls: "line", at: 260 },
+                    { text: "[    0.368944] systemd[1]: Reached target Network.", cls: "line", at: 300 },
+                    { text: "[    0.420157] cloud-init[612]: Cloud-init v.24.1 running 'init'", cls: "line", at: 340 },
+                    { text: "[    0.462340] cloud-init[612]: Applied kube-vm node bootstrap", cls: "line", at: 380 },
+                    { text: "[    0.499811] kubelet.service: Active: active (running)", cls: "line ok", at: 420 },
+                    { text: "", cls: "line", at: 450 },
+                    { text: "Ubuntu 24.04 LTS dev-node-01 ttyS0", cls: "line ok", at: 475 },
+                    { text: "dev-node-01 login:", cls: "line cmd", at: 500 }
+                ]
+            },
+            templates: {
+                title: "terminal • kube-vmctl templates",
+                lines: [
+                    { text: "$ kube-vmctl templates", cls: "line cmd", at: 0 },
+                    { text: "", cls: "line", at: 160 },
+                    { text: "NAME         OS        K8S    CPUS  MEMORY  DISK", cls: "line dim", at: 320 },
+                    { text: "tiny         ubuntu    no     1     1024MB  8G", cls: "line", at: 520 },
+                    { text: "k8s          ubuntu    yes    2     4096MB  40G", cls: "line ok", at: 680 },
+                    { text: "build-agent  ubuntu    no     4     8192MB  60G", cls: "line", at: 840 },
+                    { text: "", cls: "line", at: 1000 },
+                    { text: "$ kube-vmctl start demo-k8s-01 --template k8s", cls: "line cmd", at: 1240 },
+                    { text: "[kube-vmctl] applying template 'k8s'", cls: "line dim", at: 1560 },
+                    { text: "[kube-vmctl] vm demo-k8s-01 started", cls: "line ok", at: 1840 },
+                    { text: "[kube-vmctl] control plane bootstrap: in progress", cls: "line dim", at: 2080 },
+                    { text: "$", cls: "line cmd", at: 2360 }
+                ]
+            },
+            detached: {
+                title: "terminal • detached lifecycle demo",
+                lines: [
+                    { text: "$ kube-vmctl start net-demo-01 --template k8s --detach", cls: "line cmd", at: 0 },
+                    { text: "[kube-vmctl] started net-demo-01 in detached mode", cls: "line ok", at: 300 },
+                    { text: "", cls: "line", at: 440 },
+                    { text: "$ kube-vmctl list", cls: "line cmd", at: 680 },
+                    { text: "NAME         STATUS   IP            TEMPLATE", cls: "line dim", at: 1000 },
+                    { text: "net-demo-01  running  10.42.0.23    k8s", cls: "line ok", at: 1240 },
+                    { text: "", cls: "line", at: 1480 },
+                    { text: "$ ping -c 4 -W 1 10.42.0.23", cls: "line cmd", at: 1720 },
+                    { text: "64 bytes from 10.42.0.23: icmp_seq=1 ttl=64 time=0.47 ms", cls: "line", at: 1960 },
+                    { text: "64 bytes from 10.42.0.23: icmp_seq=2 ttl=64 time=0.44 ms", cls: "line", at: 2360 },
+                    { text: "64 bytes from 10.42.0.23: icmp_seq=3 ttl=64 time=0.46 ms", cls: "line", at: 2760 },
+                    { text: "64 bytes from 10.42.0.23: icmp_seq=4 ttl=64 time=0.45 ms", cls: "line", at: 3160 },
+                    { text: "--- 10.42.0.23 ping statistics ---", cls: "line dim", at: 3560 },
+                    { text: "4 packets transmitted, 4 received, 0% packet loss, time 2001ms", cls: "line", at: 3760 },
+                    { text: "", cls: "line", at: 3920 },
+                    { text: "$ kube-vmctl pause net-demo-01", cls: "line cmd", at: 4100 },
+                    { text: "[kube-vmctl] vm net-demo-01 paused", cls: "line dim", at: 4360 },
+                    { text: "$ ping -c 2 -W 1 10.42.0.23", cls: "line cmd", at: 4600 },
+                    { text: "Request timeout for icmp_seq 1", cls: "line", at: 4920 },
+                    { text: "Request timeout for icmp_seq 2", cls: "line", at: 5280 },
+                    { text: "2 packets transmitted, 0 received, 100% packet loss", cls: "line", at: 5560 },
+                    { text: "", cls: "line", at: 5760 },
+                    { text: "$ kube-vmctl resume net-demo-01", cls: "line cmd", at: 5940 },
+                    { text: "[kube-vmctl] vm net-demo-01 resumed", cls: "line ok", at: 6200 },
+                    { text: "$ ping -c 2 -W 1 10.42.0.23", cls: "line cmd", at: 6480 },
+                    { text: "64 bytes from 10.42.0.23: icmp_seq=1 ttl=64 time=0.48 ms", cls: "line", at: 6840 },
+                    { text: "64 bytes from 10.42.0.23: icmp_seq=2 ttl=64 time=0.43 ms", cls: "line", at: 7200 },
+                    { text: "2 packets transmitted, 2 received, 0% packet loss", cls: "line ok", at: 7480 },
+                    { text: "$", cls: "line cmd", at: 7720 }
+                ]
+            }
+        };
+
+        let activeScenario = "boot";
+        let playToken = 0;
+
+        function appendLineElement(className) {
+            const p = document.createElement("p");
+            p.className = className;
+            terminalBody.appendChild(p);
+            return p;
+        }
+
+        function wait(ms) {
+            return new Promise((resolve) => setTimeout(resolve, ms));
+        }
+
+        function updateTabState() {
+            for (const button of tabButtons) {
+                const isActive = button.dataset.scenario === activeScenario;
+                button.classList.toggle("active", isActive);
+                button.setAttribute("aria-selected", isActive ? "true" : "false");
+            }
+        }
+
+        async function playTerminal() {
+            const token = ++playToken;
+            const scenario = scenarios[activeScenario];
+            terminalBody.textContent = "";
+            terminalTitle.textContent = scenario.title;
+
+            let lastAt = 0;
+            for (const entry of scenario.lines) {
+                if (token !== playToken) {
+                    return;
+                }
+                await wait(Math.max(0, entry.at - lastAt));
+                if (token !== playToken) {
+                    return;
+                }
+                const row = appendLineElement(entry.cls);
+                row.textContent = entry.text;
+                terminalBody.scrollTop = terminalBody.scrollHeight;
+                lastAt = entry.at;
+            }
+
+            if (token !== playToken) {
+                return;
+            }
+
+            const cursorLine = appendLineElement("line cmd");
+            cursorLine.textContent = " ";
+            const cursor = document.createElement("span");
+            cursor.className = "cursor";
+            cursorLine.appendChild(cursor);
+
+            // Replay the sequence to keep motion alive for landing-page visitors.
+            await wait(2400);
+            if (token !== playToken) {
+                return;
+            }
+            playTerminal();
+        }
+
+        for (const button of tabButtons) {
+            button.addEventListener("click", () => {
+                activeScenario = button.dataset.scenario;
+                updateTabState();
+                playTerminal();
+            });
+        }
+
+        updateTabState();
+        playTerminal();
+    </script>
+</body>
+
+</html>
