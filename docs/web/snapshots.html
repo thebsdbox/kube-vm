@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pause, checkpoint &amp; restore | kube-vm design</title>
+    <meta name="description" content="How kube-vm pauses vCPUs, quiesces device I/O, saves full version 3 checkpoints with disks, and restores on compatible hosts." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+    <script src="design.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / under the hood</span></a>
+    <div><a href="index.html#contents">All chapters</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">05 / Lifecycle &amp; portability</p>
+        <h1>Stop time. Save the machine. Continue elsewhere.</h1>
+        <p>A pause keeps the VM in host memory. A full checkpoint persists enough CPU, memory, device and disk state to recreate that machine on a compatible Linux/amd64 KVM host.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Table of contents">
+            <h2>Design guide</h2>
+            <ol>
+                <li><a href="boot.html">01 · Kernel boot</a></li>
+                <li><a href="internals.html">02 · vCPUs &amp; virtio</a></li>
+                <li><a href="storage.html">03 · Block &amp; CoW</a></li>
+                <li><a href="networking.html">04 · TAP &amp; NAT</a></li>
+                <li><a href="snapshots.html" aria-current="page">05 · Pause &amp; restore</a></li>
+                <li><a href="switch.html">06 · Layer-2 switching</a></li>
+                <li><a href="images.html">07 · Docker to disk</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article">
+            <section aria-labelledby="capture">
+                <h2 id="capture">A consistent cut across the VM</h2>
+                <p>Copying RAM while a disk request is still changing buffers is not a consistent checkpoint. Saving first pauses the vCPUs, then takes the MMIO bus's exclusive I/O gate, waiting for in-flight handlers and blocking new device access while state is captured.</p>
+                <figure class="explainer">
+                    <div class="diagram" tabindex="0" role="region" aria-label="Scrollable checkpoint lifecycle diagram">
+                        <svg viewBox="0 0 680 350" role="img" aria-labelledby="snap-title snap-desc">
+                            <title id="snap-title">Full checkpoint and restore lifecycle</title>
+                            <desc id="snap-desc">Pause CPUs and quiesce devices on host A, collect memory and device state plus complete disks into two artifacts, transfer both, validate and restore private working disks on host B.</desc>
+                            <path class="wire" d="M180 85H260 M345 125V215 M430 255H500 M580 215V125" />
+                            <path class="signal" data-phase="0" pathLength="100" d="M180 85H260" />
+                            <path class="signal amber" data-phase="1" pathLength="100" d="M345 125V215" />
+                            <path class="signal blue" data-phase="2" pathLength="100" d="M430 255H500" />
+                            <path class="signal" data-phase="3" pathLength="100" d="M580 215V125" />
+                            <g class="node" data-phase="0"><rect x="20" y="40" width="160" height="90" rx="12" /><text x="100" y="75">Host A / VM</text><text x="100" y="100" class="small">pause every vCPU</text></g>
+                            <g class="node" data-phase="0 1"><rect x="260" y="40" width="170" height="90" rx="12" /><text x="345" y="75">Quiesced state</text><text x="345" y="100" class="small">RAM · CPU · devices</text></g>
+                            <g class="node amber" data-phase="1 2"><rect x="235" y="215" width="195" height="100" rx="12" /><text x="332" y="247">Two artifacts</text><text x="332" y="272" class="small">state.snap (compressed)</text><text x="332" y="295" class="small">+ sibling disk assets/</text></g>
+                            <g class="node blue" data-phase="2 3"><rect x="500" y="215" width="160" height="100" rx="12" /><text x="580" y="247">Host B / validate</text><text x="580" y="272" class="small">CPU + format + hashes</text><text x="580" y="295" class="small">private disk copies</text></g>
+                            <g class="node" data-phase="3"><rect x="500" y="40" width="160" height="90" rx="12" /><text x="580" y="75">Resume execution</text><text x="580" y="100" class="small">same guest state</text></g>
+                            <text x="108" y="242" class="small">Full copy.</text><text x="108" y="266" class="small">Not live migration.</text>
+                        </svg>
+                    </div>
+                    <div class="animation-toolbar">
+                        <div><button type="button" data-play>Pause animation</button><button type="button" data-replay>Replay</button></div>
+                        <span class="animation-status" aria-live="off"></span>
+                    </div>
+                    <ol class="animation-steps">
+                        <li><button type="button">1 · Freeze execution and I/O</button><span class="step-detail">Make vCPUs exit KVM_RUN and wait at the pause barrier. Acquire the device I/O gate before capturing memory or copying disks.</span></li>
+                        <li><button type="button">2 · Persist a full checkpoint</button><span class="step-detail">Capture CPU, RAM, interrupt/timer, UART, virtio register and packed-ring state. Materialize every logical disk, then publish the compressed state file with its disk-asset references.</span></li>
+                        <li><button type="button">3 · Move and validate both artifacts</button><span class="step-detail">Transfer the state file and its sibling storage directory with their relative layout unchanged. Check the format, host CPU/KVM compatibility, disk sizes and SHA-256 hashes.</span></li>
+                        <li><button type="button">4 · Reconstruct and continue</button><span class="step-detail">Restore RAM and hardware/device state, recreate network backends, and run against private copies of the saved disks. Resume the guest without booting its kernel again.</span></li>
+                    </ol>
+                    <figcaption>Saving preserves the source VM's previous running/paused state. Moving the saved files does not automatically stop the source.</figcaption>
+                </figure>
+            </section>
+            <section aria-labelledby="pause">
+                <h2 id="pause">Pause is not save; resume is not restore</h2>
+                <ul>
+                    <li><strong>Pause / resume:</strong> stop and restart guest CPU execution in the existing VM. RAM, devices and host resources remain allocated. A pause alone does not create a durable recovery point or freeze external services.</li>
+                    <li><strong>Save:</strong> persist a version 3 full-machine checkpoint, temporarily pausing execution and quiescing device I/O.</li>
+                    <li><strong>Start from snapshot:</strong> create a new VM using saved configuration and machine state, without the original kernel, initrd, base image or overlays.</li>
+                    <li><strong>Restore an existing VM:</strong> replace that VM and its disks with the checkpoint. Current changes are discarded; console sessions disconnect and must reconnect.</li>
+                </ul>
+                <h3>More than registers and RAM</h3>
+                <p>Saved CPU state includes general/special registers, extended state, MSRs and CPUID. Interrupt controllers, timers and clock state matter too. Device snapshots preserve virtio registers, queue configuration and packed-ring cursors, plus UART registers. Logical disk contents include CoW, RAM-backed disks and read-only ISO media.</p>
+                <p>The state file uses gzip-compressed Go gob encoding. Disk assets are stored in a uniquely named sibling directory. Full disk copying takes space and keeps the VM paused during capture: this is neither an incremental snapshot nor live migration.</p>
+            </section>
+            <section aria-labelledby="workflow">
+                <h2 id="workflow">Save here, start there</h2>
+                <p>Paths belong to the daemon host. Create the checkpoint's parent directory there before saving:</p>
+                <pre><code>./bin/kube-vmctl pause --uid worker-a
+./bin/kube-vmctl resume --uid worker-a
+
+./bin/kube-vmctl save --uid worker-a \
+  --path /var/lib/kube-vm/checkpoints/worker.snap
+./bin/kube-vmctl snapshot inspect \
+  /var/lib/kube-vm/checkpoints/worker.snap</code></pre>
+                <p>Inspect reports <code>storage_dir</code>, disk sizes and checksums. Securely transfer <strong>both</strong> <code>worker.snap</code> and that exact storage directory to the destination, preserving their relative placement. Stop the source before running its copy on a shared network. On the destination daemon:</p>
+                <pre><code>./bin/kube-vmctl start --uid worker-b --detach \
+  --snapshot /var/lib/kube-vm/checkpoints/worker.snap</code></pre>
+                <p>To roll back an existing instance instead, use <code>kube-vmctl restore --uid worker-a --path /path/worker.snap</code>. Save any current work first. Saved CPU, memory and networking settings override ordinary launch defaults.</p>
+                <div class="callout"><strong>Checkpoints are sensitive and must be trusted.</strong> RAM and disks may contain credentials or application secrets. Files are neither encrypted nor signed. Hashes detect accidental corruption, not authenticity; do not restore an untrusted checkpoint.</div>
+            </section>
+            <section aria-labelledby="limits">
+                <h2 id="limits">Portable does not mean universal</h2>
+                <h3>Host compatibility is checked conservatively</h3>
+                <p>Use compatible Linux/amd64 KVM hosts and the supported checkpoint format. CPU execution features, XSAVE layout and KVM capabilities must match the saved requirements. TSC frequency differences need supported KVM scaling. Arbitrary Intel/AMD, CPU-model or kernel changes are not guaranteed; test your recovery hosts.</p>
+                <h3>The network outside the VM does not rewind</h3>
+                <p>TAP/NAT backends are recreated. Saved NAT identity persists even if the restored VM has a different UID. Never run source and restored copy with duplicate identities on a shared network. TAP snapshots can use <code>--tap &lt;destination-interface&gt;</code>, but that does not change their network mode.</p>
+                <p>Host NAT connection tracking, external TCP peers and shared console sessions are not checkpointed. Connections may need re-establishing. Live VSock and vhost-net checkpoints are unsupported. Old version 1/2 files are inspectable but cannot safely resume because essential state was missing.</p>
+                <h3>Restores keep the saved assets immutable</h3>
+                <p>Each restore creates a private <code>.kube-vm-restore-*</code> directory beside the checkpoint and uses those working disk copies. They hold subsequent guest changes and are not automatically deleted. Re-saving also retains old uniquely named storage directories; remove them only when you know no checkpoint references them.</p>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm/blob/main/vmm/snapshot.go">Capture and restore</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/virtio/mmio/storage.go">Disk materialization</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/kvm/snapshot_amd64.go">KVM compatibility/state</a><a href="https://github.com/thebsdbox/kube-vm#vm-checkpoints-save-resume-and-move-hosts">Checkpoint operations</a></p>
+            </section>
+            <nav class="next-page" aria-label="Chapter navigation"><a href="networking.html">← TAP &amp; NAT</a><a href="switch.html">Next: layer-2 switching →</a></nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Design notes · Linux + KVM + Go</footer>
+</body>
+</html>
