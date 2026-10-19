@@ -71,6 +71,31 @@ type Handler interface {
 	Shutdown(uid string) error
 }
 
+// PauseOptions describes independently opt-in pause behavior.
+type PauseOptions struct {
+	ToDisk        bool `json:"to_disk"`
+	WakeOnNetwork bool `json:"wake_on_network"`
+}
+
+// ParsePauseOptions accepts only boolean option values; omitted options are false.
+func ParsePauseOptions(payload map[string]any) (PauseOptions, error) {
+	var opts PauseOptions
+	for key, target := range map[string]*bool{"to_disk": &opts.ToDisk, "wake_on_network": &opts.WakeOnNetwork} {
+		if value, present := payload[key]; present {
+			b, ok := value.(bool)
+			if !ok {
+				return PauseOptions{}, fmt.Errorf("%s must be a boolean", key)
+			}
+			*target = b
+		}
+	}
+	return opts, nil
+}
+
+type pauseOptionsHandler interface {
+	PauseWithOptions(uid string, options PauseOptions) error
+}
+
 // VMSummary describes a running VM instance.
 type VMSummary struct {
 	UID       string `json:"uid"`
@@ -247,7 +272,18 @@ func handleRequest(req Request, handler Handler) Response {
 		return Response{OK: true, UID: uid, State: handler.Status(uid), Message: "connected to vm instance"}
 
 	case "pause":
-		if err := handler.Pause(uid); err != nil {
+		opts, err := ParsePauseOptions(req.Payload)
+		if err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		if h, ok := handler.(pauseOptionsHandler); ok {
+			err = h.PauseWithOptions(uid, opts)
+		} else if opts.ToDisk || opts.WakeOnNetwork {
+			err = errors.New("pause options not implemented")
+		} else {
+			err = handler.Pause(uid)
+		}
+		if err != nil {
 			return Response{OK: false, Error: err.Error()}
 		}
 		return Response{OK: true, UID: uid, State: handler.Status(uid), Message: "vm instance paused"}

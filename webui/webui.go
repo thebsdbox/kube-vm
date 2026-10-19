@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"kube-vm/control"
 )
 
 // Service provides the VM operations used by the web UI.
@@ -21,6 +23,7 @@ type Service struct {
 	Start               func(uid string, payload map[string]any) (string, error)
 	Stop                func(uid string) error
 	Pause               func(uid string) error
+	PauseWithOptions    func(uid string, options control.PauseOptions) error
 	Resume              func(uid string) error
 	Save                func(uid, path string) error
 	Restore             func(uid, path string) error
@@ -39,7 +42,23 @@ type Service struct {
 // If token is non-empty, API and console endpoints require bearer auth.
 func Serve(ctx context.Context, addr string, svc Service, token string) error {
 	mgr := newConsoleManager()
+	httpServer := &http.Server{Addr: addr, Handler: newHandler(svc, token, mgr)}
+	go func() {
+		<-ctx.Done()
+		mgr.closeAll()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+	}()
 
+	err := httpServer.ListenAndServe()
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -219,20 +238,64 @@ func Serve(ctx context.Context, addr string, svc Service, token string) error {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		payload := make(map[string]any)
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			decoder := json.NewDecoder(r.Body)
+			if err := decoder.Decode(&payload); err != nil || payload == nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid pause JSON"})
+				return
+			}
+			if err := decoder.Decode(new(any)); err != io.EOF {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid pause JSON"})
+				return
+			}
+		}
+		if err := r.ParseForm(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid pause form or query"})
+			return
+		}
+		for _, key := range []string{"to_disk", "wake_on_network"} {
+			if values, present := r.Form[key]; present {
+				_, inJSON := payload[key]
+				if len(values) != 1 || inJSON {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": key + " must be specified once"})
+					return
+				}
+				switch values[0] {
+				case "true":
+					payload[key] = true
+				case "false":
+					payload[key] = false
+				default:
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": key + " must be true or false"})
+					return
+				}
+			}
+		}
+		options, err := control.ParsePauseOptions(payload)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		uid := strings.TrimSpace(r.URL.Query().Get("uid"))
 		if uid == "" {
-			_ = r.ParseForm()
 			uid = strings.TrimSpace(r.FormValue("uid"))
 		}
 		if uid == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "uid is required"})
 			return
 		}
-		if svc.Pause == nil {
+		if svc.PauseWithOptions == nil && (svc.Pause == nil || options.ToDisk || options.WakeOnNetwork) {
 			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "pause not implemented"})
 			return
 		}
-		if err := svc.Pause(uid); err != nil {
+		if svc.PauseWithOptions != nil {
+			err = svc.PauseWithOptions(uid, options)
+		} else {
+			err = svc.Pause(uid)
+		}
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -443,18 +506,5 @@ func Serve(ctx context.Context, addr string, svc Service, token string) error {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 
-	httpServer := &http.Server{Addr: addr, Handler: mux}
-	go func() {
-		<-ctx.Done()
-		mgr.closeAll()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-	}()
-
-	err := httpServer.ListenAndServe()
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return mux
 }

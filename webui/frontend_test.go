@@ -7,6 +7,46 @@ import (
 	"testing"
 )
 
+func TestPauseFrontendPayload(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	start := strings.Index(frontendHTML, "async function pauseVM(")
+	end := strings.Index(frontendHTML, "async function resumeVM(")
+	if start < 0 || end <= start {
+		t.Fatal("pause implementation not found")
+	}
+	script := `
+const assert = require('node:assert/strict');
+const statusEl = {};
+const requests = [];
+async function api(url, options) { requests.push({url, options}); }
+async function refresh() {}
+` + frontendHTML[start:end] + `
+(async () => {
+	for (const [args, expected] of [
+		[[], {to_disk: false, wake_on_network: false}],
+		[[true, false], {to_disk: true, wake_on_network: false}],
+		[[false, true], {to_disk: false, wake_on_network: true}],
+		[[true, true], {to_disk: true, wake_on_network: true}]
+	]) {
+		await pauseVM('vm &?', ...args);
+		const request = requests.pop();
+		assert.equal(request.url, '/api/v1/vms/pause?uid=vm%20%26%3F');
+		assert.equal(request.options.method, 'POST');
+		assert.equal(request.options.headers['Content-Type'], 'application/json');
+		assert.deepEqual(JSON.parse(request.options.body), expected);
+	}
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(script)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("pause frontend: %v\n%s", err, output)
+	}
+}
+
 func TestDashboardProgressiveDisclosure(t *testing.T) {
 	markup := strings.Split(frontendHTML, "<script>")[0]
 	ids := map[string]bool{}
@@ -112,7 +152,8 @@ const normalizeConfigPayload = cfg => cfg;
 const configSummary = cfg => cfg.kernel;
 let consoleCalls = 0, historyVisible = false;
 async function openConsole() { consoleCalls++; }
-async function pauseVM() {} async function resumeVM() {} async function saveVM() {}
+const pauseCalls = [];
+async function pauseVM(...args) { pauseCalls.push(args); } async function resumeVM() {} async function saveVM() {}
 async function restoreVM() {} async function stopVM() {}
 function setStatsHistoryVisible(value) { historyVisible = value; }
 function renderStatsHistory() {}
@@ -141,10 +182,33 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.ok(text(card).includes(vm.uid)); // Machine IDs are text, not innerHTML.
 	assert.ok(!text(card).includes('CPU seconds')); // Detailed metrics stay out of cards.
 	let buttons = rows.querySelectorAll('button');
-	assert.deepEqual(buttons.map(button => button.getAttribute('data-action')), ['console', 'statistics', 'pause', 'resume', 'save', 'restore', 'stop']);
+	assert.deepEqual(buttons.map(button => button.getAttribute('data-action')), ['console', 'statistics', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop']);
+	const findWake = () => rows.querySelectorAll('[data-vm]').find(el => el.getAttribute('data-action') === 'wake-on-network');
+	const clickPause = async action => {
+		await rows.querySelectorAll('button').find(el => el.getAttribute('data-action') === action).events.click();
+	};
+	assert.equal(findWake().checked, false);
+	assert.match(text(rows), /Wake on network activity \(optional\)/);
+	await clickPause('pause');
+	assert.deepEqual(pauseCalls.pop(), [vm.uid, false, false]);
+	await clickPause('pause-to-disk');
+	assert.deepEqual(pauseCalls.pop(), [vm.uid, true, false]);
+	findWake().checked = true; findWake().events.change();
+	showRows([vm]);
+	assert.equal(findWake().checked, true);
+	await clickPause('pause');
+	assert.deepEqual(pauseCalls.pop(), [vm.uid, false, true]);
+	await clickPause('pause-to-disk');
+	assert.deepEqual(pauseCalls.pop(), [vm.uid, true, true]);
+	findWake().checked = false; findWake().events.change();
+	showRows([vm]);
+	assert.equal(findWake().checked, false);
+	findWake().checked = true; findWake().events.change();
+	showRows([]); showRows([vm]);
+	assert.equal(findWake().checked, false);
 	await buttons[0].events.click();
 	assert.equal(consoleUID.value, vm.uid); assert.equal(consoleCalls, 1);
-	const more = card.children.find(child => child.tagName === 'DETAILS');
+	const more = rows.children[0].children.find(child => child.tagName === 'DETAILS');
 	assert.equal(more.open, false);
 	more.open = true; more.events.toggle();
 	buttons[0].focus();

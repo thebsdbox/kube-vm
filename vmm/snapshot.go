@@ -20,6 +20,9 @@ import (
 const SnapshotVersion = 3
 
 func (m *VM) memoryAt(addr uint64, size int) ([]byte, error) {
+	if isShutdown(m.doneC) {
+		return nil, ErrVMClosed
+	}
 	if size < 0 {
 		return nil, errors.New("negative guest memory size")
 	}
@@ -138,7 +141,7 @@ func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
 			}
 		}()
 	}
-	if m.mmio != nil {
+	if m.mmio != nil && m.ramFile == nil {
 		release := m.mmio.Quiesce()
 		defer release()
 	}
@@ -178,7 +181,10 @@ func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
 		}
 		state.DeviceState = m.mmio.ExportDeviceState()
 	}
-	state.Mem = append([]byte(nil), m.mem...)
+	state.Mem, err = m.snapshotRAM()
+	if err != nil {
+		return nil, err
+	}
 	if m.serial != nil {
 		m.serial.mu.Lock()
 		d := m.serial
@@ -248,6 +254,12 @@ func syncDirectory(path string) error {
 }
 
 func (m *VM) restoreSnapshot(state *VMSnapshot) error {
+	if isShutdown(m.doneC) {
+		return ErrVMClosed
+	}
+	if m.ramFile != nil {
+		return errors.New("cannot overwrite spilled RAM: resume the paused VM before restoring a checkpoint")
+	}
 	if err := state.ValidateRestore(); err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"kube-vm/virtio"
@@ -16,13 +17,21 @@ import (
 type Config struct {
 	MemAt  func(addr uint64, size int) ([]byte, error)
 	Notify func(irq int) error
+	// NetworkActivity begins a pending receive before acquiring the I/O gate.
+	// It must not block and returns a function called after packet delivery.
+	NetworkActivity func() func()
 }
 
 type Bus struct {
 	cfg    Config
 	dev    []*device
 	ioGate sync.RWMutex
+	closed atomic.Bool
 }
+
+// StopAccess prevents queued device operations from touching guest RAM.
+// It may be called while holding Quiesce, before releasing the gate for Close.
+func (b *Bus) StopAccess() { b.closed.Store(true) }
 
 // Quiesce waits for complete device operations and prevents new I/O until the
 // single-use release function is called. Stop guest CPUs/MMIO first. Do not
@@ -110,6 +119,9 @@ func NewBus(devices []virtio.DeviceConfig, cfg Config) (*Bus, error) {
 		if err != nil {
 			return nil, fmt.Errorf("create device[%d]: %w", i, err)
 		}
+		if receiver, ok := h.(interface{ SetNetworkActivity(func() func()) }); ok {
+			receiver.SetNetworkActivity(cfg.NetworkActivity)
+		}
 
 		d := &device{
 			bus: b,
@@ -138,6 +150,9 @@ func NewBus(devices []virtio.DeviceConfig, cfg Config) (*Bus, error) {
 // HandleMMIO routes an MMIO event to the appropriate device.
 // It returns (found=false, err=nil) if no device is found.
 func (b *Bus) HandleMMIO(addr uint64, data []byte, isWrite bool) (found bool, err error) {
+	if b.closed.Load() {
+		return false, fmt.Errorf("MMIO bus is closed")
+	}
 	var dev *device
 	for _, d := range b.dev {
 		if addr >= d.info.Addr && addr < d.info.Addr+d.info.Size {
@@ -166,13 +181,18 @@ func (b *Bus) Devices() []DeviceInfo {
 
 // Close closes all devices, returning the first error.
 func (b *Bus) Close() error {
+	b.StopAccess()
+	var firstErr error
 	for _, d := range b.dev {
-		if err := d.Close(); err != nil {
-			return fmt.Errorf("close %v: %w", d.info.Type, err)
+		if err := d.Close(); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("close %v: %w", d.info.Type, err)
 		}
 	}
-
-	return nil
+	// Closing backends first interrupts host reads/writes that may be holding
+	// shared access. Do not acquire the gate until handler shutdown completes.
+	release := b.Quiesce()
+	release()
+	return firstErr
 }
 
 // DeviceState represents the exported state of a device that can be saved/restored.
@@ -770,8 +790,9 @@ func (d *device) newQueue(qs queueState) (*virtq.Queue, error) {
 	)
 
 	q := virtq.New(ring, drvE, devE, virtq.Config{
-		MemAt:       d.bus.cfg.MemAt,
-		BeginAccess: d.bus.beginAccess,
+		MemAt:         d.bus.cfg.MemAt,
+		BeginAccess:   d.bus.beginAccess,
+		AccessAllowed: func() bool { return !d.bus.closed.Load() },
 		Notify: func() error {
 			d.mu.Lock()
 
