@@ -107,6 +107,8 @@ type VMDetails struct {
 	NATSubnet    string              `json:"nat_subnet,omitempty"`
 	NATGateway   string              `json:"nat_gateway,omitempty"`
 	NATGuestIP   string              `json:"nat_guest_ip,omitempty"`
+	SSHPrivateKey string            `json:"ssh_private_key,omitempty"`
+	SSHPublicKey  string            `json:"ssh_public_key,omitempty"`
 	Block        []string            `json:"block,omitempty"`
 	HostMemBytes uint64              `json:"host_mem_bytes,omitempty"`
 	HostCPUSec   float64             `json:"host_cpu_sec,omitempty"`

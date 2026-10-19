@@ -714,19 +714,23 @@
 
         <section class="section" style="--delay: .17s;">
             <h2>VM Image Build Pipeline</h2>
-            <p class="section-sub">kube-vm images can be assembled from Dockerfiles and container builds, then exported as raw VM disk files for fast, repeatable provisioning.</p>
+            <p class="section-sub">kube-vm images can be assembled from Dockerfiles and container builds, then exported
+                as raw VM disk files for fast, repeatable provisioning.</p>
             <div class="grid">
                 <article class="card">
                     <h3>Dockerfile as Source of Truth</h3>
-                    <p>Define packages, system configuration, and bootstrap assets in Dockerfiles so image construction stays versioned and reviewable.</p>
+                    <p>Define packages, system configuration, and bootstrap assets in Dockerfiles so image construction
+                        stays versioned and reviewable.</p>
                 </article>
                 <article class="card">
                     <h3>Container Build Stage</h3>
-                    <p>Build the root filesystem in a containerized environment to make image creation deterministic across developer machines and CI runners.</p>
+                    <p>Build the root filesystem in a containerized environment to make image creation deterministic
+                        across developer machines and CI runners.</p>
                 </article>
                 <article class="card">
                     <h3>Raw Disk Output</h3>
-                    <p>Convert the resulting filesystem artifact into raw disk images that kube-vm can boot directly as base disks or templates.</p>
+                    <p>Convert the resulting filesystem artifact into raw disk images that kube-vm can boot directly as
+                        base disks or templates.</p>
                 </article>
             </div>
             <div class="flow" aria-label="Image build flow">

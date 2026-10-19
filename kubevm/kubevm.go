@@ -3,7 +3,10 @@ package kubevm
 import (
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
@@ -24,6 +27,7 @@ import (
 	"kube-vm/vmnet"
 	"kube-vm/webui"
 
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 )
 
@@ -60,6 +64,19 @@ func DefaultOptions() Options {
 		WebHost:    "127.0.0.1",
 		ServerMode: false,
 	}
+}
+
+func generateVMSSHKeyPair() (string, string, error) {
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", "", fmt.Errorf("generate VM SSH private key: %w", err)
+	}
+	privatePEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(privateKey)})
+	publicKey, err := ssh.NewPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		return "", "", fmt.Errorf("generate VM SSH public key: %w", err)
+	}
+	return string(privatePEM), string(ssh.MarshalAuthorizedKey(publicKey)), nil
 }
 
 func Run(ctx context.Context, opts Options) error {
@@ -326,6 +343,11 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}
 	s.mu.Unlock()
 
+	privateKeyPEM, publicKeyPEM, err := generateVMSSHKeyPair()
+	if err != nil {
+		return "", err
+	}
+
 	consoleSession := control.NewConsoleSession()
 	vmCtx, cancel := context.WithCancel(s.ctx)
 	vmc := &vmController{
@@ -347,6 +369,8 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		nat:            asBool(payload, "nat", false),
 		vhost:          asBool(payload, "vhost", false),
 		block:          asStringSlice(payload, "block"),
+		sshPrivateKey:  privateKeyPEM,
+		sshPublicKey:   publicKeyPEM,
 	}
 	consoleSession.SetOnClose(func() {
 		logVM(uid, "console", "session closed; requesting shutdown")
@@ -650,6 +674,8 @@ type vmController struct {
 	natSubnet      string
 	natGateway     string
 	natGuestIP     string
+	sshPrivateKey  string
+	sshPublicKey   string
 	nics           []vmnet.NICStatsSource
 	storage        []*virtio.BlockMetrics
 	block          []string
@@ -665,30 +691,32 @@ type vmController struct {
 }
 
 type vmStats struct {
-	UID          string              `json:"uid"`
-	State        string              `json:"state"`
-	StartedAt    string              `json:"started_at,omitempty"`
-	UptimeSec    int64               `json:"uptime_sec,omitempty"`
-	MemMiB       int                 `json:"mem_mib,omitempty"`
-	NumCPU       int                 `json:"num_cpu,omitempty"`
-	Firmware     string              `json:"firmware,omitempty"`
-	Kernel       string              `json:"kernel,omitempty"`
-	Initrd       string              `json:"initrd,omitempty"`
-	ISO          string              `json:"iso,omitempty"`
-	Cmdline      string              `json:"cmdline,omitempty"`
-	Tap          string              `json:"tap,omitempty"`
-	NAT          bool                `json:"nat,omitempty"`
-	VhostNet     bool                `json:"vhost_net,omitempty"`
-	NATSubnet    string              `json:"nat_subnet,omitempty"`
-	NATGateway   string              `json:"nat_gateway,omitempty"`
-	NATGuestIP   string              `json:"nat_guest_ip,omitempty"`
-	NICs         []nicStats          `json:"nics,omitempty"`
-	Block        []string            `json:"block,omitempty"`
-	Storage      []virtio.BlockStats `json:"storage,omitempty"`
-	HostMemBytes uint64              `json:"host_mem_bytes,omitempty"`
-	HostCPUSec   float64             `json:"host_cpu_sec,omitempty"`
-	HostCPUPct   float64             `json:"host_cpu_pct,omitempty"`
-	LastError    string              `json:"last_error,omitempty"`
+	UID            string              `json:"uid"`
+	State          string              `json:"state"`
+	StartedAt      string              `json:"started_at,omitempty"`
+	UptimeSec      int64               `json:"uptime_sec,omitempty"`
+	MemMiB         int                 `json:"mem_mib,omitempty"`
+	NumCPU         int                 `json:"num_cpu,omitempty"`
+	Firmware       string              `json:"firmware,omitempty"`
+	Kernel         string              `json:"kernel,omitempty"`
+	Initrd         string              `json:"initrd,omitempty"`
+	ISO            string              `json:"iso,omitempty"`
+	Cmdline        string              `json:"cmdline,omitempty"`
+	Tap            string              `json:"tap,omitempty"`
+	NAT            bool                `json:"nat,omitempty"`
+	VhostNet       bool                `json:"vhost_net,omitempty"`
+	NATSubnet      string              `json:"nat_subnet,omitempty"`
+	NATGateway     string              `json:"nat_gateway,omitempty"`
+	NATGuestIP     string              `json:"nat_guest_ip,omitempty"`
+	SSHPrivateKey  string              `json:"ssh_private_key,omitempty"`
+	SSHPublicKey   string              `json:"ssh_public_key,omitempty"`
+	NICs           []nicStats          `json:"nics,omitempty"`
+	Block          []string            `json:"block,omitempty"`
+	Storage        []virtio.BlockStats `json:"storage,omitempty"`
+	HostMemBytes   uint64              `json:"host_mem_bytes,omitempty"`
+	HostCPUSec     float64             `json:"host_cpu_sec,omitempty"`
+	HostCPUPct     float64             `json:"host_cpu_pct,omitempty"`
+	LastError      string              `json:"last_error,omitempty"`
 }
 
 type nicStats struct {
@@ -712,28 +740,30 @@ type daemonStats struct {
 
 func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 	out := control.VMDetails{
-		UID:          snap.UID,
-		State:        snap.State,
-		StartedAt:    snap.StartedAt,
-		UptimeSec:    snap.UptimeSec,
-		MemMiB:       snap.MemMiB,
-		NumCPU:       snap.NumCPU,
-		Firmware:     snap.Firmware,
-		Kernel:       snap.Kernel,
-		Initrd:       snap.Initrd,
-		ISO:          snap.ISO,
-		Cmdline:      snap.Cmdline,
-		Tap:          snap.Tap,
-		NAT:          snap.NAT,
-		VhostNet:     snap.VhostNet,
-		NATSubnet:    snap.NATSubnet,
-		NATGateway:   snap.NATGateway,
-		NATGuestIP:   snap.NATGuestIP,
-		HostMemBytes: snap.HostMemBytes,
-		HostCPUSec:   snap.HostCPUSec,
-		HostCPUPct:   snap.HostCPUPct,
-		LastError:    snap.LastError,
-		Storage:      append([]virtio.BlockStats(nil), snap.Storage...),
+		UID:           snap.UID,
+		State:         snap.State,
+		StartedAt:     snap.StartedAt,
+		UptimeSec:     snap.UptimeSec,
+		MemMiB:        snap.MemMiB,
+		NumCPU:        snap.NumCPU,
+		Firmware:      snap.Firmware,
+		Kernel:        snap.Kernel,
+		Initrd:        snap.Initrd,
+		ISO:           snap.ISO,
+		Cmdline:       snap.Cmdline,
+		Tap:           snap.Tap,
+		NAT:           snap.NAT,
+		VhostNet:      snap.VhostNet,
+		NATSubnet:     snap.NATSubnet,
+		NATGateway:    snap.NATGateway,
+		NATGuestIP:    snap.NATGuestIP,
+		SSHPrivateKey: snap.SSHPrivateKey,
+		SSHPublicKey:  snap.SSHPublicKey,
+		HostMemBytes:  snap.HostMemBytes,
+		HostCPUSec:    snap.HostCPUSec,
+		HostCPUPct:    snap.HostCPUPct,
+		LastError:     snap.LastError,
+		Storage:       append([]virtio.BlockStats(nil), snap.Storage...),
 	}
 	if len(snap.Block) > 0 {
 		out.Block = append([]string(nil), snap.Block...)
@@ -845,25 +875,27 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 	c.updateHostCPULocked(now)
 
 	out := vmStats{
-		UID:          c.uid,
-		State:        "stopped",
-		MemMiB:       c.memMiB,
-		NumCPU:       c.numCPU,
-		Firmware:     c.firmware,
-		Kernel:       c.kernel,
-		Initrd:       c.initrd,
-		ISO:          c.iso,
-		Cmdline:      c.cmdline,
-		Tap:          c.tap,
-		NAT:          c.nat,
-		VhostNet:     c.vhost,
-		NATSubnet:    c.natSubnet,
-		NATGateway:   c.natGateway,
-		NATGuestIP:   c.natGuestIP,
-		HostMemBytes: uint64(c.memMiB) << 20,
-		HostCPUSec:   c.hostCPUSec,
-		HostCPUPct:   c.hostCPUPercent,
-		LastError:    c.lastError,
+		UID:           c.uid,
+		State:         "stopped",
+		MemMiB:        c.memMiB,
+		NumCPU:        c.numCPU,
+		Firmware:      c.firmware,
+		Kernel:        c.kernel,
+		Initrd:        c.initrd,
+		ISO:           c.iso,
+		Cmdline:       c.cmdline,
+		Tap:           c.tap,
+		NAT:           c.nat,
+		VhostNet:      c.vhost,
+		NATSubnet:     c.natSubnet,
+		NATGateway:    c.natGateway,
+		NATGuestIP:    c.natGuestIP,
+		SSHPrivateKey: c.sshPrivateKey,
+		SSHPublicKey:  c.sshPublicKey,
+		HostMemBytes:  uint64(c.memMiB) << 20,
+		HostCPUSec:    c.hostCPUSec,
+		HostCPUPct:    c.hostCPUPercent,
+		LastError:     c.lastError,
 	}
 	if len(c.block) > 0 {
 		out.Block = append([]string(nil), c.block...)

@@ -3,6 +3,8 @@ package main
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"net"
 	"os"
 	"path/filepath"
@@ -133,6 +135,71 @@ func TestSSHCommandBuildsInvocation(t *testing.T) {
 	}
 }
 
+func TestDefaultSSHAuthMethodsUsesIdentityFile(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "id_kubevm")
+	privateKey, err := generateTestPrivateKeyPEM()
+	if err != nil {
+		t.Fatalf("generateTestPrivateKeyPEM returned error: %v", err)
+	}
+	if err := os.WriteFile(keyPath, []byte(privateKey), 0o600); err != nil {
+		t.Fatalf("WriteFile returned error: %v", err)
+	}
+
+	methods, cleanup, err := defaultSSHAuthMethods(sshInvocation{IdentityFile: keyPath})
+	if err != nil {
+		t.Fatalf("defaultSSHAuthMethods returned error: %v", err)
+	}
+	if cleanup == nil {
+		t.Fatal("defaultSSHAuthMethods returned nil cleanup")
+	}
+	if len(methods) == 0 {
+		t.Fatal("defaultSSHAuthMethods returned no auth methods")
+	}
+	cleanup()
+}
+
+func TestGenerateVMSSHKeyPairProducesValidPair(t *testing.T) {
+	privateKeyPEM, publicKeyPEM, err := generateVMSSHKeyPair()
+	if err != nil {
+		t.Fatalf("generateVMSSHKeyPair returned error: %v", err)
+	}
+	if privateKeyPEM == "" || publicKeyPEM == "" {
+		t.Fatal("generateVMSSHKeyPair returned empty key material")
+	}
+	privateSigner, err := ssh.ParsePrivateKey([]byte(privateKeyPEM))
+	if err != nil {
+		t.Fatalf("ssh.ParsePrivateKey returned error: %v", err)
+	}
+	publicKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(publicKeyPEM))
+	if err != nil {
+		t.Fatalf("ssh.ParseAuthorizedKey returned error: %v", err)
+	}
+	if !reflect.DeepEqual(privateSigner.PublicKey().Marshal(), publicKey.Marshal()) {
+		t.Fatal("generated public key does not match the private signer")
+	}
+}
+
+func TestBuildDiskCmdDefaultsMatchMakeTarget(t *testing.T) {
+	cmd := newBuildDiskCmd()
+	flags := cmd.Flags()
+	if got := flags.Lookup("tag").DefValue; got != "" {
+		t.Fatalf("--tag default = %q, want empty", got)
+	}
+	if got := flags.Lookup("dockerfile").DefValue; got != "" {
+		t.Fatalf("--dockerfile default = %q, want empty", got)
+	}
+	if got := flags.Lookup("disk-image").DefValue; got != "kube-vm-disk.img" {
+		t.Fatalf("--disk-image default = %q, want %q", got, "kube-vm-disk.img")
+	}
+	if got := flags.Lookup("disk-size").DefValue; got != "2500M" {
+		t.Fatalf("--disk-size default = %q, want %q", got, "2500M")
+	}
+	if got := flags.Lookup("mount-dir").DefValue; got != "/mnt" {
+		t.Fatalf("--mount-dir default = %q, want %q", got, "/mnt")
+	}
+}
+
 func TestShellQuoteArgs(t *testing.T) {
 	got := shellQuoteArgs([]string{"echo", "hello world", "it's", "safe"})
 	want := "echo 'hello world' 'it\"'\"'s' safe"
@@ -260,6 +327,14 @@ func TestShouldIgnoreSSHHostKeyUsesEnvironment(t *testing.T) {
 	if !shouldIgnoreSSHHostKey() {
 		t.Fatal("shouldIgnoreSSHHostKey = false, want true")
 	}
+}
+
+func generateTestPrivateKeyPEM() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
 }
 
 func mustNewTestSigner(t *testing.T) ssh.Signer {

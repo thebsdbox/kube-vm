@@ -13,18 +13,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/agent"
-	"golang.org/x/crypto/ssh/knownhosts"
 	"golang.org/x/term"
 
 	"kube-vm/control"
+	"kube-vm/pkg/builder"
+	"kube-vm/pkg/identity"
 	"kube-vm/vmconfig"
 	"kube-vm/vmm"
 )
@@ -45,6 +44,8 @@ type sshInvocation struct {
 	User          string
 	Port          int
 	Command       []string
+	IdentityFile  string
+	PrivateKey    string
 	IgnoreHostKey bool
 }
 
@@ -94,6 +95,8 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newResumeCmd())
 	rootCmd.AddCommand(newConsoleCmd())
 	rootCmd.AddCommand(newSSHCmd())
+	rootCmd.AddCommand(newSSHKeyCmd())
+	rootCmd.AddCommand(newBuildDiskCmd())
 	rootCmd.AddCommand(newStopCmd())
 	rootCmd.AddCommand(newSaveCmd())
 	rootCmd.AddCommand(newRestoreCmd())
@@ -830,6 +833,7 @@ func newConsoleCmd() *cobra.Command {
 func newSSHCmd() *cobra.Command {
 	var sshUser string
 	var sshPort int
+	var sshIdentityFile string
 	var ignoreHostKey bool
 	cmd := &cobra.Command{
 		Use:                   "ssh <uid-or-ip> [-- remote-command ...]",
@@ -841,7 +845,7 @@ func newSSHCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			invocation := sshInvocation{Host: host, User: sshUser, Port: sshPort, IgnoreHostKey: ignoreHostKey}
+			invocation := sshInvocation{Host: host, User: sshUser, Port: sshPort, IdentityFile: sshIdentityFile, IgnoreHostKey: ignoreHostKey}
 			if len(args) > 1 {
 				invocation.Command = append([]string(nil), args[1:]...)
 			}
@@ -850,7 +854,90 @@ func newSSHCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&sshUser, "user", "l", "", "SSH username to prepend to the destination")
 	cmd.Flags().IntVarP(&sshPort, "port", "p", 22, "SSH port")
+	cmd.Flags().StringVarP(&sshIdentityFile, "identity-file", "i", "", "path to an SSH private key to use for key-based login")
 	cmd.Flags().BoolVar(&ignoreHostKey, "insecure-ignore-host-key", false, "skip SSH host key verification")
+	return cmd
+}
+
+func newSSHKeyCmd() *cobra.Command {
+	var public bool
+	cmd := &cobra.Command{
+		Use:   "ssh-key [uid]",
+		Short: "Print the SSH key material for a VM",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				uid = args[0]
+			}
+			if uid == "" {
+				return fmt.Errorf("uid is required")
+			}
+			resp, err := dialVM(socketPath, "examine", map[string]any{"uid": uid})
+			if err != nil {
+				return err
+			}
+			if !resp.OK {
+				if resp.Error != "" {
+					return fmt.Errorf("%s", resp.Error)
+				}
+				return fmt.Errorf("control request failed")
+			}
+			if resp.VM == nil {
+				return fmt.Errorf("vm %s has no SSH key material available", uid)
+			}
+			key := resp.VM.SSHPrivateKey
+			if public {
+				key = resp.VM.SSHPublicKey
+			}
+			if strings.TrimSpace(key) == "" {
+				return fmt.Errorf("vm %s has no SSH key material available", uid)
+			}
+			if _, err := fmt.Fprint(cmd.OutOrStdout(), key); err != nil {
+				return err
+			}
+			if !strings.HasSuffix(key, "\n") {
+				if _, err := fmt.Fprintln(cmd.OutOrStdout()); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&public, "public", false, "print the public key instead of the private key")
+	return cmd
+}
+
+func newBuildDiskCmd() *cobra.Command {
+	var tag string
+	var dockerfile string
+	var diskDir string
+	var diskImage string
+	var diskSize string
+	var mountDir string
+	cmd := &cobra.Command{
+		Use:   "build-disk --tag <image>",
+		Short: "Build an ext4 VM disk image from a Docker image filesystem",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(tag) == "" {
+				return fmt.Errorf("--tag is required")
+			}
+			return builder.BuildDockerDiskImage(cmd.Context(), builder.BuildDiskOptions{
+				Tag:        tag,
+				Dockerfile: dockerfile,
+				DiskDir:    diskDir,
+				DiskImage:  diskImage,
+				DiskSize:   diskSize,
+				MountDir:   mountDir,
+			})
+		},
+	}
+	cmd.Flags().StringVarP(&tag, "tag", "t", "", "Docker image tag to export into the disk image")
+	cmd.Flags().StringVarP(&dockerfile, "dockerfile", "f", "", "optional Dockerfile to build before exporting the image")
+	cmd.Flags().StringVar(&diskDir, "disk-dir", "disks", "directory for storing the generated disk image")
+	cmd.Flags().StringVar(&diskImage, "disk-image", "kube-vm-disk.img", "output disk image filename")
+	cmd.Flags().StringVar(&diskSize, "disk-size", "2500M", "size of the ext4 disk image to create")
+	cmd.Flags().StringVar(&mountDir, "mount-dir", "/mnt", "temporary mount point while composing the guest filesystem")
 	return cmd
 }
 
@@ -948,6 +1035,7 @@ func main() {
 		os.Exit(1)
 	}
 }
+
 
 func resolveSSHTarget(socketPath, target, user string) (string, error) {
 	target = strings.TrimSpace(target)
@@ -1076,231 +1164,110 @@ func resolveSSHUser(explicit string) (string, error) {
 }
 
 func defaultSSHAuthMethods(invocation sshInvocation) ([]ssh.AuthMethod, func(), error) {
-	methods := make([]ssh.AuthMethod, 0, 4)
-	cleanups := make([]func(), 0, 1)
-	passwordProvider := newSSHPasswordProvider(invocation)
-
-	if agentSock := strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK")); agentSock != "" {
-		agentConn, err := net.Dial("unix", agentSock)
-		if err == nil {
-			agentClient := agent.NewClient(agentConn)
-			methods = append(methods, ssh.PublicKeysCallback(agentClient.Signers))
-			cleanups = append(cleanups, func() { _ = agentConn.Close() })
-		}
-	}
-
-	for _, path := range defaultSSHKeyPaths() {
-		signer, err := readSSHSigner(path)
-		if err != nil {
-			continue
-		}
-		methods = append(methods, ssh.PublicKeys(signer))
-	}
-
-	methods = append(methods,
-		ssh.PasswordCallback(passwordProvider),
-		ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
-			password, err := passwordProvider()
-			if err != nil {
-				return nil, err
-			}
-			answers := make([]string, len(questions))
-			for i := range questions {
-				answers[i] = password
-			}
-			return answers, nil
-		}),
-	)
-
-	cleanup := func() {
-		for _, fn := range cleanups {
-			fn()
-		}
-	}
-	return methods, cleanup, nil
+	return identity.DefaultAuthMethods(identity.Invocation{
+		Host:         invocation.Host,
+		User:         invocation.User,
+		Port:         invocation.Port,
+		Command:      invocation.Command,
+		IdentityFile: invocation.IdentityFile,
+		PrivateKey:   invocation.PrivateKey,
+	})
 }
 
 func newSSHPasswordProvider(invocation sshInvocation) func() (string, error) {
-	var mu sync.Mutex
-	var cached string
-	var cachedErr error
-	var resolved bool
-
-	return func() (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if resolved {
-			return cached, cachedErr
-		}
-		resolved = true
-		cached, cachedErr = resolveSSHPassword(invocation)
-		return cached, cachedErr
-	}
+	return identity.NewPasswordProvider(identity.Invocation{
+		Host:         invocation.Host,
+		User:         invocation.User,
+		Port:         invocation.Port,
+		Command:      invocation.Command,
+		IdentityFile: invocation.IdentityFile,
+		PrivateKey:   invocation.PrivateKey,
+	})
 }
 
 func resolveSSHPassword(invocation sshInvocation) (string, error) {
-	if password := os.Getenv("KUBEVM_SSH_PASSWORD"); password != "" {
-		return password, nil
-	}
-	return sshPasswordPrompter(invocation)
+	return identity.ResolvePassword(identity.Invocation{
+		Host:         invocation.Host,
+		User:         invocation.User,
+		Port:         invocation.Port,
+		Command:      invocation.Command,
+		IdentityFile: invocation.IdentityFile,
+		PrivateKey:   invocation.PrivateKey,
+	})
 }
 
 func promptSSHPassword(invocation sshInvocation) (string, error) {
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return "", fmt.Errorf("no SSH authentication methods available; set SSH_AUTH_SOCK, add a key under ~/.ssh, set KUBEVM_SSH_PASSWORD, or run from a terminal to enter a password")
-	}
-	defer tty.Close()
+	return identity.PromptPassword(identity.Invocation{
+		Host:         invocation.Host,
+		User:         invocation.User,
+		Port:         invocation.Port,
+		Command:      invocation.Command,
+		IdentityFile: invocation.IdentityFile,
+		PrivateKey:   invocation.PrivateKey,
+	})
+}
 
-	if _, err := fmt.Fprintf(tty, "%s@%s password: ", invocation.User, invocation.Host); err != nil {
-		return "", fmt.Errorf("prompt SSH password: %w", err)
-	}
-	password, err := term.ReadPassword(int(tty.Fd()))
-	if _, printErr := fmt.Fprintln(tty); printErr != nil && err == nil {
-		err = printErr
-	}
-	if err != nil {
-		return "", fmt.Errorf("read SSH password: %w", err)
-	}
-	return string(password), nil
+func sshIdentityKeySources(invocation sshInvocation) []string {
+	return identity.IdentityKeySources(identity.Invocation{
+		Host:         invocation.Host,
+		User:         invocation.User,
+		Port:         invocation.Port,
+		Command:      invocation.Command,
+		IdentityFile: invocation.IdentityFile,
+		PrivateKey:   invocation.PrivateKey,
+	})
+}
+
+func parseSSHKeySpec(spec string) (ssh.Signer, error) {
+	return identity.ParseKeySpec(spec)
+}
+
+func generateVMSSHKeyPair() (string, string, error) {
+	return identity.GenerateKeyPair()
 }
 
 func defaultSSHKeyPaths() []string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(homeDir) == "" {
-		return nil
-	}
-	sshDir := filepath.Join(homeDir, ".ssh")
-	return []string{
-		filepath.Join(sshDir, "id_ed25519"),
-		filepath.Join(sshDir, "id_ecdsa"),
-		filepath.Join(sshDir, "id_rsa"),
-	}
+	return identity.DefaultKeyPaths()
 }
 
 func readSSHSigner(path string) (ssh.Signer, error) {
-	keyData, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return ssh.ParsePrivateKey(keyData)
+	return identity.ReadSigner(path)
 }
 
 func defaultSSHHostKeyCallback(invocation sshInvocation) (ssh.HostKeyCallback, error) {
-	if invocation.IgnoreHostKey || shouldIgnoreSSHHostKey() {
-		return ssh.InsecureIgnoreHostKey(), nil
-	}
-	homeDir, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(homeDir) == "" {
-		return ssh.InsecureIgnoreHostKey(), nil
-	}
-	knownHostsPath := filepath.Join(homeDir, ".ssh", "known_hosts")
-	callback, err := knownhosts.New(knownHostsPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("load known_hosts: %w", err)
-	}
-	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		if callback != nil {
-			err := callback(hostname, remote, key)
-			if err == nil {
-				return nil
-			}
-			var keyErr *knownhosts.KeyError
-			if !errors.As(err, &keyErr) || len(keyErr.Want) > 0 {
-				return err
-			}
-		}
-
-		accepted, err := approveUnknownSSHHost(hostname, key)
-		if err != nil {
-			return err
-		}
-		if !accepted {
-			return fmt.Errorf("knownhosts: key is unknown")
-		}
-		if err := appendKnownHost(knownHostsPath, hostname, key); err != nil {
-			return err
-		}
-		return nil
-	}, nil
+	return identity.DefaultHostKeyCallback(identity.Invocation{
+		Host:          invocation.Host,
+		User:          invocation.User,
+		Port:          invocation.Port,
+		Command:       invocation.Command,
+		IdentityFile:  invocation.IdentityFile,
+		PrivateKey:    invocation.PrivateKey,
+		IgnoreHostKey: invocation.IgnoreHostKey,
+	})
 }
 
 func shouldIgnoreSSHHostKey() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("KUBEVM_SSH_IGNORE_HOST_KEY"))) {
-	case "1", "true", "yes", "y":
-		return true
-	default:
-		return false
-	}
+	return identity.ShouldIgnoreHostKey()
 }
 
 func approveUnknownSSHHost(hostname string, key ssh.PublicKey) (bool, error) {
-	if shouldAutoAcceptUnknownSSHHosts() {
-		return true, nil
-	}
-	return sshHostKeyPrompter(hostname, key)
+	return identity.ApproveUnknownHost(hostname, key)
 }
 
 func shouldAutoAcceptUnknownSSHHosts() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("KUBEVM_SSH_ACCEPT_NEW_HOSTS"))) {
-	case "1", "true", "yes", "y":
-		return true
-	default:
-		return false
-	}
+	return identity.ShouldAutoAcceptUnknownHosts()
 }
 
 func promptSSHHostKey(hostname string, key ssh.PublicKey) (bool, error) {
-	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return false, fmt.Errorf("ssh host %s is unknown; set KUBEVM_SSH_ACCEPT_NEW_HOSTS=1 or run from a terminal to confirm the host key", displaySSHHost(hostname))
-	}
-	defer tty.Close()
-
-	if _, err := fmt.Fprintf(tty, "The authenticity of host '%s' can't be established.\nKey fingerprint is %s.\nTrust this host and add it to known_hosts? (yes/no): ", displaySSHHost(hostname), ssh.FingerprintSHA256(key)); err != nil {
-		return false, fmt.Errorf("prompt SSH host key: %w", err)
-	}
-	answer, err := bufio.NewReader(tty).ReadString('\n')
-	if err != nil {
-		return false, fmt.Errorf("read SSH host key confirmation: %w", err)
-	}
-	switch strings.ToLower(strings.TrimSpace(answer)) {
-	case "yes", "y":
-		return true, nil
-	default:
-		return false, nil
-	}
+	return identity.PromptHostKey(hostname, key)
 }
 
 func appendKnownHost(path, hostname string, key ssh.PublicKey) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create known_hosts directory: %w", err)
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("open known_hosts: %w", err)
-	}
-	defer file.Close()
-
-	line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
-	if !strings.HasSuffix(line, "\n") {
-		line += "\n"
-	}
-	if _, err := io.WriteString(file, line); err != nil {
-		return fmt.Errorf("write known_hosts entry: %w", err)
-	}
-	return nil
+	return identity.AppendKnownHost(path, hostname, key)
 }
 
 func displaySSHHost(hostname string) string {
-	host, port, err := net.SplitHostPort(hostname)
-	if err != nil {
-		return hostname
-	}
-	if port == "22" {
-		return host
-	}
-	return hostname
+	return identity.DisplayHost(hostname)
 }
 
 func forwardSSHWindowChanges(session *ssh.Session, fd int) func() {
