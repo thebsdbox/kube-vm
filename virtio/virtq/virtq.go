@@ -14,6 +14,8 @@ type Config struct {
 	// BeginAccess obtains the bus I/O gate and returns its release function.
 	// Nil permits standalone queues without a bus.
 	BeginAccess func() func()
+	// AccessAllowed is checked under the gate before touching guest memory.
+	AccessAllowed func() bool
 }
 
 // QueueState is the host cursor state of a packed queue. It does not include
@@ -29,6 +31,9 @@ func (q *Queue) WithAccess(fn func() error) error {
 	if q.cfg.BeginAccess != nil {
 		release := q.cfg.BeginAccess()
 		defer release()
+	}
+	if q.cfg.AccessAllowed != nil && !q.cfg.AccessAllowed() {
+		return errors.New("virtqueue is closed")
 	}
 	return fn()
 }

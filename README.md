@@ -203,6 +203,37 @@ Example with default socket:
 /tmp/kube-vm.sock.abc123.console
 ```
 
+## Pause to disk and network wake-up
+
+```sh
+./kube-vmctl pause --uid vm1
+./kube-vmctl resume --uid vm1
+```
+
+Pausing stops guest CPUs and quiesces device I/O, writes guest RAM to a private
+temporary file, then releases its resident memory without changing guest memory
+addresses. Resuming loads RAM back before allowing device I/O and CPUs to run.
+The memory file is temporary, not a restartable checkpoint; the daemon must stay
+running. Use **save** for checkpoints that survive daemon shutdown.
+
+Memory files require space approximately equal to the VM's configured RAM. Set
+`TMPDIR` for the daemon to a directory on a disk-backed filesystem to move RAM
+to disk; a memory-backed temporary directory such as tmpfs does not provide the
+same host-memory savings. RAM can contain credentials and other sensitive data;
+the temporary files are private, but are not encrypted.
+Pause and resume wait for disk I/O to complete, so large VMs can take longer.
+If restoring RAM fails, the VM remains paused rather than running with incomplete
+memory; correct the storage problem and retry resume.
+
+For TAP and NAT networking, an incoming frame automatically resumes a paused VM.
+The triggering frame is held until RAM is restored, then processed normally.
+Any incoming traffic, including broadcasts and ARP, can wake the VM; this is not
+limited to established connections or a particular port. Host routing and
+firewall rules must allow traffic to reach the VM's network backend. Without a
+network device, use an explicit resume.
+Pause-to-disk is unavailable for VSock devices, whose I/O cannot currently be
+quiesced safely.
+
 ## VM checkpoints: save, resume, and move hosts
 
 New **version 3** checkpoints save guest RAM, vCPU registers and extended state,

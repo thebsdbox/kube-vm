@@ -114,6 +114,14 @@ type VM struct {
 
 	snapshotConfig SnapshotConfig
 	snapshotMu     sync.Mutex
+	ramFile        *os.File // snapshotMu protects spilled RAM and its held I/O gate
+	ramRelease     func()
+	wakeEnabled    bool
+	wakeArmed      atomic.Bool
+	wakeRequested  atomic.Bool
+	networkPending atomic.Int64
+	wakeC          chan struct{}
+	wakeDone       chan struct{}
 
 	mu        sync.Mutex
 	doneC     chan struct{}
@@ -364,6 +372,7 @@ func New(cfg Config) (*VM, error) {
 		irqf:           make(map[int]int),
 		doneC:          make(chan struct{}),
 		snapshotConfig: cfg.SnapshotConfig,
+		wakeC:          make(chan struct{}, 1),
 	}
 	m.pauseCond = sync.NewCond(&m.pauseMu)
 	if cfg.SerialIn != nil || cfg.SerialOut != nil {
@@ -371,6 +380,7 @@ func New(cfg Config) (*VM, error) {
 	}
 
 	m.mmio, err = mmio.NewBus(cfg.Devices, mmio.Config{
+		NetworkActivity: m.networkActivity,
 		MemAt: func(addr uint64, len int) ([]byte, error) {
 			return m.memoryAt(addr, len)
 		},
@@ -421,6 +431,7 @@ func New(cfg Config) (*VM, error) {
 			_ = m.Close()
 			return nil, fmt.Errorf("restore snapshot: %w", err)
 		}
+		m.startNetworkWake()
 		return m, nil
 	}
 	if err := cfg.Loader.LoadMemory(info, m.mem); err != nil {
@@ -463,6 +474,7 @@ func New(cfg Config) (*VM, error) {
 		}
 	}
 
+	m.startNetworkWake()
 	return m, nil
 }
 
@@ -534,6 +546,11 @@ func (m *VM) Run(ctx context.Context) error {
 			// honoring ImmediateExit. Do not snapshot mid-instruction.
 			if !pendingIO {
 				m.waitIfPaused()
+			}
+			// Close wakes paused CPUs to let their workers exit, not to enter
+			// KVM with discarded RAM. Do not rely on ImmediateExit alone.
+			if isShutdown(m.doneC) || isShutdown(c.shutdown) {
+				return ErrVMClosed
 			}
 
 			err := kvm.Run(c.fd)
@@ -664,7 +681,12 @@ func (m *VM) Run(ctx context.Context) error {
 // underlying VM fd is closed and the VM's memory is munmaped.
 func (m *VM) Close() error {
 	m.snapshotMu.Lock()
-	defer m.snapshotMu.Unlock()
+	defer func() {
+		m.snapshotMu.Unlock()
+		if m.wakeDone != nil {
+			<-m.wakeDone
+		}
+	}()
 	vmLogf(m, "close", "begin")
 	m.mu.Lock()
 	select {
@@ -684,6 +706,11 @@ func (m *VM) Close() error {
 		m.pauseCond.Broadcast()
 	}
 	m.pauseMu.Unlock()
+	if m.mmio != nil {
+		m.mmio.StopAccess()
+	}
+	m.releaseRAMGate()
+	m.closeRAMFile()
 
 	var (
 		firstErr error
@@ -710,16 +737,8 @@ func (m *VM) Close() error {
 		if tid := int(atomic.LoadInt32(&c.tid)); tid > 0 {
 			_ = tgkill(unix.Getpid(), tid, unix.SIGURG)
 		}
-		// Force KVM_RUN to unblock even if the VCPU worker is still inside op.F.
-		if c.fd != nil {
-			if err := c.fd.Close(); err != nil && !errors.Is(err, os.ErrClosed) && !errors.Is(err, unix.EBADF) {
-				if !hasErr {
-					firstErr = fmt.Errorf("close vcpu fd: %w", err)
-					hasErr = true
-				}
-			}
-			c.fd = nil
-		}
+		// The worker owns its descriptor until it exits. ImmediateExit and
+		// SIGURG interrupt KVM_RUN without racing File.Fd against File.Close.
 	}
 
 	for i, c := range m.cpu {
@@ -730,6 +749,7 @@ func (m *VM) Close() error {
 		for {
 			select {
 			case <-c.doneC:
+				c.fd = nil
 				vmLogf(m, "close", "vcpu %d worker exited", i)
 				goto vcpuClosed
 			case <-time.After(100 * time.Millisecond):
@@ -770,14 +790,6 @@ func (m *VM) Close() error {
 		m.fd = nil
 	}
 
-	for _, fd := range m.irqf {
-		if fd > 0 {
-			_ = unix.Close(int(fd))
-		}
-	}
-	m.irqf = nil
-	vmLogf(m, "close", "closed irqfds")
-
 	if m.mmio != nil {
 		vmLogf(m, "close", "closing mmio bus")
 		if err := m.mmio.Close(); err != nil {
@@ -787,6 +799,13 @@ func (m *VM) Close() error {
 			}
 		}
 	}
+	for _, fd := range m.irqf {
+		if fd > 0 {
+			_ = unix.Close(int(fd))
+		}
+	}
+	m.irqf = nil
+	vmLogf(m, "close", "closed irqfds")
 
 	if m.serial != nil {
 		if err := m.serial.Close(); err != nil {
@@ -940,13 +959,45 @@ func decodeSnapshot(r io.Reader) (*VMSnapshot, error) {
 	return &state, nil
 }
 
+// Pause stops CPUs and spills RAM to a private disk file. Incoming network
+// traffic automatically resumes a publicly paused VM. VSock devices cannot be
+// safely quiesced and are rejected before changing VM state.
 func (m *VM) Pause() error {
 	if m == nil {
 		return ErrVMClosed
 	}
 	m.snapshotMu.Lock()
 	defer m.snapshotMu.Unlock()
-	return m.pause()
+	if isShutdown(m.doneC) {
+		return ErrVMClosed
+	}
+	if m.mmio != nil {
+		for _, device := range m.mmio.Devices() {
+			if device.Type == virtio.SocketDeviceID {
+				return errors.New("VSock devices do not support disk-backed pause")
+			}
+		}
+	}
+	if !m.wakeEnabled {
+		m.wakeRequested.Store(false)
+		m.wakeArmed.Store(true)
+		m.wakeEnabled = true
+	}
+	// A packet can have reached the gate just before Pause began. Check on
+	// failures too, since a failed spill still leaves the CPUs paused.
+	defer func() {
+		if m.networkPending.Load() != 0 {
+			m.wakeRequested.Store(true)
+			m.signalNetworkWake()
+		}
+	}()
+	if err := m.pause(); err != nil {
+		return err
+	}
+	if err := m.spillRAM(); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (m *VM) pause() error {
@@ -983,11 +1034,11 @@ func (m *VM) Resume() error {
 	}
 	m.snapshotMu.Lock()
 	defer m.snapshotMu.Unlock()
-	return m.resume()
+	return m.resumeRAM()
 }
 
 func (m *VM) resume() error {
-	if m == nil {
+	if m == nil || isShutdown(m.doneC) {
 		return ErrVMClosed
 	}
 
@@ -1036,6 +1087,9 @@ func (m *VM) SaveState(path string) error {
 	}
 	m.snapshotMu.Lock()
 	defer m.snapshotMu.Unlock()
+	if isShutdown(m.doneC) {
+		return ErrVMClosed
+	}
 	return m.saveSnapshot(path)
 }
 
@@ -1045,6 +1099,9 @@ func (m *VM) RestoreState(path string) error {
 	}
 	m.snapshotMu.Lock()
 	defer m.snapshotMu.Unlock()
+	if isShutdown(m.doneC) {
+		return ErrVMClosed
+	}
 	state, err := ReadSnapshot(path)
 	if err != nil {
 		return err

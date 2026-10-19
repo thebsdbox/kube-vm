@@ -31,9 +31,16 @@ type netHandler struct {
 	stopCh   chan struct{}
 	stopOnce sync.Once
 
-	txTraceLeft int32
-	rxTraceLeft int32
-	hdrLen      int32
+	txTraceLeft     int32
+	rxTraceLeft     int32
+	hdrLen          int32
+	networkActivity func() func()
+}
+
+// SetNetworkActivity installs a nonblocking host receive notification before
+// queues start. The returned completion keeps a gated packet marked pending.
+func (h *netHandler) SetNetworkActivity(begin func() func()) {
+	h.networkActivity = begin
 }
 
 const (
@@ -144,7 +151,14 @@ func (h *netHandler) handleRx() error {
 			continue
 		}
 
+		var complete func()
+		if h.networkActivity != nil {
+			complete = h.networkActivity()
+		}
 		err = h.rxQ.WithAccess(func() error { return h.receivePacket(buf[:n]) })
+		if complete != nil {
+			complete()
+		}
 		if err != nil {
 			return err
 		}

@@ -48,6 +48,49 @@ func runCheckpointVM(t *testing.T, vm *vmm.VM) {
 	})
 }
 
+func TestSnapshotSpilledPausePreservesRAM(t *testing.T) {
+	if isGuest {
+		t.Skip("host-only KVM snapshot test")
+	}
+
+	requireKVM(t)
+	vm, err := vmm.New(vmm.Config{MemSize: vmm.MemSizeMin, Loader: checkpointLoopLoader{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vm.Close()
+	dir := t.TempDir()
+	capture := func(name string) *vmm.VMSnapshot {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := vm.SaveState(path); err != nil {
+			t.Fatal(err)
+		}
+		state, err := vmm.ReadSnapshot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	before := capture("before.snap")
+	if err := vm.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"paused.snap", "still-paused.snap"} {
+		paused := capture(name)
+		if !bytes.Equal(before.Mem, paused.Mem) || before.CPU[0].Hardware.Regs != paused.CPU[0].Hardware.Regs {
+			t.Fatal("snapshot of spilled pause lost RAM or CPU state")
+		}
+	}
+	if err := vm.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	after := capture("resumed.snap")
+	if !bytes.Equal(before.Mem, after.Mem) {
+		t.Fatal("snapshot changed spilled pause backup")
+	}
+}
+
 func TestSnapshotGuestContinuation(t *testing.T) {
 	if isGuest {
 		t.Skip("host-only KVM continuation test")
