@@ -959,26 +959,39 @@ func decodeSnapshot(r io.Reader) (*VMSnapshot, error) {
 	return &state, nil
 }
 
-// Pause stops CPUs and spills RAM to a private disk file. Incoming network
-// traffic automatically resumes a publicly paused VM. VSock devices cannot be
-// safely quiesced and are rejected before changing VM state.
-func (m *VM) Pause() error {
+// PauseOptions enables optional disk-backed RAM and network-triggered resume.
+type PauseOptions struct {
+	ToDisk        bool
+	WakeOnNetwork bool
+}
+
+// Pause stops CPUs, retaining RAM by default. Options can enable disk-backed RAM
+// or network wake independently. Repeated calls never disable existing options.
+// VSock devices cannot be safely quiesced for disk-backed pause.
+func (m *VM) Pause(options ...PauseOptions) error {
 	if m == nil {
 		return ErrVMClosed
+	}
+	if len(options) > 1 {
+		return errors.New("Pause accepts at most one options value")
+	}
+	var opts PauseOptions
+	if len(options) == 1 {
+		opts = options[0]
 	}
 	m.snapshotMu.Lock()
 	defer m.snapshotMu.Unlock()
 	if isShutdown(m.doneC) {
 		return ErrVMClosed
 	}
-	if m.mmio != nil {
+	if opts.ToDisk && m.mmio != nil {
 		for _, device := range m.mmio.Devices() {
 			if device.Type == virtio.SocketDeviceID {
 				return errors.New("VSock devices do not support disk-backed pause")
 			}
 		}
 	}
-	if !m.wakeEnabled {
+	if opts.WakeOnNetwork && !m.wakeEnabled {
 		m.wakeRequested.Store(false)
 		m.wakeArmed.Store(true)
 		m.wakeEnabled = true
@@ -986,7 +999,7 @@ func (m *VM) Pause() error {
 	// A packet can have reached the gate just before Pause began. Check on
 	// failures too, since a failed spill still leaves the CPUs paused.
 	defer func() {
-		if m.networkPending.Load() != 0 {
+		if m.wakeEnabled && m.networkPending.Load() != 0 {
 			m.wakeRequested.Store(true)
 			m.signalNetworkWake()
 		}
@@ -994,8 +1007,8 @@ func (m *VM) Pause() error {
 	if err := m.pause(); err != nil {
 		return err
 	}
-	if err := m.spillRAM(); err != nil {
-		return err
+	if opts.ToDisk {
+		return m.spillRAM()
 	}
 	return nil
 }

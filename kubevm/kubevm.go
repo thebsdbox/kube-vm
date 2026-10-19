@@ -118,6 +118,7 @@ func Run(ctx context.Context, opts Options) error {
 				Start:               server.Start,
 				Stop:                server.Shutdown,
 				Pause:               server.Pause,
+				PauseWithOptions:    server.PauseWithOptions,
 				Resume:              server.Resume,
 				Save:                server.Save,
 				Restore:             server.Restore,
@@ -486,13 +487,17 @@ func (s *vmServer) Connect(uid string) error {
 }
 
 func (s *vmServer) Pause(uid string) error {
+	return s.PauseWithOptions(uid, control.PauseOptions{})
+}
+
+func (s *vmServer) PauseWithOptions(uid string, options control.PauseOptions) error {
 	s.mu.Lock()
 	vm, ok := s.vms[uid]
 	s.mu.Unlock()
 	if !ok || vm == nil || vm.vm == nil {
 		return errors.New("vm: instance is not running")
 	}
-	return vm.vm.Pause()
+	return vm.vm.Pause(vmm.PauseOptions{ToDisk: options.ToDisk, WakeOnNetwork: options.WakeOnNetwork})
 }
 
 func (s *vmServer) Resume(uid string) error {

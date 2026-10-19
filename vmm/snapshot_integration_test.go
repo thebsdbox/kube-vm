@@ -73,7 +73,7 @@ func TestSnapshotSpilledPausePreservesRAM(t *testing.T) {
 		return state
 	}
 	before := capture("before.snap")
-	if err := vm.Pause(); err != nil {
+	if err := vm.Pause(vmm.PauseOptions{ToDisk: true}); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"paused.snap", "still-paused.snap"} {

@@ -758,15 +758,18 @@ func newStartCmd() *cobra.Command {
 }
 
 func newPauseCmd() *cobra.Command {
+	var toDisk, wakeOnNetwork bool
 	cmd := &cobra.Command{
 		Use:   "pause [uid]",
-		Short: "Pause a running VM",
+		Short: "Pause a running VM, retaining RAM unless --to-disk is set",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				uid = args[0]
 			}
-			resp, err := dialVM(socketPath, "pause", map[string]any{"uid": uid})
+			resp, err := dialVM(socketPath, "pause", map[string]any{
+				"uid": uid, "to_disk": toDisk, "wake_on_network": wakeOnNetwork,
+			})
 			if err != nil {
 				return err
 			}
@@ -780,6 +783,8 @@ func newPauseCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&toDisk, "to-disk", false, "spill paused RAM to a private disk file and release resident pages")
+	cmd.Flags().BoolVar(&wakeOnNetwork, "wake-on-network", false, "automatically resume on incoming network traffic")
 	return cmd
 }
 

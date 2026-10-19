@@ -206,15 +206,33 @@ Example with default socket:
 ## Pause to disk and network wake-up
 
 ```sh
+# Default: pause CPUs and retain RAM in memory.
 ./kube-vmctl pause --uid vm1
+
+# Opt in to moving RAM to disk.
+./kube-vmctl pause --uid vm1 --to-disk
+
+# Optionally resume automatically when network traffic arrives.
+./kube-vmctl pause --uid vm1 --to-disk --wake-on-network
 ./kube-vmctl resume --uid vm1
 ```
 
-Pausing stops guest CPUs and quiesces device I/O, writes guest RAM to a private
-temporary file, then releases its resident memory without changing guest memory
-addresses. Resuming loads RAM back before allowing device I/O and CPUs to run.
+By default, pause stops guest CPUs without writing RAM to disk or enabling
+automatic network resume. `--to-disk` additionally quiesces device I/O, writes
+guest RAM to a private temporary file, then releases its resident memory without
+changing guest memory addresses. Resuming a disk-paused VM loads RAM back before
+allowing device I/O and CPUs to run.
 The memory file is temporary, not a restartable checkpoint; the daemon must stay
 running. Use **save** for checkpoints that survive daemon shutdown.
+
+In the dashboard's **Details & actions**, **Pause** keeps RAM in memory and
+**Pause to disk** explicitly spills it. Enable **Wake on network activity**
+before pausing to opt in to automatic resume; it is off by default and can be
+used with either pause mode. `POST /api/v1/vms/pause?uid=<uid>` accepts a JSON
+body with boolean options `to_disk` and `wake_on_network`, both defaulting to
+`false`; query parameters and form fields also accept literal `true` or `false`.
+Repeating pause can enable additional options, but does not disable
+ones already enabled; resume first to reset them.
 
 Memory files require space approximately equal to the VM's configured RAM. Set
 `TMPDIR` for the daemon to a directory on a disk-backed filesystem to move RAM
@@ -225,7 +243,8 @@ Pause and resume wait for disk I/O to complete, so large VMs can take longer.
 If restoring RAM fails, the VM remains paused rather than running with incomplete
 memory; correct the storage problem and retry resume.
 
-For TAP and NAT networking, an incoming frame automatically resumes a paused VM.
+With `--wake-on-network`, an incoming TAP or NAT frame automatically resumes a
+paused VM.
 The triggering frame is held until RAM is restored, then processed normally.
 Any incoming traffic, including broadcasts and ARP, can wake the VM; this is not
 limited to established connections or a particular port. Host routing and

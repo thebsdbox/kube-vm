@@ -45,11 +45,11 @@ func TestPausedRAMRunningGuestContinuation(t *testing.T) {
 	}
 	waitForProgress(0)
 	for cycle := 0; cycle < 3; cycle++ {
-		if err := vm.Pause(); err != nil {
+		if err := vm.Pause(vmm.PauseOptions{ToDisk: true}); err != nil {
 			t.Fatal(err)
 		}
 		paused := capture()
-		if err := vm.Pause(); err != nil {
+		if err := vm.Pause(vmm.PauseOptions{ToDisk: true}); err != nil {
 			t.Fatal(err)
 		}
 		repeated := capture()
@@ -65,7 +65,7 @@ func TestPausedRAMRunningGuestContinuation(t *testing.T) {
 		waitForProgress(binary.LittleEndian.Uint32(paused.Mem[0x2000:]))
 	}
 	// Cleanup must close live vCPU workers while their RAM is still spilled.
-	if err := vm.Pause(); err != nil {
+	if err := vm.Pause(vmm.PauseOptions{ToDisk: true}); err != nil {
 		t.Fatal(err)
 	}
 }

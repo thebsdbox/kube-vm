@@ -1241,9 +1241,12 @@ const frontendHTML = `<!doctype html>
       await refresh();
     }
 
-    async function pauseVM(uid) {
+    async function pauseVM(uid, toDisk = false, wakeOnNetwork = false) {
       statusEl.textContent = 'pausing ' + uid + '...';
-      await api('/api/v1/vms/pause?uid=' + encodeURIComponent(uid), { method: 'POST' });
+      await api('/api/v1/vms/pause?uid=' + encodeURIComponent(uid), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to_disk: toDisk, wake_on_network: wakeOnNetwork })
+      });
       statusEl.textContent = 'paused ' + uid;
       await refresh();
     }
@@ -1284,6 +1287,7 @@ const frontendHTML = `<!doctype html>
 
 		let dashboardVMs = [];
 		const expandedVMs = new Set();
+		const networkWakeVMs = new Set();
 
 		function uiElement(tag, className, text) {
 			const element = document.createElement(tag);
@@ -1425,7 +1429,18 @@ const frontendHTML = `<!doctype html>
 			}
 			more.appendChild(details);
 			const extra = uiElement('div', 'actions');
-			button(extra, 'Pause', 'pause', () => pauseVM(vm.uid));
+			const wakeLabel = uiElement('label');
+			const wake = uiElement('input');
+			wake.type = 'checkbox';
+			wake.checked = networkWakeVMs.has(vm.uid);
+			wake.setAttribute('data-vm', vm.uid);
+			wake.setAttribute('data-action', 'wake-on-network');
+			wake.addEventListener('change', () => wake.checked ? networkWakeVMs.add(vm.uid) : networkWakeVMs.delete(vm.uid));
+			wakeLabel.appendChild(wake);
+			wakeLabel.appendChild(uiElement('span', '', 'Wake on network activity (optional)'));
+			more.appendChild(wakeLabel);
+			button(extra, 'Pause', 'pause', () => pauseVM(vm.uid, false, networkWakeVMs.has(vm.uid))).title = 'Stop CPUs and retain RAM in memory';
+			button(extra, 'Pause to disk', 'pause-to-disk', () => pauseVM(vm.uid, true, networkWakeVMs.has(vm.uid))).title = 'Stop CPUs, spill RAM to a private disk file, and release resident pages';
 			button(extra, 'Resume', 'resume', () => resumeVM(vm.uid));
 			button(extra, 'Save snapshot', 'save', () => saveVM(vm.uid));
 			button(extra, 'Restore snapshot', 'restore', () => restoreVM(vm.uid));
@@ -1444,6 +1459,7 @@ const frontendHTML = `<!doctype html>
 			const present = new Set(dashboardVMs.map(vm => vm.uid));
 			for (const uid of storageSamples.keys()) if (!present.has(uid)) storageSamples.delete(uid);
 			for (const uid of expandedVMs) if (!present.has(uid)) expandedVMs.delete(uid);
+			for (const uid of networkWakeVMs) if (!present.has(uid)) networkWakeVMs.delete(uid);
 			if (!dashboardVMs.length) {
 				const empty = uiElement('div', 'empty-state');
 				empty.appendChild(uiElement('strong', '', 'Your next machine starts here'));

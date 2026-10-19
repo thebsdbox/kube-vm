@@ -68,7 +68,7 @@ func TestPausedRAMCyclesReleasePagesAndRestoreExactBytes(t *testing.T) {
 	for cycle := 0; cycle < 4; cycle++ {
 		ramPattern(m.mem, cycle)
 		want := bytes.Clone(m.mem)
-		if err := m.Pause(); err != nil {
+		if err := m.Pause(PauseOptions{ToDisk: true}); err != nil {
 			t.Fatal(err)
 		}
 		f := m.ramFile
@@ -115,6 +115,91 @@ func TestPausedRAMCyclesReleasePagesAndRestoreExactBytes(t *testing.T) {
 	}
 }
 
+func TestPauseDefaultsRetainResidentRAMAndDoNotWake(t *testing.T) {
+	m := ramTestVM(t)
+	ramPattern(m.mem, 2)
+	want := bytes.Clone(m.mem)
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	startRAMWake(m)
+	for _, opts := range [][]PauseOptions{nil, {{}}} {
+		if err := m.Pause(opts...); err != nil {
+			t.Fatal(err)
+		}
+		m.networkActivity()()
+		time.Sleep(20 * time.Millisecond)
+		func() {
+			m.snapshotMu.Lock()
+			defer m.snapshotMu.Unlock()
+			if !m.paused || m.ramFile != nil || m.ramRelease != nil || m.wakeEnabled || m.wakeArmed.Load() || m.wakeRequested.Load() {
+				t.Fatal("default pause spilled RAM or enabled network wake")
+			}
+			resident := make([]byte, len(m.mem)/os.Getpagesize())
+			_, _, errno := unix.Syscall(unix.SYS_MINCORE, uintptr(unsafe.Pointer(&m.mem[0])), uintptr(len(m.mem)), uintptr(unsafe.Pointer(&resident[0])))
+			if errno != 0 {
+				t.Fatal(errno)
+			}
+			for i, page := range resident {
+				if page&1 == 0 {
+					t.Fatalf("default pause reclaimed RAM page %d", i)
+				}
+			}
+			if !bytes.Equal(want, m.mem) {
+				t.Fatal("default pause changed RAM")
+			}
+		}()
+	}
+	if err := m.Resume(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPauseWakeWithoutDiskAndRepeatedOptions(t *testing.T) {
+	m := ramTestVM(t)
+	ramPattern(m.mem, 4)
+	want := bytes.Clone(m.mem)
+	if err := m.Pause(PauseOptions{WakeOnNetwork: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.paused || m.ramFile != nil || !m.wakeEnabled || !m.wakeArmed.Load() {
+		t.Fatal("wake-only pause spilled RAM or repeated pause disabled wake")
+	}
+	// An explicit disk request can upgrade an existing in-memory pause.
+	if err := m.Pause(PauseOptions{ToDisk: true}); err != nil {
+		t.Fatal(err)
+	}
+	f := m.ramFile
+	if err := m.Pause(); err != nil || m.ramFile != f || f == nil || !m.wakeEnabled {
+		t.Fatalf("repeated default pause changed disk/wake state: %v", err)
+	}
+	if err := m.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Pause(PauseOptions{WakeOnNetwork: true}); err != nil {
+		t.Fatal(err)
+	}
+	m.networkActivity()()
+	startRAMWake(m)
+	deadline := time.Now().Add(time.Second)
+	for {
+		m.snapshotMu.Lock()
+		resumed := !m.paused
+		m.snapshotMu.Unlock()
+		if resumed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("wake-only pause did not resume")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !bytes.Equal(want, m.mem) {
+		t.Fatal("wake-only pause changed RAM")
+	}
+}
+
 type failingRAMWriter struct {
 	writeErr, syncErr error
 }
@@ -125,7 +210,7 @@ func TestPausedRAMCreateFailurePreservesMemoryAndReleasesGate(t *testing.T) {
 	ramPattern(m.mem, 6)
 	want := bytes.Clone(m.mem)
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing-spill-directory"))
-	if err := m.Pause(); err == nil {
+	if err := m.Pause(PauseOptions{ToDisk: true}); err == nil {
 		t.Fatal("Pause accepted an unavailable spill directory")
 	}
 
@@ -168,7 +253,7 @@ func TestPausedRAMRestoreFailureRetainsGateAndCanRetry(t *testing.T) {
 	m.mmio, _ = mmio.NewBus(nil, mmio.Config{})
 	ramPattern(m.mem, 7)
 	want := bytes.Clone(m.mem)
-	if err := m.Pause(); err != nil {
+	if err := m.Pause(PauseOptions{ToDisk: true}); err != nil {
 		t.Fatal(err)
 	}
 	f := m.ramFile
@@ -215,7 +300,7 @@ func TestPausedRAMFailedSnapshotAndRestorePreservePause(t *testing.T) {
 	m.mmio, _ = mmio.NewBus(nil, mmio.Config{})
 	ramPattern(m.mem, 8)
 	want := bytes.Clone(m.mem)
-	if err := m.Pause(); err != nil {
+	if err := m.Pause(PauseOptions{ToDisk: true}); err != nil {
 		t.Fatal(err)
 	}
 	f := m.ramFile
@@ -263,7 +348,7 @@ func TestPausedRAMCompletedTrafficDoesNotWakeFuturePause(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		m.networkActivity()()
 	}
-	if err := m.Pause(); err != nil {
+	if err := m.Pause(PauseOptions{ToDisk: true, WakeOnNetwork: true}); err != nil {
 		t.Fatal(err)
 	}
 	startRAMWake(m)
@@ -289,7 +374,7 @@ func TestPausedRAMNetworkWakeAtPauseBoundary(t *testing.T) {
 			if pendingBeforePause {
 				complete = m.networkActivity()
 			}
-			if err := m.Pause(); err != nil {
+			if err := m.Pause(PauseOptions{ToDisk: true, WakeOnNetwork: true}); err != nil {
 				t.Fatal(err)
 			}
 			if !pendingBeforePause {
@@ -396,7 +481,7 @@ func TestPausedRAMTriggeringNetworkPacketIsDeliveredAfterRestore(t *testing.T) {
 	clear(m.mem[0x200:0x208])
 	peer, delivered := ramNetworkBus(t, m)
 	want := bytes.Clone(m.mem)
-	if err := m.Pause(); err != nil {
+	if err := m.Pause(PauseOptions{ToDisk: true, WakeOnNetwork: true}); err != nil {
 		t.Fatal(err)
 	}
 	startRAMWake(m)
@@ -422,9 +507,10 @@ func TestPausedRAMTriggeringNetworkPacketIsDeliveredAfterRestore(t *testing.T) {
 func TestPausedRAMDeviceReceiveStaysGatedUntilManualResume(t *testing.T) {
 	m := ramTestVM(t)
 	peer, delivered := ramNetworkBus(t, m)
-	if err := m.Pause(); err != nil {
+	if err := m.Pause(PauseOptions{ToDisk: true}); err != nil {
 		t.Fatal(err)
 	}
+	startRAMWake(m)
 	packet := []byte("buffered while spilled")
 	if _, err := peer.Write(packet); err != nil {
 		t.Fatal(err)
@@ -451,7 +537,7 @@ func TestPausedRAMDeviceReceiveStaysGatedUntilManualResume(t *testing.T) {
 func TestPausedRAMCloseWhileNetworkReceiveWaitsForGate(t *testing.T) {
 	m := ramTestVM(t)
 	peer, _ := ramNetworkBus(t, m)
-	if err := m.Pause(); err != nil {
+	if err := m.Pause(PauseOptions{ToDisk: true, WakeOnNetwork: true}); err != nil {
 		t.Fatal(err)
 	}
 	f := m.ramFile
@@ -503,7 +589,11 @@ func TestPausedRAMConcurrentLifecycle(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 20; i++ {
-				for _, op := range []func() error{m.Pause, m.Resume} {
+				for _, op := range []func() error{
+					func() error { return m.Pause(PauseOptions{ToDisk: true, WakeOnNetwork: true}) },
+					func() error { return m.Pause() },
+					m.Resume,
+				} {
 					if err := op(); err != nil && !errors.Is(err, ErrVMClosed) {
 						t.Error(err)
 					}
@@ -570,11 +660,17 @@ func TestPausedRAMRejectsActualVSockBeforeChangingState(t *testing.T) {
 	if m.snapshotConfig.VSOCKPort != 0 {
 		t.Fatal("test unexpectedly configured VSock snapshot metadata")
 	}
-	if err := m.Pause(); err == nil || !strings.Contains(err.Error(), "VSock") {
+	if err := m.Pause(PauseOptions{ToDisk: true}); err == nil || !strings.Contains(err.Error(), "VSock") {
 		t.Fatalf("Pause did not reject actual VSock device: %v", err)
 	}
 	if m.paused || m.wakeEnabled || m.wakeArmed.Load() || m.ramFile != nil || m.ramRelease != nil || !bytes.Equal(want, m.mem) {
 		t.Fatal("rejected VSock pause changed VM state or RAM")
+	}
+	if err := m.Pause(); err != nil {
+		t.Fatalf("ordinary pause rejected VSock: %v", err)
+	}
+	if err := m.Resume(); err != nil {
+		t.Fatal(err)
 	}
 	release := m.mmio.Quiesce()
 	release()
