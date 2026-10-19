@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kernel boot | kube-vm design</title>
+    <meta name="description" content="How kube-vm loads a Linux bzImage, constructs guest memory and boot parameters, and enters the kernel through KVM." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+    <script src="design.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / under the hood</span></a>
+    <div><a href="index.html#contents">All chapters</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">01 / Boot architecture</p>
+        <h1>A kernel. Some RAM. The first instruction.</h1>
+        <p>The direct Linux boot path skips a conventional firmware boot sequence. kube-vm prepares the environment a 64-bit Linux kernel expects, then lets KVM execute it.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Table of contents">
+            <h2>Design guide</h2>
+            <ol>
+                <li><a href="boot.html" aria-current="page">01 · Kernel boot</a></li>
+                <li><a href="internals.html">02 · vCPUs &amp; virtio</a></li>
+                <li><a href="storage.html">03 · Block &amp; CoW</a></li>
+                <li><a href="networking.html">04 · TAP &amp; NAT</a></li>
+                <li><a href="snapshots.html">05 · Pause &amp; restore</a></li>
+                <li><a href="switch.html">06 · Layer-2 switching</a></li>
+                <li><a href="images.html">07 · Docker to disk</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article">
+            <section aria-labelledby="sequence">
+                <h2 id="sequence">From host files to guest execution</h2>
+                <p>A kernel image is not a whole machine image. The loader combines a Linux <code>bzImage</code>, an optional initrd, a command line, and the VM's device layout into guest physical memory. The disk supplies the root filesystem; it does not have to contain a bootloader.</p>
+                <figure class="explainer">
+                    <div class="diagram">
+                        <svg viewBox="0 0 680 330" role="img" aria-labelledby="boot-title boot-desc">
+                            <title id="boot-title">Direct kernel boot sequence</title>
+                            <desc id="boot-desc">The loader reads a bzImage and initrd, fills guest RAM with boot parameters and the kernel, configures vCPU zero, and enters Linux through KVM.</desc>
+                            <path class="wire" d="M180 85H260 M180 245H220V125H260 M430 165H495 M580 200V245H430" />
+                            <path class="signal" data-phase="0" pathLength="100" d="M180 85H260" />
+                            <path class="signal amber" data-phase="1" pathLength="100" d="M180 245H220V125H260" />
+                            <path class="signal" data-phase="2" pathLength="100" d="M430 165H495" />
+                            <path class="signal blue" data-phase="3" pathLength="100" d="M580 200V245H430" />
+                            <g class="node" data-phase="0">
+                                <rect x="20" y="45" width="160" height="80" rx="12" />
+                                <text x="100" y="78">Linux bzImage</text><text x="100" y="101" class="small">64-bit entry point</text>
+                            </g>
+                            <g class="node amber" data-phase="1">
+                                <rect x="20" y="205" width="160" height="80" rx="12" />
+                                <text x="100" y="238">Optional initrd</text><text x="100" y="261" class="small">early userspace</text>
+                            </g>
+                            <g class="node" data-phase="0 1">
+                                <rect x="260" y="30" width="170" height="170" rx="12" />
+                                <text x="345" y="62">Guest RAM</text>
+                                <text x="345" y="95" class="small">GDT + page tables</text>
+                                <text x="345" y="120" class="small">zeropage + cmdline</text>
+                                <text x="345" y="145" class="small">kernel @ 0x100000</text>
+                                <text x="345" y="170" class="small">initrd near top</text>
+                            </g>
+                            <g class="node blue" data-phase="2">
+                                <rect x="495" y="125" width="165" height="75" rx="12" />
+                                <text x="577" y="157">vCPU 0</text><text x="577" y="180" class="small">registers + long mode</text>
+                            </g>
+                            <g class="node" data-phase="3">
+                                <rect x="260" y="220" width="170" height="70" rx="12" />
+                                <text x="345" y="250">Linux runs</text><text x="345" y="273" class="small">KVM_RUN → guest</text>
+                            </g>
+                        </svg>
+                    </div>
+                    <div class="animation-toolbar">
+                        <div><button type="button" data-play>Pause animation</button><button type="button" data-replay>Replay</button></div>
+                        <span class="animation-status" aria-live="off"></span>
+                    </div>
+                    <ol class="animation-steps">
+                        <li><button type="button">1 · Load the kernel payload</button><span class="step-detail">Read the bzImage setup header, check its magic and 64-bit entry flag, and copy the protected-mode payload to guest address 0x100000.</span></li>
+                        <li><button type="button">2 · Describe the machine</button><span class="step-detail">Install the GDT, initial page tables, E820 memory map and multiprocessor table. Place the command line and optional page-aligned initrd in RAM.</span></li>
+                        <li><button type="button">3 · Set the entry state</button><span class="step-detail">Configure the bootstrap vCPU's segment and control registers for long mode. Its instruction pointer targets the kernel's 64-bit entry; RSI points at the zeropage.</span></li>
+                        <li><button type="button">4 · Hand execution to KVM</button><span class="step-detail">The vCPU run loop enters the guest. Linux discovers virtio-MMIO devices from command-line entries and mounts the root filesystem according to your boot arguments.</span></li>
+                    </ol>
+                    <figcaption>Conceptual boot order, not a timing benchmark. Select any step to freeze and inspect it.</figcaption>
+                </figure>
+            </section>
+            <section aria-labelledby="memory">
+                <h2 id="memory">The boot contract lives in memory</h2>
+                <h3>Zeropage and command line</h3>
+                <p>The Linux boot-parameter structure is placed at <code>0x010000</code>; the NUL-terminated command line is at <code>0x020000</code>. The loader adds a <code>virtio_mmio.device=SIZE@ADDRESS:IRQ</code> argument for each device, followed by the configured user arguments.</p>
+                <h3>A map, not just a byte count</h3>
+                <p>The E820 map tells Linux which guest addresses are RAM. The x86 layout reserves the MMIO hole from <code>0xd0000000</code> to <code>0x100000000</code>; large-memory VMs map additional RAM above it. Initial page tables establish the identity mapping needed to enter the kernel.</p>
+                <h3>The bootstrap processor starts the rest</h3>
+                <p>The Linux loader initializes vCPU 0's entry registers. The multiprocessor table describes the configured processors so the guest can bring up additional vCPUs. kube-vm supplies virtual interrupt-controller and timer state through KVM.</p>
+            </section>
+            <section aria-labelledby="try">
+                <h2 id="try">Choose what becomes PID 1</h2>
+                <p>From the repository root, after <code>make build</code>, a direct initrd boot can look like this. Supply your own compatible kernel and initrd:</p>
+                <pre><code>./bin/kube-vm -server=false \
+  -kernel ./bzImage \
+  -initrd ./initrd.cpio.gz \
+  -mem 1024 -cpu 2 \
+  -cmdline "console=hvc0 reboot=t"</code></pre>
+                <p>An initrd normally supplies <code>/init</code>. For a raw ext4 root disk, attach it with <code>-block</code> or <code>-cow-block</code> and configure a root such as <code>root=/dev/vda rw</code>. The <a href="images.html">Docker disk chapter</a> explains why this is <em>vda</em>, not <em>vda1</em>, for disks built by the Make target.</p>
+                <div class="callout"><strong>Kernel configuration matters.</strong> KVM runs the CPU; it does not supply missing Linux drivers. Build in virtio-MMIO, the needed virtio block/console drivers, and ext4, or make them available in an initrd. Firmware/ISO boot is a separate, experimental path—not this direct bzImage flow.</div>
+            </section>
+            <section aria-labelledby="source">
+                <h2 id="source">Read the implementation</h2>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm/blob/main/os/linux/loader_amd64.go">Linux loader</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/os/linux/mptable_amd64.go">Multiprocessor table</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/vmm/arch/arch_amd64.go">x86 machine setup</a></p>
+            </section>
+            <nav class="next-page" aria-label="Chapter navigation"><a href="index.html#contents">← Overview</a><a href="internals.html">Next: vCPUs &amp; virtio →</a></nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Design notes · Linux + KVM + Go</footer>
+</body>
+</html>

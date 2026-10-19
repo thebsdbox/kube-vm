@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>vCPUs, MMIO &amp; virtio | kube-vm design</title>
+    <meta name="description" content="Explore kube-vm's KVM execution loop, virtio-MMIO bus, packed virtqueues, descriptor chains, and interrupts." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+    <script src="design.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / under the hood</span></a>
+    <div><a href="index.html#contents">All chapters</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">02 / The execution &amp; I/O contract</p>
+        <h1>Real CPU execution. Cooperative devices.</h1>
+        <p>KVM executes guest instructions. Go handles the device model. Shared guest memory connects the two, with MMIO registers for control and packed virtqueues for the work itself.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Table of contents">
+            <h2>Design guide</h2>
+            <ol>
+                <li><a href="boot.html">01 · Kernel boot</a></li>
+                <li><a href="internals.html" aria-current="page">02 · vCPUs &amp; virtio</a></li>
+                <li><a href="storage.html">03 · Block &amp; CoW</a></li>
+                <li><a href="networking.html">04 · TAP &amp; NAT</a></li>
+                <li><a href="snapshots.html">05 · Pause &amp; restore</a></li>
+                <li><a href="switch.html">06 · Layer-2 switching</a></li>
+                <li><a href="images.html">07 · Docker to disk</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article">
+            <section aria-labelledby="loop">
+                <h2 id="loop">A request crosses the boundary</h2>
+                <p>Virtio is a contract between a guest driver and a host device, not an emulation of a physical controller. The guest describes buffers in RAM; the device consumes them and reports completion.</p>
+                <figure class="explainer">
+                    <div class="diagram">
+                        <svg viewBox="0 0 680 350" role="img" aria-labelledby="io-title io-desc">
+                            <title id="io-title">Virtio request and completion loop</title>
+                            <desc id="io-desc">A guest driver publishes a descriptor chain, notifies a virtio-MMIO device through a KVM exit, and receives an interrupt after the device updates the packed ring.</desc>
+                            <path class="wire" d="M190 75H270 M455 75H505 M590 115V235 M505 275H455 M270 275H110V115" />
+                            <path class="signal" data-phase="0" pathLength="100" d="M190 75H270" />
+                            <path class="signal amber" data-phase="1" pathLength="100" d="M455 75H505" />
+                            <path class="signal" data-phase="2" pathLength="100" d="M590 115V235" />
+                            <path class="signal blue" data-phase="3" pathLength="100" d="M505 275H455" />
+                            <path class="signal blue" data-phase="3" pathLength="100" d="M270 275H110V115" />
+                            <g class="node" data-phase="0 3"><rect x="25" y="35" width="165" height="80" rx="12" /><text x="107" y="68">Guest driver</text><text x="107" y="92" class="small">running on a vCPU</text></g>
+                            <g class="node" data-phase="0"><rect x="270" y="35" width="185" height="80" rx="12" /><text x="362" y="65">Packed ring in RAM</text><text x="362" y="92" class="small">addr · len · id · flags</text></g>
+                            <g class="node amber" data-phase="1"><rect x="505" y="35" width="160" height="80" rx="12" /><text x="585" y="68">MMIO notify</text><text x="585" y="92" class="small">KVM exit → bus</text></g>
+                            <g class="node" data-phase="2"><rect x="505" y="235" width="160" height="80" rx="12" /><text x="585" y="268">Go device</text><text x="585" y="292" class="small">disk / net / console</text></g>
+                            <g class="node blue" data-phase="3"><rect x="270" y="235" width="185" height="80" rx="12" /><text x="362" y="268">Mark buffers used</text><text x="362" y="292" class="small">IRQ when required</text></g>
+                            <text x="340" y="173" class="small">CONTROL: MMIO registers</text>
+                            <text x="340" y="195" class="small">DATA: descriptor-addressed memory</text>
+                        </svg>
+                    </div>
+                    <div class="animation-toolbar">
+                        <div><button type="button" data-play>Pause animation</button><button type="button" data-replay>Replay</button></div>
+                        <span class="animation-status" aria-live="off"></span>
+                    </div>
+                    <ol class="animation-steps">
+                        <li><button type="button">1 · Publish buffers</button><span class="step-detail">The driver fills descriptor addresses, lengths and flags, then makes a chain available using the packed ring's availability and wrap bits.</span></li>
+                        <li><button type="button">2 · Ring the doorbell</button><span class="step-detail">A write to QueueNotify exits guest execution into the VMM. The MMIO bus routes the access to the device that owns that address range.</span></li>
+                        <li><button type="button">3 · Process the chain</button><span class="step-detail">The device follows descriptors into guest memory and performs the backend operation. Indirect descriptors let a ring entry reference a separate descriptor table.</span></li>
+                        <li><button type="button">4 · Complete and interrupt</button><span class="step-detail">The device returns used lengths and advances its packed-ring cursor. Event suppression determines whether to signal an interrupt; the guest reclaims completed buffers.</span></li>
+                    </ol>
+                    <figcaption>A conceptual request lifecycle. Net RX is backend-driven after the guest supplies receive buffers; not every operation needs a fresh notification or interrupt.</figcaption>
+                </figure>
+            </section>
+            <section aria-labelledby="vcpus">
+                <h2 id="vcpus">What a vCPU actually does</h2>
+                <p>A vCPU has its own KVM state and a run loop associated with a host OS thread. <code>KVM_RUN</code> enters guest execution and returns for exits that require userspace handling, such as I/O ports and MMIO. Ordinary guest computation is not interpreted instruction-by-instruction in Go.</p>
+                <p>Guest physical RAM is mapped into the VMM and registered with KVM. The guest CPU and device handlers therefore see the same backing memory. Guest virtual addresses still pass through the guest's page tables; a descriptor contains a guest <em>physical</em> buffer address.</p>
+                <p>The architecture layer creates the interrupt controller and PIT, configures CPUID for the selected topology, and prepares per-vCPU state. <a href="snapshots.html">Pause</a> requests make the run loops leave KVM and wait at a synchronization point.</p>
+            </section>
+            <section aria-labelledby="bus">
+                <h2 id="bus">The bus is MMIO, not PCI</h2>
+                <p>The virtio-MMIO bus assigns each device a <strong>4 KiB register window</strong> starting at <code>0xd0000000</code> and an IRQ starting at <code>5</code>, incrementing for each attachment. The boot loader advertises those assignments to Linux in the kernel command line.</p>
+                <h3>Discover → negotiate → configure → run</h3>
+                <ul>
+                    <li><strong>Identity:</strong> magic, transport version and device ID tell the driver what it found.</li>
+                    <li><strong>Features:</strong> device and driver feature registers establish the shared capabilities.</li>
+                    <li><strong>Queues:</strong> queue selection, size, guest-memory addresses and ready state configure each ring.</li>
+                    <li><strong>Notifications:</strong> queue notify, interrupt status and interrupt acknowledgement coordinate work.</li>
+                </ul>
+                <div class="callout"><strong>Packed queues specifically.</strong> This implementation requires the modern version, packed-ring, indirect-descriptor and event-index features. It does not implement split virtqueues. In a packed ring, availability and completion live in the same descriptor ring, with index and wrap state distinguishing successive passes.</div>
+                <h3>Why the cursor is part of a checkpoint</h3>
+                <p>RAM contains the descriptors, but it is not the entire queue state. The host also tracks available/used indexes and wrap bits. Restoring only RAM could process a descriptor twice or skip it. The checkpoint includes queue cursors and transport registers, and the bus's I/O gate quiesces handlers while the state is captured.</p>
+            </section>
+            <section aria-labelledby="devices">
+                <h2 id="devices">One transport, different backends</h2>
+                <p><a href="storage.html">Block</a> interprets sector requests; <a href="networking.html">net</a> moves Ethernet frames; console carries character streams. VSock provides another guest/host communication device, but live VSock state is not supported by portable checkpoints. The common MMIO/queue layer handles transport mechanics, not the meaning of each device's payload.</p>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm/blob/main/vmm/vm.go">VM execution loop</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/virtio/mmio/bus.go">MMIO bus</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/virtio/virtq/virtq.go">Packed queue</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/virtio/virtio.go">Device features</a></p>
+            </section>
+            <nav class="next-page" aria-label="Chapter navigation"><a href="boot.html">← Kernel boot</a><a href="storage.html">Next: block &amp; CoW →</a></nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Design notes · Linux + KVM + Go</footer>
+</body>
+</html>

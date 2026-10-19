@@ -512,10 +512,16 @@
             }
         }
     </style>
+    <link rel="stylesheet" href="design.css" />
 </head>
 
 <body>
-    <main class="page-wrap">
+    <a class="skip-link" href="#main">Skip to content</a>
+    <nav class="site-nav" aria-label="Main navigation">
+        <a class="wordmark" href="index.html">kube-vm<span> / under the hood</span></a>
+        <div><a href="#contents">Design guide</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
+    </nav>
+    <main class="page-wrap" id="main">
         <section class="hero">
             <span class="brand-tag">kube-vm.io</span>
             <h1>Run Kubernetes-ready virtual machines with speed and control.</h1>
@@ -538,6 +544,20 @@
                     Capture and restore VM state to speed up repeatable test scenarios.
                 </div>
             </div>
+        </section>
+
+        <section class="section" id="contents" style="--delay: .04s;" aria-labelledby="contents-title">
+            <h2 id="contents-title">Under the hood</h2>
+            <p class="section-sub">Follow a VM from its first instruction to a portable checkpoint. Seven illustrated deep dives, with step-by-step animations you can pause and explore.</p>
+            <ol class="contents-grid">
+                <li><a href="boot.html"><strong>Boot directly from a kernel</strong><span>From a Linux bzImage to guest RAM, boot parameters, and the first vCPU.</span></a></li>
+                <li><a href="internals.html"><strong>vCPUs, MMIO &amp; virtio queues</strong><span>The execution loop and the shared-memory contract behind guest I/O.</span></a></li>
+                <li><a href="storage.html"><strong>Virtio block &amp; copy-on-write</strong><span>Trace a disk request, overlay allocation, and reads from an immutable base.</span></a></li>
+                <li><a href="networking.html"><strong>Virtio net, TAP &amp; NAT</strong><span>Follow Ethernet frames into the host and packets out through NAT.</span></a></li>
+                <li><a href="snapshots.html"><strong>Pause, checkpoint &amp; restore</strong><span>What is saved, how to move both artifacts, and where portability ends.</span></a></li>
+                <li><a href="switch.html"><strong>Layer 2 &amp; kube-vm-switch</strong><span>MAC learning, flooding, and the boundary between a TAP attachment and a switch.</span></a></li>
+                <li><a href="images.html"><strong>From Docker image to VM disk</strong><span>Export a root filesystem, create ext4, and supply a kernel separately.</span></a></li>
+            </ol>
         </section>
 
         <section class="section" style="--delay: .08s;">
