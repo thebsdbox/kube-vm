@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Docker image to VM disk | kube-vm design</title>
+    <meta name="description" content="Build a raw ext4 VM root disk from a Docker image using kube-vm's build-disk target, then boot it with a separate Linux kernel." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+    <script src="design.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / under the hood</span></a>
+    <div><a href="index.html#contents">All chapters</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">07 / Image pipeline</p>
+        <h1>Package with Docker. Boot with Linux.</h1>
+        <p>A Docker image is a convenient root-filesystem recipe. kube-vm's build-disk target exports that filesystem into a raw ext4 image; the VM still needs its own kernel and an init process.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Table of contents">
+            <h2>Design guide</h2>
+            <ol>
+                <li><a href="boot.html">01 · Kernel boot</a></li>
+                <li><a href="internals.html">02 · vCPUs &amp; virtio</a></li>
+                <li><a href="storage.html">03 · Block &amp; CoW</a></li>
+                <li><a href="networking.html">04 · TAP &amp; NAT</a></li>
+                <li><a href="snapshots.html">05 · Pause &amp; restore</a></li>
+                <li><a href="switch.html">06 · Layer-2 switching</a></li>
+                <li><a href="images.html" aria-current="page">07 · Docker to disk</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article">
+            <section aria-labelledby="pipeline">
+                <h2 id="pipeline">Flatten files, not a running container</h2>
+                <p>The build creates a stopped container from the selected image and exports its filesystem as a tar stream. No container workload needs to run. The VM later boots that userspace under its own Linux kernel, not the Docker host's kernel.</p>
+                <figure class="explainer">
+                    <div class="diagram" tabindex="0" role="region" aria-label="Scrollable disk build diagram">
+                        <svg viewBox="0 0 680 330" role="img" aria-labelledby="image-title image-desc">
+                            <title id="image-title">Docker root filesystem to raw VM disk</title>
+                            <desc id="image-desc">An optional Dockerfile builds an image. A stopped container is exported into a loop-mounted sparse ext4 disk. The disk is synced, unmounted, checked, and attached to a VM with a separate kernel.</desc>
+                            <path class="wire" d="M180 75H260 M430 75H510 M590 115V220H430 M260 260H180" />
+                            <path class="signal" data-phase="0" pathLength="100" d="M180 75H260" />
+                            <path class="signal amber" data-phase="1" pathLength="100" d="M430 75H510" />
+                            <path class="signal blue" data-phase="2" pathLength="100" d="M590 115V220H430" />
+                            <path class="signal" data-phase="3" pathLength="100" d="M260 260H180" />
+                            <g class="node" data-phase="0"><rect x="20" y="35" width="160" height="80" rx="12" /><text x="100" y="68">Dockerfile</text><text x="100" y="93" class="small">optional image build</text></g>
+                            <g class="node" data-phase="0 1"><rect x="260" y="35" width="170" height="80" rx="12" /><text x="345" y="68">Docker image</text><text x="345" y="93" class="small">docker create</text></g>
+                            <g class="node amber" data-phase="1"><rect x="510" y="35" width="150" height="80" rx="12" /><text x="585" y="68">Export rootfs</text><text x="585" y="93" class="small">tar stream</text></g>
+                            <g class="node blue" data-phase="2 3"><rect x="260" y="220" width="170" height="80" rx="12" /><text x="345" y="251">Raw ext4 image</text><text x="345" y="278" class="small">no partition table</text></g>
+                            <g class="node" data-phase="3"><rect x="20" y="220" width="160" height="80" rx="12" /><text x="100" y="251">VM root disk</text><text x="100" y="278" class="small">+ separate bzImage</text></g>
+                            <text x="545" y="275" class="small">sparse file → mkfs</text><text x="545" y="297" class="small">loop mount → extract</text>
+                        </svg>
+                    </div>
+                    <div class="animation-toolbar">
+                        <div><button type="button" data-play>Pause animation</button><button type="button" data-replay>Replay</button></div>
+                        <span class="animation-status" aria-live="off"></span>
+                    </div>
+                    <ol class="animation-steps">
+                        <li><button type="button">1 · Select or build userspace</button><span class="step-detail">DOCKER_TAG names the source image. If DOCKERFILE is set, first build it from the repository-root context. Create a temporary stopped container from that image.</span></li>
+                        <li><button type="button">2 · Export the merged filesystem</button><span class="step-detail">docker export provides the container's root filesystem, not image-layer history, runtime metadata, or the contents of mounted volumes.</span></li>
+                        <li><button type="button">3 · Populate an ext4 disk</button><span class="step-detail">Create a sparse file, format ext4 with lazy initialization disabled, loop-mount it, and extract the tar stream into its root.</span></li>
+                        <li><button type="button">4 · Finish and attach</button><span class="step-detail">Sync, unmount, run e2fsck, and remove the temporary container. Attach the resulting image directly or use it as an immutable CoW base.</span></li>
+                    </ol>
+                    <figcaption>Docker is the build-time packaging tool. There is no Docker daemon required inside the resulting VM unless your own workload needs one.</figcaption>
+                </figure>
+            </section>
+            <section aria-labelledby="build">
+                <h2 id="build">Build on a disposable Linux workspace</h2>
+                <p>You need Docker, <code>sudo</code>, loop-mount support and ext4 tools (<code>mkfs.ext4</code>, <code>e2fsck</code>). Run from the repository root. Create the output directory and a dedicated, empty mount point first; the target does not do that for you.</p>
+                <pre><code>mkdir -p ./disks ./rootfs-mount
+make build-disk \
+  DOCKER_TAG=kube-vm-rootfs \
+  DOCKERFILE=./Dockerfiles/Dockerfile_ubuntu \
+  DISK_DIR=./disks \
+  DISK_IMG=base.img \
+  DISK_SIZE=2500M \
+  MOUNT_DIR="$(pwd)/rootfs-mount"</code></pre>
+                <p>Omit <code>DOCKERFILE</code> to use an image already available to Docker. Defaults are <code>DISK_DIR=disks</code>, <code>DISK_IMG=kube-vm-disk.img</code>, <code>DISK_SIZE=2500M</code> and <code>MOUNT_DIR=/mnt</code>. A sparse file has the requested logical capacity without eagerly allocating all of its host blocks; populated files and metadata consume real space.</p>
+                <div class="callout"><strong>Protect existing data.</strong> This target formats the output path and mounts onto the chosen directory. Use a new image filename and an unused mount point, never a live VM disk. If a build fails, check mounts and the temporary container before retrying; the recipe does not install a cleanup trap.</div>
+            </section>
+            <section aria-labelledby="bootable">
+                <h2 id="bootable">A container rootfs is not automatically bootable</h2>
+                <h3>Supply init and drivers deliberately</h3>
+                <p>Docker's <code>CMD</code> and <code>ENTRYPOINT</code> metadata are not executed by Linux when it mounts this disk. The root filesystem must provide an init process, such as <code>/sbin/init</code>, or you must specify a suitable <code>init=</code> argument. Likewise, guest networking and SSH must be configured as guest services.</p>
+                <p>The included Ubuntu Dockerfile installs systemd and SSH; the Kubernetes variant adds cluster tooling. These are starting points for experiments, not hardened images. Review account credentials and privilege settings before any network exposure.</p>
+                <h3>Whole disk means /dev/vda</h3>
+                <p>The target formats the <em>entire file</em> as ext4. There is no partition table, EFI partition or bootloader. For the first attached virtio block disk use <code>root=/dev/vda</code>, not <code>/dev/vda1</code>. Attach additional devices deliberately; changing their order can change Linux device names.</p>
+                <pre><code>./bin/kube-vm -server=false \
+  -kernel ./bzImage \
+  -cow-block ./disks/base.img=./disks/test.overlay \
+  -cmdline "console=hvc0 root=/dev/vda rw init=/sbin/init"</code></pre>
+                <p>This no-initrd example requires the kernel to have virtio-MMIO, virtio block, the chosen console and ext4 built in. If those are modules, provide an initrd that loads them before mounting root. The kernel must also be compatible with the image's userspace architecture.</p>
+            </section>
+            <section aria-labelledby="reuse">
+                <h2 id="reuse">Build once, give each VM a private future</h2>
+                <p>Once the base is checked and unmounted, keep it unchanged and use a different <a href="storage.html">CoW overlay</a> for each VM. Docker layers are flattened during export; kube-vm's overlay is a separate block-level mechanism, not Docker's filesystem layer stack.</p>
+                <p>If you later need the running machine's memory and execution state too, take a <a href="snapshots.html">full checkpoint</a>. A root disk alone restarts the operating system; a checkpoint resumes the captured machine.</p>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm/blob/main/Makefile">build-disk recipe</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/Dockerfiles/Dockerfile_ubuntu">Ubuntu rootfs recipe</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/Dockerfiles/Dockerfile_ubuntu_kubernetes">Kubernetes rootfs recipe</a></p>
+            </section>
+            <nav class="next-page" aria-label="Chapter navigation"><a href="switch.html">← Layer-2 switching</a><a href="index.html#contents">Back to all chapters →</a></nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Design notes · Linux + KVM + Go</footer>
+</body>
+</html>

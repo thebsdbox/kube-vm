@@ -95,9 +95,9 @@ pre code { font-size: inherit; }
     border-radius: 14px;
     background: radial-gradient(ellipse at 50% 0, #173f32, #091b14 80%);
     padding: .7rem;
-    overflow: hidden;
+    overflow-x: auto;
 }
-.diagram svg { display: block; width: 100%; height: auto; }
+.diagram svg { display: block; width: 100%; min-width: 560px; height: auto; }
 .diagram text { fill: #d7efe1; font-family: "Space Grotesk", "Segoe UI", sans-serif; font-size: 16px; text-anchor: middle; }
 .diagram .small { font-family: "IBM Plex Mono", Consolas, monospace; font-size: 11px; fill: #a1c2af; }
 .diagram .node rect { fill: #122f25; stroke: #3e6c56; stroke-width: 1.5; transition: fill .4s, stroke .4s; }
@@ -112,6 +112,8 @@ pre code { font-size: inherit; }
 .diagram .amber.signal { stroke: #fcd34d; }
 .diagram .memory-cell { fill: #204b36; stroke: #446f55; }
 .diagram .is-current .memory-cell { animation: cell-pulse 1.4s ease-in-out infinite alternate; }
+.diagram .is-current .memory-cell:nth-child(2) { animation-delay: .2s; }
+.diagram .is-current .memory-cell:nth-child(3) { animation-delay: .4s; }
 .animation-toolbar { display: none; align-items: center; justify-content: space-between; gap: .7rem; margin: 1rem 0; flex-wrap: wrap; }
 .explainer.ready .animation-toolbar { display: flex; }
 .animation-toolbar > div { display: flex; gap: .5rem; }

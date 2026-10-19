@@ -39,7 +39,7 @@
                 <h2 id="loop">A request crosses the boundary</h2>
                 <p>Virtio is a contract between a guest driver and a host device, not an emulation of a physical controller. The guest describes buffers in RAM; the device consumes them and reports completion.</p>
                 <figure class="explainer">
-                    <div class="diagram">
+                    <div class="diagram" tabindex="0" role="region" aria-label="Scrollable virtio request diagram">
                         <svg viewBox="0 0 680 350" role="img" aria-labelledby="io-title io-desc">
                             <title id="io-title">Virtio request and completion loop</title>
                             <desc id="io-desc">A guest driver publishes a descriptor chain, notifies a virtio-MMIO device through a KVM exit, and receives an interrupt after the device updates the packed ring.</desc>

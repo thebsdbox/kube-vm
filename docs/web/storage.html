@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Virtio block &amp; CoW | kube-vm design</title>
+    <meta name="description" content="Trace virtio block I/O and kube-vm's append-only, cluster-based copy-on-write disk overlays." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+    <script src="design.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / under the hood</span></a>
+    <div><a href="index.html#contents">All chapters</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">03 / Storage architecture</p>
+        <h1>One base. Private changes. A complete disk.</h1>
+        <p>The guest sees a virtio block device. Behind it, kube-vm can combine a read-only base with a writable copy-on-write overlay—without teaching the guest about layers.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Table of contents">
+            <h2>Design guide</h2>
+            <ol>
+                <li><a href="boot.html">01 · Kernel boot</a></li>
+                <li><a href="internals.html">02 · vCPUs &amp; virtio</a></li>
+                <li><a href="storage.html" aria-current="page">03 · Block &amp; CoW</a></li>
+                <li><a href="networking.html">04 · TAP &amp; NAT</a></li>
+                <li><a href="snapshots.html">05 · Pause &amp; restore</a></li>
+                <li><a href="switch.html">06 · Layer-2 switching</a></li>
+                <li><a href="images.html">07 · Docker to disk</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article">
+            <section aria-labelledby="cow">
+                <h2 id="cow">Read the latest cluster, wherever it lives</h2>
+                <p>Disk offsets are split into <strong>4 KiB clusters</strong> by default. An in-memory index records the latest overlay record for each changed cluster. Reads consult that index; writes append a new version instead of changing the base.</p>
+                <figure class="explainer">
+                    <div class="diagram" tabindex="0" role="region" aria-label="Scrollable copy-on-write diagram">
+                        <svg viewBox="0 0 680 350" role="img" aria-labelledby="cow-title cow-desc">
+                            <title id="cow-title">Copy-on-write cluster lookup and append</title>
+                            <desc id="cow-desc">An unchanged read goes to the base disk. A partial write merges with current cluster data, appends an overlay record, and updates the index. Later reads use the overlay.</desc>
+                            <path class="wire" d="M180 170H260 M340 125V65H490 M340 215V280H490" />
+                            <path class="signal" data-phase="0" pathLength="100" d="M180 170H260" />
+                            <path class="signal amber" data-phase="0" pathLength="100" d="M340 125V65H490" />
+                            <path class="signal amber" data-phase="1" pathLength="100" d="M490 65H340V125" />
+                            <path class="signal" data-phase="1" pathLength="100" d="M180 170H260" />
+                            <path class="signal blue" data-phase="2" pathLength="100" d="M340 215V280H490" />
+                            <path class="signal blue" data-phase="3" pathLength="100" d="M490 280H340V215" />
+                            <path class="signal" data-phase="3" pathLength="100" d="M260 170H180" />
+                            <g class="node" data-phase="0 1 3"><rect x="20" y="125" width="160" height="90" rx="12" /><text x="100" y="161">virtio-blk</text><text x="100" y="187" class="small">logical disk offsets</text></g>
+                            <g class="node" data-phase="0 1 3"><rect x="260" y="125" width="160" height="90" rx="12" /><text x="340" y="160">Cluster index</text><text x="340" y="186" class="small">cluster → latest record</text></g>
+                            <g class="node amber" data-phase="0 1"><rect x="490" y="25" width="170" height="90" rx="12" /><text x="575" y="60">Immutable base</text><text x="575" y="87" class="small">fallback on a miss</text></g>
+                            <g class="node blue" data-phase="2 3">
+                                <rect x="490" y="235" width="170" height="90" rx="12" />
+                                <text x="575" y="260">Private overlay</text>
+                                <g aria-hidden="true"><rect class="memory-cell" x="531" y="274" width="23" height="15" rx="3" /><rect class="memory-cell" x="563" y="274" width="23" height="15" rx="3" /><rect class="memory-cell" x="595" y="274" width="23" height="15" rx="3" /></g>
+                                <text x="575" y="310" class="small">append → append →</text>
+                            </g>
+                            <text x="340" y="305" class="small">write: merge, then append</text>
+                            <text x="340" y="89" class="small">read miss</text>
+                        </svg>
+                    </div>
+                    <div class="animation-toolbar">
+                        <div><button type="button" data-play>Pause animation</button><button type="button" data-replay>Replay</button></div>
+                        <span class="animation-status" aria-live="off"></span>
+                    </div>
+                    <ol class="animation-steps">
+                        <li><button type="button">1 · Read an untouched cluster</button><span class="step-detail">There is no index entry for this cluster. Read the requested bytes from the base at the same logical offset.</span></li>
+                        <li><button type="button">2 · Merge a partial write</button><span class="step-detail">Read the current cluster from the latest overlay record or the base. Replace only the byte range the guest changed; preserve the rest.</span></li>
+                        <li><button type="button">3 · Append a new record</button><span class="step-detail">Write the cluster number and complete cluster data to the end of the overlay. Point the in-memory index at this newest record.</span></li>
+                        <li><button type="button">4 · Read the changed cluster</button><span class="step-detail">The index now hits. Read the requested bytes from the new overlay record; the original base still has its original contents.</span></li>
+                    </ol>
+                    <figcaption>Amber = base reads; blue = overlay traffic; green = guest/index path. This is kube-vm's own CoW format, not qcow2 or a raw ext4 overlay.</figcaption>
+                </figure>
+            </section>
+            <section aria-labelledby="request">
+                <h2 id="request">What crosses the virtio queue?</h2>
+                <p>A block request has a <strong>16-byte header</strong>, one or more data buffers, and a <strong>one-byte status</strong>. Its sector field uses 512-byte units, independently of the overlay's cluster size. A filesystem block is yet another layer; do not assume all three sizes are identical.</p>
+                <ul>
+                    <li><strong>Read:</strong> fill guest-writable data buffers from the backing store.</li>
+                    <li><strong>Write:</strong> consume guest-provided data buffers and update the backing store.</li>
+                    <li><strong>Flush:</strong> ask storage to synchronize, rather than transferring a payload.</li>
+                    <li><strong>Get ID / unsupported requests:</strong> return the supported identification response or an unsupported status.</li>
+                </ul>
+                <p>The device checks request layout, buffer direction and capacity bounds. It returns OK, I/O error or unsupported status, publishes the used descriptor chain, and notifies the guest as required by the queue's event state. A read-only device advertises that property and rejects writes.</p>
+            </section>
+            <section aria-labelledby="format">
+                <h2 id="format">The overlay is a log, not a second filesystem</h2>
+                <p>The header stores a format magic, version, cluster size and logical disk size. Records contain a cluster number followed by that cluster's bytes. Opening an existing overlay scans its records to rebuild the latest-record index.</p>
+                <p>Repeated writes to the same cluster append repeated versions. This saves the cost of copying an entire base for each VM, but does <em>not</em> mean overlay growth is bounded by the amount of unique changed data. A small guest write can cause a full-cluster read/merge/append.</p>
+                <div class="callout"><strong>Keep the pair together.</strong> Ordinary CoW operation still depends on the unchanged base. Do not modify the base under an overlay, share a writable overlay between running VMs, or run an ext4 checker on the overlay container. A <a href="snapshots.html">full checkpoint</a> instead materializes the logical disk contents into portable assets.</div>
+                <h3>Other backing stores</h3>
+                <p>Block specifications also support local files, read-only HTTP(S) storage, and <code>mem:BYTES</code> RAM disks. A plain writable <code>-block</code> image changes in place; append <code>:ro</code> for read-only file/memory specs. CoW explicitly separates the shared base from each VM's writes.</p>
+            </section>
+            <section aria-labelledby="try">
+                <h2 id="try">Give each VM its own overlay</h2>
+                <p>With a daemon running, attach a base and a private overlay using the convenience flag:</p>
+                <pre><code>./bin/kube-vmctl start --uid worker-a --detach \
+  --kernel ./bzImage \
+  --cmdline "console=hvc0 root=/dev/vda rw" \
+  --cow-block ./disks/base.img=./disks/worker-a.overlay</code></pre>
+                <p>The canonical block specification is <code>cow:/path/base.img?overlay=/path/vm.overlay</code>. The CLI encodes <code>--cow-block BASE=OVERLAY</code> into that form. Booting without an initrd requires the root filesystem and block drivers to be built into the kernel.</p>
+                <h3>Measure guest-visible I/O</h3>
+                <p>The API and dashboard report per-disk operations, transferred bytes, errors, in-flight work and completion latency. Those metrics describe guest requests, not host physical I/O or guest filesystem free space; CoW write amplification is not included.</p>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm/blob/main/virtio/block.go">Block requests</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/virtio/cow_storage.go">CoW format and I/O</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/vmconfig/block_specs.go">Block specifications</a></p>
+            </section>
+            <nav class="next-page" aria-label="Chapter navigation"><a href="internals.html">← vCPUs &amp; virtio</a><a href="networking.html">Next: TAP &amp; NAT →</a></nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Design notes · Linux + KVM + Go</footer>
+</body>
+</html>

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Layer 2 &amp; kube-vm-switch | kube-vm design</title>
+    <meta name="description" content="Understand the companion kube-vm-switch project's TCX/eBPF Ethernet dataplane, explicit MAC registration, TAP ports, and current integration boundaries." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+    <script src="design.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / under the hood</span></a>
+    <div><a href="index.html#contents">All chapters</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">06 / Companion project · Layer 2</p>
+        <h1>Switch frames in the kernel. Program ownership explicitly.</h1>
+        <p>kube-vm-switch is a standalone Linux TCX/eBPF Ethernet switch. A private Unix-socket control plane registers guest MAC-to-port mappings; the kernel forwards the traffic.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Table of contents">
+            <h2>Design guide</h2>
+            <ol>
+                <li><a href="boot.html">01 · Kernel boot</a></li>
+                <li><a href="internals.html">02 · vCPUs &amp; virtio</a></li>
+                <li><a href="storage.html">03 · Block &amp; CoW</a></li>
+                <li><a href="networking.html">04 · TAP &amp; NAT</a></li>
+                <li><a href="snapshots.html">05 · Pause &amp; restore</a></li>
+                <li><a href="switch.html" aria-current="page">06 · Layer-2 switching</a></li>
+                <li><a href="images.html">07 · Docker to disk</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article">
+            <section aria-labelledby="boundary">
+                <h2 id="boundary">Two projects, a clear integration boundary</h2>
+                <p>The companion source lives at <a href="https://github.com/thebsdbox/kube-vm-switch">thebsdbox/kube-vm-switch</a>, not inside this checkout. This chapter describes its implemented TCX dataplane and how a VM's TAP can serve as a port.</p>
+                <div class="callout"><strong>Not an automatic kube-vm backend yet.</strong> This kube-vm checkout selects <code>--tap</code> or <code>--nat</code>; it does not register ports with switchd and has no <code>--switch</code> flag. Switch commands below are manual companion-project operations, not an end-to-end VM launch recipe.</div>
+                <p>A conventional learning bridge observes source MACs and floods unknown destinations. This switch instead uses <strong>explicit registrations</strong>: a controller owns each guest MAC-to-interface mapping. Unknown unicast from the uplink stays on its normal host/wire path; it is not flooded to guests.</p>
+            </section>
+            <section aria-labelledby="dataplane">
+                <h2 id="dataplane">Control messages do not carry Ethernet frames</h2>
+                <figure class="explainer">
+                    <div class="diagram" tabindex="0" role="region" aria-label="Scrollable layer-2 switching diagram">
+                        <svg viewBox="0 0 680 380" role="img" aria-labelledby="switch-title switch-desc">
+                            <title id="switch-title">Registered-port TCX switching</title>
+                            <desc id="switch-desc">The controller registers guest MAC and TAP mappings into BPF maps. Guest ingress frames are redirected to another guest or the uplink; broadcasts are cloned to other guest ports and the host/wire.</desc>
+                            <path class="wire" d="M190 60H270 M110 260V170H570V260 M340 170V260" />
+                            <path class="signal amber" data-phase="0" pathLength="100" d="M190 60H270" />
+                            <path class="signal" data-phase="1" pathLength="100" d="M110 260V170H340V260" />
+                            <path class="signal blue" data-phase="2" pathLength="100" d="M570 260V170H110V260" />
+                            <path class="signal" data-phase="3" pathLength="100" d="M110 260V170H340V260" />
+                            <path class="signal blue" data-phase="3" pathLength="100" d="M110 260V170H570V260" />
+                            <g class="node amber" data-phase="0"><rect x="20" y="20" width="170" height="80" rx="12" /><text x="105" y="53">switchctl / client</text><text x="105" y="78" class="small">HTTP over Unix socket</text></g>
+                            <g class="node" data-phase="0"><rect x="270" y="20" width="370" height="80" rx="12" /><text x="455" y="53">switchd → BPF maps</text><text x="455" y="78" class="small">port ownership + MAC destinations + flood slots</text></g>
+                            <text x="340" y="146" class="small">KERNEL TCX: redirect / clone</text>
+                            <g class="node" data-phase="1 2 3"><rect x="25" y="260" width="170" height="85" rx="12" /><text x="110" y="294">Guest A / TAP A</text><text x="110" y="320" class="small">registered MAC A</text></g>
+                            <g class="node" data-phase="1 3"><rect x="255" y="260" width="170" height="85" rx="12" /><text x="340" y="294">Guest B / TAP B</text><text x="340" y="320" class="small">registered MAC B</text></g>
+                            <g class="node blue" data-phase="2 3"><rect x="485" y="260" width="170" height="85" rx="12" /><text x="570" y="294">Ethernet uplink</text><text x="570" y="320" class="small">host stack + LAN</text></g>
+                        </svg>
+                    </div>
+                    <div class="animation-toolbar">
+                        <div><button type="button" data-play>Pause animation</button><button type="button" data-replay>Replay</button></div>
+                        <span class="animation-status" aria-live="off"></span>
+                    </div>
+                    <ol class="animation-steps">
+                        <li><button type="button">1 · Register ownership</button><span class="step-detail">The local controller registers a stable NIC ID, existing interface and actual guest MAC. switchd validates the port and programs BPF maps and TCX attachments.</span></li>
+                        <li><button type="button">2 · Switch local unicast</button><span class="step-detail">Guest A's frame enters TAP A ingress. After checking source MAC ownership, a destination lookup redirects it to TAP B egress, toward guest B.</span></li>
+                        <li><button type="button">3 · Receive from the LAN</button><span class="step-detail">An uplink frame addressed to registered MAC A is redirected to TAP A egress. The VMM reads that TAP and supplies the frame to guest A's virtio RX queue.</span></li>
+                        <li><button type="button">4 · Replicate broadcast or multicast</button><span class="step-detail">A guest broadcast is cloned to the other registered guests and into host uplink ingress; the original goes to uplink egress. Reserved bridge-control multicast is excluded.</span></li>
+                    </ol>
+                    <figcaption>Amber = control plane; green/blue = kernel packet paths. This is single-host Ethernet switching, not a UDP tunnel or distributed overlay.</figcaption>
+                </figure>
+            </section>
+            <section aria-labelledby="rules">
+                <h2 id="rules">Forwarding is deliberately asymmetric</h2>
+                <h3>Guest port ingress</h3>
+                <p>The source MAC must match the port's registration. A known guest destination redirects locally; a frame to the uplink's MAC enters the host stack; other unicast leaves through the uplink. Self-directed hairpin traffic is dropped. Guest VLAN-tagged frames and reserved bridge-control multicast are also dropped.</p>
+                <h3>Uplink ingress and egress</h3>
+                <p>Both hooks can deliver frames addressed to registered guests. Broadcast/multicast is cloned to active guest ports while the original continues its normal path. Frames addressed to the host uplink MAC remain with the host, and unknown unicast is not replicated to guest ports. Tagged uplink traffic stays on its normal host/wire path.</p>
+                <h3>Bounded maps, not a learning FDB</h3>
+                <p>The maps track interface → permitted source MAC, destination MAC → interface, and up to <strong>128 registered ports</strong> for replication. A reserved packet-mark bit prevents reinjection/reflood loops. There is no dynamic MAC learning, learned-entry aging or broadcast rate limiter in this design.</p>
+            </section>
+            <section aria-labelledby="operate">
+                <h2 id="operate">Operate the companion switch</h2>
+                <p>Build in an already available <em>kube-vm-switch</em> source directory using its <code>make all</code> target. It produces the daemon, CLI and BPF object. Use a supported Linux kernel with TCX/eBPF and the privileges required to load programs and configure interfaces.</p>
+                <p>On a disposable or carefully validated host, replace <code>eno1</code> with an already-UP, unenslaved Ethernet uplink:</p>
+                <pre><code>sudo ./bin/kube-vm-switchd \
+  --uplink eno1 \
+  --bpf-object ./build/switch.bpf.o \
+  --manage-promisc</code></pre>
+                <p><code>--manage-promisc</code> explicitly permits managing uplink promiscuity. Without it the interface must already be promiscuous. Confirm your physical network allows guest MAC addresses behind that uplink.</p>
+                <p>For an <strong>existing, UP, unenslaved TAP</strong> whose MTU does not exceed the uplink's, register the <strong>actual guest Ethernet MAC</strong>:</p>
+                <pre><code>sudo ./bin/kube-vm-switchctl \
+  --socket /run/kube-vm-switch/control.sock \
+  register --id vm123.eth0 --interface tap123 \
+  --mac 02:00:00:00:01:23
+
+sudo ./bin/kube-vm-switchctl list
+sudo ./bin/kube-vm-switchctl remove --id vm123.eth0</code></pre>
+                <p>These sample names and MAC must match your prepared guest and port. Global <code>--socket</code> goes before the subcommand. Registration does not create TAPs, configure IP addresses, provide DHCP or launch VMs. A host-side veth can also be registered as a port.</p>
+                <p>The control API exposes <code>GET /healthz</code>, <code>GET /v1/ports</code>, <code>POST /v1/ports</code> and <code>DELETE /v1/ports/{id}</code>. It is HTTP/JSON over a private Unix socket, not a network listener. Duplicate MAC/interface ownership is rejected; identical registration is idempotent.</p>
+            </section>
+            <section aria-labelledby="integration">
+                <h2 id="integration">What VM lifecycle integration still needs</h2>
+                <p>kube-vm's current net device does not expose a guest MAC configuration field. Registering a TAP's <em>host-side</em> MAC is not a substitute for controlling the guest's source MAC. A coordinated integration must establish the guest identity, prepare the TAP, register ownership before guest traffic starts, and unregister before teardown.</p>
+                <p>It must also reconcile ports after switch restarts and recreate them correctly after <a href="snapshots.html">VM restore</a>. Registrations and BPF objects are process-owned, not a durable network checkpoint. This is why a manual registration command alone is not a complete integration.</p>
+                <div class="callout"><strong>L2 access is not tenant isolation.</strong> Source-MAC enforcement does not authorize IP, ARP, ND or DHCP traffic. Direct BPF redirects should not be assumed to traverse ordinary bridge/routed firewall policy. Protect the control socket, reserve its packet-mark bit, test filtering explicitly, and account for broadcasts and upstream MAC policies.</div>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm-switch/blob/d1ba11e5d2cfa0ba943d5b01ee8336efe1f172a3/bpf/switch.bpf.c">Verified switch dataplane</a><a href="https://github.com/thebsdbox/kube-vm-switch/blob/d1ba11e5d2cfa0ba943d5b01ee8336efe1f172a3/internal/dataplane/backend_linux.go">Port validation and TCX attachment</a><a href="https://github.com/thebsdbox/kube-vm-switch/blob/d1ba11e5d2cfa0ba943d5b01ee8336efe1f172a3/cmd/kube-vm-switchctl/main.go">Switch CLI</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/vmnet/attach_linux.go">Current kube-vm attachment path</a></p>
+                <p class="source-links">Companion behavior verified against the linked switch revision; later revisions may change the API or forwarding policy.</p>
+            </section>
+            <nav class="next-page" aria-label="Chapter navigation"><a href="snapshots.html">← Pause &amp; restore</a><a href="images.html">Next: Docker to disk →</a></nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Design notes · Linux + KVM + Go</footer>
+</body>
+</html>

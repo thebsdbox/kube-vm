@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Virtio net, TAP &amp; NAT | kube-vm design</title>
+    <meta name="description" content="Follow Ethernet frames through virtio-net, Linux TAP interfaces, DHCP, routing and kube-vm's per-VM NAT setup." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+    <script src="design.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / under the hood</span></a>
+    <div><a href="index.html#contents">All chapters</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">04 / Network data path</p>
+        <h1>A frame leaves the guest. A packet leaves the host.</h1>
+        <p>Virtio-net moves Ethernet frames. TAP connects them to Linux. Optional NAT adds IP addressing, a gateway, DHCP and masquerading—separate jobs at separate layers.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Table of contents">
+            <h2>Design guide</h2>
+            <ol>
+                <li><a href="boot.html">01 · Kernel boot</a></li>
+                <li><a href="internals.html">02 · vCPUs &amp; virtio</a></li>
+                <li><a href="storage.html">03 · Block &amp; CoW</a></li>
+                <li><a href="networking.html" aria-current="page">04 · TAP &amp; NAT</a></li>
+                <li><a href="snapshots.html">05 · Pause &amp; restore</a></li>
+                <li><a href="switch.html">06 · Layer-2 switching</a></li>
+                <li><a href="images.html">07 · Docker to disk</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article">
+            <section aria-labelledby="flow">
+                <h2 id="flow">Follow an outbound packet—and its reply</h2>
+                <p>The net device uses receive queue <strong>0</strong> and transmit queue <strong>1</strong>. Buffers include a virtio-net header inside the guest-facing queue; the TAP backend exchanges Ethernet frames, not that virtio metadata.</p>
+                <figure class="explainer">
+                    <div class="diagram" tabindex="0" role="region" aria-label="Scrollable network data path diagram">
+                        <svg viewBox="0 0 680 330" role="img" aria-labelledby="net-title net-desc">
+                            <title id="net-title">Virtio-net TAP and host NAT data path</title>
+                            <desc id="net-desc">The guest TX queue sends a frame through a Go virtio-net handler into TAP. Linux forwards and masquerades the IP packet. Replies return through connection tracking, TAP and the RX queue.</desc>
+                            <path class="wire" d="M180 70H270 M440 70H510 M590 110V215 M510 255H440 M270 255H100V110" />
+                            <path class="signal" data-phase="0" pathLength="100" d="M180 70H270" />
+                            <path class="signal" data-phase="1" pathLength="100" d="M440 70H510" />
+                            <path class="signal amber" data-phase="2" pathLength="100" d="M590 110V215" />
+                            <path class="signal blue" data-phase="3" pathLength="100" d="M510 255H440" />
+                            <path class="signal blue" data-phase="3" pathLength="100" d="M270 255H100V110" />
+                            <g class="node" data-phase="0 3"><rect x="20" y="30" width="160" height="80" rx="12" /><text x="100" y="63">Guest network</text><text x="100" y="88" class="small">TX 1 / RX 0</text></g>
+                            <g class="node" data-phase="0 1"><rect x="270" y="30" width="170" height="80" rx="12" /><text x="355" y="63">virtio-net</text><text x="355" y="88" class="small">strip TX header</text></g>
+                            <g class="node" data-phase="1 2"><rect x="510" y="30" width="150" height="80" rx="12" /><text x="585" y="63">Linux TAP</text><text x="585" y="88" class="small">Ethernet frames</text></g>
+                            <g class="node amber" data-phase="2"><rect x="510" y="215" width="150" height="80" rx="12" /><text x="585" y="248">Route + NAT</text><text x="585" y="273" class="small">host → uplink</text></g>
+                            <g class="node blue" data-phase="3"><rect x="270" y="215" width="170" height="80" rx="12" /><text x="355" y="248">Return traffic</text><text x="355" y="273" class="small">conntrack → TAP → RX</text></g>
+                            <text x="320" y="157" class="small">L2: guest ↔ virtio ↔ TAP</text>
+                            <text x="320" y="179" class="small">L3: host routing + masquerade</text>
+                        </svg>
+                    </div>
+                    <div class="animation-toolbar">
+                        <div><button type="button" data-play>Pause animation</button><button type="button" data-replay>Replay</button></div>
+                        <span class="animation-status" aria-live="off"></span>
+                    </div>
+                    <ol class="animation-steps">
+                        <li><button type="button">1 · Guest transmits</button><span class="step-detail">The driver publishes a TX descriptor chain and notifies the device. The handler reads the virtio header and frame across the guest's buffers.</span></li>
+                        <li><button type="button">2 · Write the Ethernet frame to TAP</button><span class="step-detail">The Go device writes the frame to the backend. TAP injects it into the host networking stack as traffic arriving on that virtual Ethernet interface.</span></li>
+                        <li><button type="button">3 · Route and masquerade</button><span class="step-detail">In NAT mode, Linux forwards the IP packet and iptables MASQUERADE translates its source on egress. The host's routes determine the uplink.</span></li>
+                        <li><button type="button">4 · Deliver a reply</button><span class="step-detail">Connection tracking reverses the translation. A TAP read obtains the reply frame; virtio-net writes it, with a virtio header, into guest-posted RX buffers and completes them.</span></li>
+                    </ol>
+                    <figcaption>The NAT path is shown here. Plain TAP mode stops at the interface; routing or switching beyond it is supplied separately.</figcaption>
+                </figure>
+            </section>
+            <section aria-labelledby="tap">
+                <h2 id="tap">TAP is an attachment point, not a network policy</h2>
+                <p>kube-vm opens <code>/dev/net/tun</code> and requests <code>IFF_TAP | IFF_NO_PI</code>. TAP carries full Ethernet frames; unlike TUN, it is not an IP-only interface. Disabling the extra packet-info prefix keeps the backend frame-oriented.</p>
+                <p>With <code>--tap tap0</code>, you provide the surrounding topology: bring the interface up and arrange addressing, a bridge or another suitable network integration. Merely creating a TAP does not provide DHCP, Internet access or a layer-2 fabric. See <a href="switch.html">kube-vm-switch and L2 networking</a> for the distinction.</p>
+                <div class="callout"><strong>Userspace data path today.</strong> The <code>--vhost-net</code> flag is currently rejected as not implemented. This path uses the Go virtio device handlers, not kernel vhost-net acceleration. TAP access requires suitable host permissions.</div>
+            </section>
+            <section aria-labelledby="nat">
+                <h2 id="nat">NAT adds a small per-VM network</h2>
+                <p><code>--nat</code> creates a TAP and derives a deterministic <code>/30</code> subnet from the VM UID within <code>10.249.0.0/16</code>. The host gets the first usable address; the guest gets the second. The embedded DHCP service offers that guest address, gateway and DNS configuration.</p>
+                <ul>
+                    <li>Bring up the TAP and assign its gateway address.</li>
+                    <li>Enable host IPv4 forwarding.</li>
+                    <li>Add forwarding rules for guest egress and established/related return traffic.</li>
+                    <li>Add a subnet-scoped POSTROUTING MASQUERADE rule and DHCP rules.</li>
+                    <li>Start the per-interface DHCP service; tear down its resources and rules when the backend closes.</li>
+                </ul>
+                <p><strong>This is not a shared Ethernet segment.</strong> Each NAT backend has its own tiny subnet. Deterministic UID hashing is not a globally coordinated IP allocator: check for conflicts with other guests and host routes. The host firewall and routing still govern connectivity, and NAT is not a complete security boundary.</p>
+                <p>Unsolicited inbound access from another machine needs an explicit routing or forwarding arrangement; this setup does not automatically publish every guest service. From the host, use the guest address reported by <code>examine</code>, or <code>kube-vmctl ssh &lt;uid&gt;</code> once the guest runs SSH.</p>
+            </section>
+            <section aria-labelledby="try">
+                <h2 id="try">Choose one backend</h2>
+                <p>With the daemon running, a guest whose initrd configures networking can request NAT:</p>
+                <pre><code>./bin/kube-vmctl start --uid net-demo --detach \
+  --kernel ./bzImage --initrd ./initrd.cpio.gz --nat
+
+./bin/kube-vmctl examine --uid net-demo</code></pre>
+                <p>Or use <code>--tap tap0</code> instead of <code>--nat</code>. They are mutually exclusive. NAT requires the host's <code>ip</code> and <code>iptables</code> commands and permission to configure interfaces, forwarding and firewall rules. The guest must actually run a DHCP client or configure its interface; a virtual NIC alone does not do that.</p>
+                <h3>Queues can exert backpressure</h3>
+                <p>The guest must keep RX buffers available. When a frame arrives without a receive chain, it may be dropped rather than stored indefinitely. Backend counters expose RX/TX bytes and packets: RX means host/backend → guest; TX means guest → backend.</p>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm/blob/main/virtio/net.go">Virtio-net</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/virtio/tap_linux.go">TAP backend</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/nat/nat_linux.go">NAT and DHCP</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/vmnet/attach_linux.go">Backend selection</a></p>
+            </section>
+            <nav class="next-page" aria-label="Chapter navigation"><a href="storage.html">← Block &amp; CoW</a><a href="snapshots.html">Next: pause &amp; restore →</a></nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Design notes · Linux + KVM + Go</footer>
+</body>
+</html>
