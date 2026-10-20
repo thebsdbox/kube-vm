@@ -313,9 +313,12 @@ func resolveSSHAccount(filesystem *ext4.FileSystem, access SSHAccess, layout ext
 			return result, errors.New("malformed guest account database")
 		}
 		users[fields[0]] = true
-		uid, uidErr := strconv.ParseUint(fields[2], 10, 32)
-		gid, gidErr := strconv.ParseUint(fields[3], 10, 32)
-		if uidErr != nil || gidErr != nil {
+		uid, uidErr := strconv.Atoi(fields[2])
+		gid, gidErr := strconv.Atoi(fields[3])
+		if uidErr != nil || gidErr != nil || uid < 0 || gid < 0 {
+			return result, errors.New("malformed guest account ownership")
+		}
+		if uint64(uid) > 0xffffffff || uint64(gid) > 0xffffffff {
 			return result, errors.New("malformed guest account ownership")
 		}
 		if access.User != "" && fields[0] != access.User || access.User == "" && fields[5] != access.Home {
@@ -327,10 +330,7 @@ func resolveSSHAccount(filesystem *ext4.FileSystem, access SSHAccess, layout ext
 		if err := validateSSHAccess(SSHAccess{Home: fields[5]}); err != nil {
 			return result, errors.New("guest account has an unsafe home")
 		}
-		if uid > uint64(^uint(0)>>1) || gid > uint64(^uint(0)>>1) {
-			return result, errors.New("guest account ownership exceeds the supported integer range")
-		}
-		result = sshAccount{fields[0], fields[5], int(uid), int(gid)}
+		result = sshAccount{fields[0], fields[5], uid, gid}
 		matches++
 	}
 	if matches != 1 {

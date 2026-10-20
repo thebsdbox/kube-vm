@@ -307,6 +307,8 @@ func TestProvisionWithSSHOwnershipBounds(t *testing.T) {
 		{"gid-unsigned-32-max", "1", "4294967295", strconv.IntSize == 64},
 		{"uid-unsigned-32-overflow", "4294967296", "1", false},
 		{"gid-unsigned-32-overflow", "1", "4294967296", false},
+		{"negative-uid", "-1", "1", false},
+		{"negative-gid", "1", "-1", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := sshBase(t, "/home/alice", "alice:x:"+tc.uid+":"+tc.gid+"::/home/alice:/bin/sh\n")
