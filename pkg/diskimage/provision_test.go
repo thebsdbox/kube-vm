@@ -94,6 +94,12 @@ func TestProvisionPersistsFilesAndMetadata(t *testing.T) {
 				{Path: "/root/.ssh/id_test", Data: payload, Mode: 0o600, UID: 1000, GID: 1001},
 				{Path: "/root/.ssh/empty", Mode: 0o640, UID: 1000, GID: 1001},
 			}
+			for i := 0; i < 80; i++ {
+				entries = append(entries, Entry{
+					Path: fmt.Sprintf("/root/.ssh/additional-file-with-a-long-name-for-directory-growth-%03d", i),
+					Mode: 0o600, UID: 1000, GID: 1001,
+				})
+			}
 			if err := Provision(base, overlay, entries); err != nil {
 				t.Fatal(err)
 			}
@@ -165,6 +171,7 @@ func TestProvisionRejectsInvalidEntries(t *testing.T) {
 		{Path: "/a//b"},
 		{Path: "/a/"},
 		{Path: "/a\x00b"},
+		{Path: "/" + strings.Repeat("a", 256)},
 		{Path: "/a", UID: -1},
 		{Path: "/a", GID: -1},
 		{Path: "/a", Mode: os.ModeSetuid | 0o600},
@@ -205,9 +212,16 @@ func TestProvisionDoesNotReplaceExistingOverlay(t *testing.T) {
 
 func TestProvisionPreservesExistingParents(t *testing.T) {
 	base := makeBase(t, "4096")
+	debugfs, err := exec.LookPath("debugfs")
+	if err != nil {
+		t.Skip("debugfs is required to prepare a parent directory")
+	}
+	if out, err := exec.Command(debugfs, "-w", "-R", "mkdir /existing", base).CombinedOutput(); err != nil {
+		t.Fatalf("prepare parent: %v\n%s", err, out)
+	}
 	overlay := filepath.Join(t.TempDir(), "vm.overlay")
 	if err := Provision(base, overlay, []Entry{
-		{Path: "/lost+found/new/child", Data: []byte("test"), Mode: 0o600, UID: 1000, GID: 1001},
+		{Path: "/existing/new/child", Data: []byte("test"), Mode: 0o600, UID: 1000, GID: 1001},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -219,20 +233,62 @@ func TestProvisionPreservesExistingParents(t *testing.T) {
 	defer filesystem.Close()
 	for _, test := range []struct {
 		name string
+		mode os.FileMode
 		uid  uint32
 		gid  uint32
 	}{
-		{"lost+found", 0, 0},
-		{"lost+found/new", 1000, 1001},
+		{"existing", 0o755, 0, 0},
+		{"existing/new", 0o700, 1000, 1001},
 	} {
 		info, err := filesystem.Stat(test.name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		stat := info.Sys().(*ext4.StatT)
-		if info.Mode().Perm() != 0o700 || stat.UID != test.uid || stat.GID != test.gid {
+		if info.Mode().Perm() != test.mode || stat.UID != test.uid || stat.GID != test.gid {
 			t.Errorf("%s: mode=%o uid=%d gid=%d", test.name, info.Mode().Perm(), stat.UID, stat.GID)
 		}
+	}
+}
+
+func TestProvisionRejectsDirectoryXattrs(t *testing.T) {
+	debugfs, err := exec.LookPath("debugfs")
+	if err != nil {
+		t.Skip("debugfs is required to prepare extended attributes")
+	}
+	for _, directoryEntry := range []bool{false, true} {
+		t.Run(fmt.Sprint(directoryEntry), func(t *testing.T) {
+			base := makeBase(t, "4096")
+			for _, command := range []string{"mkdir /existing", "ea_set /existing user.test preserve-me"} {
+				if out, err := exec.Command(debugfs, "-w", "-R", command, base).CombinedOutput(); err != nil {
+					t.Fatalf("prepare xattrs: %v\n%s", err, out)
+				}
+			}
+			overlay := filepath.Join(t.TempDir(), "failed.overlay")
+			entry := Entry{Path: "/existing/child", Mode: 0o600}
+			if directoryEntry {
+				entry = Entry{Path: "/existing", Directory: true, Mode: 0o700}
+			}
+			err := Provision(base, overlay, []Entry{entry})
+			if err == nil || !strings.Contains(err.Error(), "extended attributes") {
+				t.Fatalf("xattr directory error = %v", err)
+			}
+			if _, err := os.Stat(overlay); !os.IsNotExist(err) {
+				t.Fatal("failed overlay not removed")
+			}
+		})
+	}
+}
+
+func TestProvisionRejectsPreallocatedDirectoryWrites(t *testing.T) {
+	base := makeBase(t, "4096")
+	overlay := filepath.Join(t.TempDir(), "failed.overlay")
+	err := Provision(base, overlay, []Entry{{Path: "/lost+found/child", Mode: 0o600}})
+	if err == nil || !strings.Contains(err.Error(), "preallocated") {
+		t.Fatalf("preallocated directory error = %v", err)
+	}
+	if _, err := os.Stat(overlay); !os.IsNotExist(err) {
+		t.Fatal("failed overlay not removed")
 	}
 }
 
@@ -362,7 +418,7 @@ func TestCheckExt4RejectsUnsafeImages(t *testing.T) {
 			binary.LittleEndian.PutUint16(sb[58:], 1)
 			binary.LittleEndian.PutUint32(sb[96:], 0x40)
 			binary.LittleEndian.PutUint32(sb[test.offset:], test.value)
-			if err := checkExt4(bytes.NewReader(image)); err == nil {
+			if _, err := checkExt4(bytes.NewReader(image)); err == nil {
 				t.Fatal("unsafe filesystem accepted")
 			}
 		})

@@ -26,6 +26,11 @@ type Entry struct {
 	Directory bool
 }
 
+type ext4Layout struct {
+	blockSize int64
+	checksums bool
+}
+
 // Provision opens a trusted, clean, unmounted raw ext4 base read-only and creates
 // a new 0600 overlay. All filesystem data and metadata writes go to the overlay.
 // Missing guest parents are created as 0700; existing parents are unchanged
@@ -58,7 +63,8 @@ func Provision(basePath, overlayPath string, entries []Entry) (err error) {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("base must be a regular raw ext4 image")
 	}
-	if err := checkExt4(base); err != nil {
+	layout, err := checkExt4(base)
+	if err != nil {
 		return err
 	}
 	overlay, err := os.OpenFile(overlayPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
@@ -85,7 +91,7 @@ func Provision(basePath, overlayPath string, entries []Entry) (err error) {
 	}
 	defer func() { err = errors.Join(err, filesystem.Close()) }()
 	for _, entry := range entries {
-		if err := inject(filesystem, entry); err != nil {
+		if err := inject(filesystem, entry, layout); err != nil {
 			return fmt.Errorf("provision %q: %w", entry.Path, err)
 		}
 	}
@@ -99,6 +105,11 @@ func validateEntry(entry Entry) error {
 	}
 	if !fs.ValidPath(strings.TrimPrefix(entry.Path, "/")) {
 		return fmt.Errorf("invalid guest path %q", entry.Path)
+	}
+	for _, component := range strings.Split(strings.TrimPrefix(entry.Path, "/"), "/") {
+		if len(component) > 255 {
+			return fmt.Errorf("guest path component exceeds ext4's 255-byte name limit")
+		}
 	}
 	if entry.Mode&^os.FileMode(0o777) != 0 {
 		return fmt.Errorf("guest permissions must contain only permission bits")
@@ -114,16 +125,17 @@ func validateEntry(entry Entry) error {
 
 // go-diskfs does not replay the journal. Restrict provisioning to clean images
 // with the conventional ext4 features used by the repository's image builder.
-func checkExt4(base io.ReaderAt) error {
+func checkExt4(base io.ReaderAt) (ext4Layout, error) {
+	var layout ext4Layout
 	sb := make([]byte, 1024)
 	if _, err := base.ReadAt(sb, 1024); err != nil {
-		return fmt.Errorf("read ext4 superblock: %w", err)
+		return layout, fmt.Errorf("read ext4 superblock: %w", err)
 	}
 	if binary.LittleEndian.Uint16(sb[56:]) != 0xef53 {
-		return fmt.Errorf("base must contain a raw ext4 filesystem, without a partition table")
+		return layout, fmt.Errorf("base must contain a raw ext4 filesystem, without a partition table")
 	}
 	if binary.LittleEndian.Uint16(sb[58:]) != 1 {
-		return fmt.Errorf("ext4 base is not clean; unmount and check it before provisioning")
+		return layout, fmt.Errorf("ext4 base is not clean; unmount and check it before provisioning")
 	}
 	compat := binary.LittleEndian.Uint32(sb[92:])
 	incompat := binary.LittleEndian.Uint32(sb[96:])
@@ -133,18 +145,24 @@ func checkExt4(base io.ReaderAt) error {
 	const supportedROCompat = 0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x40 | 0x400
 	if incompat&0x40 == 0 || compat & ^uint32(supportedCompat) != 0 ||
 		incompat & ^uint32(supportedIncompat) != 0 || roCompat & ^uint32(supportedROCompat) != 0 {
-		return fmt.Errorf("unsupported ext4 features (compat=%#x incompat=%#x ro_compat=%#x); journal recovery and nonstandard features are not supported", compat, incompat, roCompat)
+		return layout, fmt.Errorf("unsupported ext4 features (compat=%#x incompat=%#x ro_compat=%#x); journal recovery and nonstandard features are not supported", compat, incompat, roCompat)
 	}
-	return nil
+	logBlockSize := binary.LittleEndian.Uint32(sb[24:])
+	if logBlockSize > 6 {
+		return layout, fmt.Errorf("unsupported ext4 block size")
+	}
+	layout.blockSize = int64(1024) << logBlockSize
+	layout.checksums = roCompat&0x400 != 0
+	return layout, nil
 }
 
-func inject(filesystem *ext4.FileSystem, entry Entry) error {
+func inject(filesystem *ext4.FileSystem, entry Entry, layout ext4Layout) error {
 	name := strings.TrimPrefix(entry.Path, "/")
 	parent := path.Dir(name)
 	if entry.Directory {
 		parent = name
 	}
-	if err := ensureDirectories(filesystem, parent, entry.UID, entry.GID); err != nil {
+	if err := ensureDirectories(filesystem, parent, entry.UID, entry.GID, layout); err != nil {
 		return err
 	}
 	if !entry.Directory {
@@ -155,7 +173,7 @@ func inject(filesystem *ext4.FileSystem, entry Entry) error {
 		if existing != nil {
 			return fmt.Errorf("guest target already exists; refusing to replace it")
 		}
-		if err := checkWritableDirectory(filesystem, parent); err != nil {
+		if err := checkWritableDirectory(filesystem, parent, path.Base(name), layout); err != nil {
 			return err
 		}
 		file, err := filesystem.OpenFile(name, os.O_CREATE|os.O_RDWR)
@@ -169,6 +187,8 @@ func inject(filesystem *ext4.FileSystem, entry Entry) error {
 		if err := errors.Join(writeErr, file.Close()); err != nil {
 			return err
 		}
+	} else if err := checkDirectoryMetadata(filesystem, name); err != nil {
+		return err
 	}
 	if err := filesystem.Chown(name, entry.UID, entry.GID); err != nil {
 		return err
@@ -176,7 +196,7 @@ func inject(filesystem *ext4.FileSystem, entry Entry) error {
 	return filesystem.Chmod(name, entry.Mode)
 }
 
-func ensureDirectories(filesystem *ext4.FileSystem, name string, uid, gid int) error {
+func ensureDirectories(filesystem *ext4.FileSystem, name string, uid, gid int, layout ext4Layout) error {
 	if name == "." {
 		return nil
 	}
@@ -193,7 +213,7 @@ func ensureDirectories(filesystem *ext4.FileSystem, name string, uid, gid int) e
 			}
 			continue
 		}
-		if err := checkWritableDirectory(filesystem, path.Dir(current)); err != nil {
+		if err := checkWritableDirectory(filesystem, path.Dir(current), component, layout); err != nil {
 			return err
 		}
 		if err := filesystem.Mkdir(current); err != nil {
@@ -209,7 +229,22 @@ func ensureDirectories(filesystem *ext4.FileSystem, name string, uid, gid int) e
 	return nil
 }
 
-func checkWritableDirectory(filesystem *ext4.FileSystem, name string) error {
+func checkDirectoryMetadata(filesystem *ext4.FileSystem, name string) error {
+	attrs, err := filesystem.GetXattr(name)
+	if err != nil {
+		return fmt.Errorf("inspect extended attributes on %q: %w", name, err)
+	}
+	// go-diskfs rewrites inode records without preserving inline xattrs.
+	if len(attrs) != 0 {
+		return fmt.Errorf("cannot modify guest directory %q with extended attributes (including ACLs or security labels)", name)
+	}
+	return nil
+}
+
+func checkWritableDirectory(filesystem *ext4.FileSystem, name, child string, layout ext4Layout) error {
+	if err := checkDirectoryMetadata(filesystem, name); err != nil {
+		return err
+	}
 	info, err := filesystem.Stat(name)
 	if err != nil {
 		return err
@@ -222,6 +257,32 @@ func checkWritableDirectory(filesystem *ext4.FileSystem, name string) error {
 	// Do not destroy an existing htree when adding an entry.
 	if stat.Flags.HashedIndexes || stat.Flags.Immutable || stat.Flags.AppendOnly {
 		return fmt.Errorf("cannot add entries to indexed, immutable, or append-only guest directory %q", name)
+	}
+	entries, err := filesystem.ReadDir(name)
+	if err != nil {
+		return err
+	}
+	limit := layout.blockSize
+	if layout.checksums {
+		limit -= 12
+	}
+	blocks, used := int64(1), int64(24) // dot and dot-dot entries
+	appendName := func(name string) {
+		size := int64((8 + len(name) + 3) &^ 3)
+		if used+size > limit {
+			blocks++
+			used = 0
+		}
+		used += size
+	}
+	for _, entry := range entries {
+		appendName(entry.Name())
+	}
+	appendName(child)
+	// go-diskfs compacts directory entries but does not release surplus extents
+	// or account for extent-tree blocks when rewriting the directory inode.
+	if blocks*layout.blockSize < info.Size() || stat.Blocks*512 != uint64(info.Size()) {
+		return fmt.Errorf("cannot safely rewrite preallocated or sparse guest directory %q", name)
 	}
 	return nil
 }

@@ -191,7 +191,9 @@ On success, the command prints only the overlay path.
 Use only **trusted, clean, unmounted raw ext4 bases**, with no partition table.
 Only the supported ext4 feature allowlist is accepted; unsupported filesystem
 features are rejected rather than modified. Adding entries directly to indexed
-(htree), immutable, or append-only directories is not supported.
+(htree), immutable, append-only, preallocated, or sparse directories is not
+supported. Modifying directories with extended attributes (including ACLs and
+SELinux labels) is rejected to avoid losing metadata.
 The base is opened read-only and remains unchanged. The overlay must not already
 exist and is created with host mode `0600`. Its host parent directory must
 already exist; the command does not create host directories.
