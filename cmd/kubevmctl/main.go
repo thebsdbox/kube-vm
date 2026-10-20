@@ -97,6 +97,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newSSHCmd())
 	rootCmd.AddCommand(newSSHKeyCmd())
 	rootCmd.AddCommand(newBuildDiskCmd())
+	rootCmd.AddCommand(newProvisionDiskCmd())
 	rootCmd.AddCommand(newStopCmd())
 	rootCmd.AddCommand(newSaveCmd())
 	rootCmd.AddCommand(newRestoreCmd())

@@ -1,0 +1,240 @@
+// Package diskimage provisions files into a private CoW overlay before VM boot.
+package diskimage
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"strings"
+
+	"github.com/diskfs/go-diskfs/filesystem/ext4"
+
+	"kube-vm/virtio"
+)
+
+// Entry describes a new guest file or an explicitly configured directory.
+// Path is an absolute, canonical guest path. Existing files are never replaced.
+type Entry struct {
+	Path      string
+	Data      []byte
+	Mode      os.FileMode
+	UID, GID  int
+	Directory bool
+}
+
+// Provision opens a trusted, clean, unmounted raw ext4 base read-only and creates
+// a new 0600 overlay. All filesystem data and metadata writes go to the overlay.
+// Missing guest parents are created as 0700; existing parents are unchanged
+// unless explicitly listed as directory entries. On failure the overlay is removed.
+// The caller must keep the base immutable and must not attach the overlay until
+// this function succeeds. Neither the overlay nor its historical records are encrypted.
+func Provision(basePath, overlayPath string, entries []Entry) (err error) {
+	if len(entries) == 0 {
+		return fmt.Errorf("at least one entry is required")
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if err := validateEntry(entry); err != nil {
+			return err
+		}
+		if seen[entry.Path] {
+			return fmt.Errorf("duplicate guest path %q", entry.Path)
+		}
+		seen[entry.Path] = true
+	}
+	base, err := os.Open(basePath)
+	if err != nil {
+		return fmt.Errorf("open base: %w", err)
+	}
+	defer base.Close()
+	info, err := base.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("base must be a regular raw ext4 image")
+	}
+	if err := checkExt4(base); err != nil {
+		return err
+	}
+	overlay, err := os.OpenFile(overlayPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create private overlay: %w", err)
+	}
+	defer func() {
+		err = errors.Join(err, overlay.Close())
+		if err != nil {
+			err = errors.Join(err, os.Remove(overlayPath))
+		}
+	}()
+	storage, err := virtio.OpenCOWStorage(&virtio.FileStorage{File: base}, overlay)
+	if err != nil {
+		return err
+	}
+	b, err := newBackend(storage, info)
+	if err != nil {
+		return err
+	}
+	filesystem, err := ext4.Read(b, info.Size(), 0, 512)
+	if err != nil {
+		return fmt.Errorf("open ext4: %w", err)
+	}
+	defer func() { err = errors.Join(err, filesystem.Close()) }()
+	for _, entry := range entries {
+		if err := inject(filesystem, entry); err != nil {
+			return fmt.Errorf("provision %q: %w", entry.Path, err)
+		}
+	}
+	return storage.Sync()
+}
+
+func validateEntry(entry Entry) error {
+	if !strings.HasPrefix(entry.Path, "/") || entry.Path == "/" ||
+		path.Clean(entry.Path) != entry.Path || strings.ContainsRune(entry.Path, 0) {
+		return fmt.Errorf("guest path must be absolute, canonical, and not root: %q", entry.Path)
+	}
+	if !fs.ValidPath(strings.TrimPrefix(entry.Path, "/")) {
+		return fmt.Errorf("invalid guest path %q", entry.Path)
+	}
+	if entry.Mode&^os.FileMode(0o777) != 0 {
+		return fmt.Errorf("guest permissions must contain only permission bits")
+	}
+	if entry.UID < 0 || entry.GID < 0 || uint64(entry.UID) > 0xffffffff || uint64(entry.GID) > 0xffffffff {
+		return fmt.Errorf("guest UID and GID must be unsigned 32-bit integers")
+	}
+	if entry.Directory && len(entry.Data) != 0 {
+		return fmt.Errorf("directory entry cannot contain file data")
+	}
+	return nil
+}
+
+// go-diskfs does not replay the journal. Restrict provisioning to clean images
+// with the conventional ext4 features used by the repository's image builder.
+func checkExt4(base io.ReaderAt) error {
+	sb := make([]byte, 1024)
+	if _, err := base.ReadAt(sb, 1024); err != nil {
+		return fmt.Errorf("read ext4 superblock: %w", err)
+	}
+	if binary.LittleEndian.Uint16(sb[56:]) != 0xef53 {
+		return fmt.Errorf("base must contain a raw ext4 filesystem, without a partition table")
+	}
+	if binary.LittleEndian.Uint16(sb[58:]) != 1 {
+		return fmt.Errorf("ext4 base is not clean; unmount and check it before provisioning")
+	}
+	compat := binary.LittleEndian.Uint32(sb[92:])
+	incompat := binary.LittleEndian.Uint32(sb[96:])
+	roCompat := binary.LittleEndian.Uint32(sb[100:])
+	const supportedCompat = 0x4 | 0x8 | 0x10 | 0x20 | 0x200
+	const supportedIncompat = 0x2 | 0x40 | 0x80 | 0x200 | 0x2000
+	const supportedROCompat = 0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x40 | 0x400
+	if incompat&0x40 == 0 || compat & ^uint32(supportedCompat) != 0 ||
+		incompat & ^uint32(supportedIncompat) != 0 || roCompat & ^uint32(supportedROCompat) != 0 {
+		return fmt.Errorf("unsupported ext4 features (compat=%#x incompat=%#x ro_compat=%#x); journal recovery and nonstandard features are not supported", compat, incompat, roCompat)
+	}
+	return nil
+}
+
+func inject(filesystem *ext4.FileSystem, entry Entry) error {
+	name := strings.TrimPrefix(entry.Path, "/")
+	parent := path.Dir(name)
+	if entry.Directory {
+		parent = name
+	}
+	if err := ensureDirectories(filesystem, parent, entry.UID, entry.GID); err != nil {
+		return err
+	}
+	if !entry.Directory {
+		existing, err := lookup(filesystem, name)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			return fmt.Errorf("guest target already exists; refusing to replace it")
+		}
+		if err := checkWritableDirectory(filesystem, parent); err != nil {
+			return err
+		}
+		file, err := filesystem.OpenFile(name, os.O_CREATE|os.O_RDWR)
+		if err != nil {
+			return err
+		}
+		n, writeErr := file.Write(entry.Data)
+		if writeErr == nil && n != len(entry.Data) {
+			writeErr = io.ErrShortWrite
+		}
+		if err := errors.Join(writeErr, file.Close()); err != nil {
+			return err
+		}
+	}
+	if err := filesystem.Chown(name, entry.UID, entry.GID); err != nil {
+		return err
+	}
+	return filesystem.Chmod(name, entry.Mode)
+}
+
+func ensureDirectories(filesystem *ext4.FileSystem, name string, uid, gid int) error {
+	if name == "." {
+		return nil
+	}
+	current := ""
+	for _, component := range strings.Split(name, "/") {
+		current = path.Join(current, component)
+		existing, err := lookup(filesystem, current)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			if !existing.IsDir() || existing.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("guest parent %q is not a directory (symlinks are not followed)", current)
+			}
+			continue
+		}
+		if err := checkWritableDirectory(filesystem, path.Dir(current)); err != nil {
+			return err
+		}
+		if err := filesystem.Mkdir(current); err != nil {
+			return err
+		}
+		if err := filesystem.Chown(current, uid, gid); err != nil {
+			return err
+		}
+		if err := filesystem.Chmod(current, 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkWritableDirectory(filesystem *ext4.FileSystem, name string) error {
+	info, err := filesystem.Stat(name)
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*ext4.StatT)
+	if !ok {
+		return fmt.Errorf("cannot inspect ext4 directory flags for %q", name)
+	}
+	// go-diskfs reads indexed directories but rewrites directories linearly.
+	// Do not destroy an existing htree when adding an entry.
+	if stat.Flags.HashedIndexes || stat.Flags.Immutable || stat.Flags.AppendOnly {
+		return fmt.Errorf("cannot add entries to indexed, immutable, or append-only guest directory %q", name)
+	}
+	return nil
+}
+
+func lookup(filesystem *ext4.FileSystem, name string) (fs.DirEntry, error) {
+	entries, err := filesystem.ReadDir(path.Dir(name))
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.Name() == path.Base(name) {
+			return entry, nil
+		}
+	}
+	return nil, nil
+}

@@ -105,6 +105,7 @@ Commands:
 - `start` / `run`
 - `connect` / `attach`
 - `shutdown` / `stop` / `quit`
+- `provision-disk` (offline; no daemon required)
 
 Examples:
 
@@ -156,6 +157,51 @@ either positionally or through `--uid` where supported. For example,
 UIDs match, the command lists the matches and refuses to act until more
 characters are supplied. An exact UID always wins over longer prefix matches.
 New UIDs supplied to `start` or template launch commands are used literally.
+
+### Offline disk provisioning
+
+Copy local configuration or credentials into a **new** copy-on-write overlay
+without mounting the guest filesystem or contacting the daemon:
+
+```sh
+./kube-vmctl provision-disk \
+  --base ./base.ext4 --overlay ./vm1.overlay \
+  --directory /root/.ssh \
+  --file ./authorized_keys=/root/.ssh/authorized_keys \
+  --owner-uid 0 --owner-gid 0 \
+  --file-mode 0600 --directory-mode 0700
+
+./kube-vmctl start --detach --kernel ./bzImage --initrd ./initrd.cpio.gz \
+  --cow-block ./base.ext4=./vm1.overlay
+```
+
+Repeat `--file HOST=GUEST` and `--directory GUEST` as needed; at least one entry
+is required. Host sources must be regular files without symlink traversal.
+Directories are applied before files; existing guest files are never replaced.
+Injection is create-only: choose new guest file paths. Explicit directories may
+already exist and receive the requested permissions and ownership.
+Guest paths must be absolute and canonical, cannot be `/`, cannot contain `.`
+or `..` components, and must not traverse symlinks.
+Missing parent directories are created with mode `0700` and
+the supplied ownership; existing parent permissions are preserved unless
+explicitly requested with `--directory`. Modes are octal permission strings
+(defaults: files `0600`, directories `0700`); ownership defaults to UID/GID `0`.
+On success, the command prints only the overlay path.
+
+Use only **trusted, clean, unmounted raw ext4 bases**, with no partition table.
+Only the supported ext4 feature allowlist is accepted; unsupported filesystem
+features are rejected rather than modified. Adding entries directly to indexed
+(htree), immutable, or append-only directories is not supported.
+The base is opened read-only and remains unchanged. The overlay must not already
+exist and is created with host mode `0600`. Its host parent directory must
+already exist; the command does not create host directories.
+Never provision or edit disks used by
+a running VM; this is not a live-editing tool.
+
+**Security warning:** overlays are plaintext, append-only storage, not encrypted
+secret stores. Credentials and previous versions of written data can remain
+recoverable in the overlay even after guest deletion or replacement. Protect
+both images and overlays, and dispose of sensitive overlays securely.
 
 Start-time flags accepted by `kube-vmctl`:
 
