@@ -296,6 +296,53 @@ func TestSSHFileExtentGuard(t *testing.T) {
 	}
 }
 
+func TestProvisionWithSSHOwnershipBounds(t *testing.T) {
+	public := sshTestKey(t)
+	for _, tc := range []struct {
+		name, uid, gid string
+		valid          bool
+	}{
+		{"signed-32-max", "2147483647", "2147483647", true},
+		{"uid-unsigned-32-max", "4294967295", "1", strconv.IntSize == 64},
+		{"gid-unsigned-32-max", "1", "4294967295", strconv.IntSize == 64},
+		{"uid-unsigned-32-overflow", "4294967296", "1", false},
+		{"gid-unsigned-32-overflow", "1", "4294967296", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := sshBase(t, "/home/alice", "alice:x:"+tc.uid+":"+tc.gid+"::/home/alice:/bin/sh\n")
+			before := imageHash(t, base)
+			overlay := filepath.Join(t.TempDir(), "vm.overlay")
+			_, err := ProvisionWithSSH(base, overlay, nil, SSHAccess{User: "alice"}, public)
+			if (err == nil) != tc.valid {
+				t.Fatalf("ownership validation on %d-bit target: %v", strconv.IntSize, err)
+			}
+			if imageHash(t, base) != before {
+				t.Fatal("ownership validation modified base")
+			}
+			if !tc.valid {
+				if _, err := os.Lstat(overlay); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("rejected ownership retained overlay")
+				}
+				return
+			}
+			merged := openMerged(t, base, overlay)
+			filesystem, err := ext4.Read(merged, 64<<20, 0, 512)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer filesystem.Close()
+			info, err := filesystem.Stat("home/alice/.ssh/authorized_keys")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stat := info.Sys().(*ext4.StatT)
+			if uintString(stat.UID) != tc.uid || uintString(stat.GID) != tc.gid {
+				t.Fatal("guest ownership was truncated")
+			}
+		})
+	}
+}
+
 func TestProvisionWithSSHNewAncestorsRemainRootOwned(t *testing.T) {
 	base := sshBase(t, "/fixture", "alice:x:1234:2345::/srv/custom/alice:/bin/sh\n")
 	overlay := filepath.Join(t.TempDir(), "vm.overlay")

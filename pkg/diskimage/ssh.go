@@ -327,6 +327,9 @@ func resolveSSHAccount(filesystem *ext4.FileSystem, access SSHAccess, layout ext
 		if err := validateSSHAccess(SSHAccess{Home: fields[5]}); err != nil {
 			return result, errors.New("guest account has an unsafe home")
 		}
+		if uid > uint64(^uint(0)>>1) || gid > uint64(^uint(0)>>1) {
+			return result, errors.New("guest account ownership exceeds the supported integer range")
+		}
 		result = sshAccount{fields[0], fields[5], int(uid), int(gid)}
 		matches++
 	}
