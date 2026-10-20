@@ -27,8 +27,12 @@ type Entry struct {
 }
 
 type ext4Layout struct {
-	blockSize int64
-	checksums bool
+	blockSize      int64
+	checksums      bool
+	inodeSize      uint16
+	inodesPerGroup uint32
+	descriptorSize uint16
+	reader         io.ReaderAt
 }
 
 // Provision opens a trusted, clean, unmounted raw ext4 base read-only and creates
@@ -85,6 +89,7 @@ func Provision(basePath, overlayPath string, entries []Entry) (err error) {
 	if err != nil {
 		return err
 	}
+	layout.reader = b
 	filesystem, err := ext4.Read(b, info.Size(), 0, 512)
 	if err != nil {
 		return fmt.Errorf("open ext4: %w", err)
@@ -153,6 +158,17 @@ func checkExt4(base io.ReaderAt) (ext4Layout, error) {
 	}
 	layout.blockSize = int64(1024) << logBlockSize
 	layout.checksums = roCompat&0x400 != 0
+	layout.inodeSize = binary.LittleEndian.Uint16(sb[88:])
+	layout.inodesPerGroup = binary.LittleEndian.Uint32(sb[40:])
+	layout.descriptorSize = 32
+	if incompat&0x80 != 0 {
+		layout.descriptorSize = binary.LittleEndian.Uint16(sb[254:])
+	}
+	if layout.inodeSize < 256 || int64(layout.inodeSize) > layout.blockSize ||
+		layout.inodeSize&(layout.inodeSize-1) != 0 || layout.inodesPerGroup == 0 ||
+		(layout.descriptorSize != 32 && layout.descriptorSize != 64) {
+		return layout, fmt.Errorf("unsupported ext4 inode or group descriptor layout")
+	}
 	return layout, nil
 }
 
@@ -187,7 +203,7 @@ func inject(filesystem *ext4.FileSystem, entry Entry, layout ext4Layout) error {
 		if err := errors.Join(writeErr, file.Close()); err != nil {
 			return err
 		}
-	} else if err := checkDirectoryMetadata(filesystem, name); err != nil {
+	} else if err := checkDirectoryMetadata(filesystem, name, layout); err != nil {
 		return err
 	}
 	if err := filesystem.Chown(name, entry.UID, entry.GID); err != nil {
@@ -229,20 +245,46 @@ func ensureDirectories(filesystem *ext4.FileSystem, name string, uid, gid int, l
 	return nil
 }
 
-func checkDirectoryMetadata(filesystem *ext4.FileSystem, name string) error {
-	attrs, err := filesystem.GetXattr(name)
+func checkDirectoryMetadata(filesystem *ext4.FileSystem, name string, layout ext4Layout) error {
+	info, err := filesystem.Stat(name)
 	if err != nil {
-		return fmt.Errorf("inspect extended attributes on %q: %w", name, err)
+		return err
 	}
-	// go-diskfs rewrites inode records without preserving inline xattrs.
-	if len(attrs) != 0 {
+	stat, ok := info.Sys().(*ext4.StatT)
+	if !ok || stat.Ino == 0 {
+		return fmt.Errorf("cannot inspect ext4 inode for %q", name)
+	}
+	group := (stat.Ino - 1) / layout.inodesPerGroup
+	index := (stat.Ino - 1) % layout.inodesPerGroup
+	gdtOffset := layout.blockSize
+	if layout.blockSize == 1024 {
+		gdtOffset *= 2
+	}
+	descriptor := make([]byte, layout.descriptorSize)
+	if _, err := layout.reader.ReadAt(descriptor, gdtOffset+int64(group)*int64(layout.descriptorSize)); err != nil {
+		return err
+	}
+	tableBlock := uint64(binary.LittleEndian.Uint32(descriptor[8:]))
+	if layout.descriptorSize == 64 {
+		tableBlock |= uint64(binary.LittleEndian.Uint32(descriptor[40:])) << 32
+	}
+	raw := make([]byte, layout.inodeSize)
+	if _, err := layout.reader.ReadAt(raw, int64(tableBlock)*layout.blockSize+int64(index)*int64(layout.inodeSize)); err != nil {
+		return err
+	}
+	// Inspect the raw inode: go-diskfs omits empty-valued xattrs from GetXattr
+	// and rewrites inode records without preserving their inline attributes.
+	xattrStart := 128 + int(binary.LittleEndian.Uint16(raw[128:]))
+	inlineAttrs := xattrStart+4 <= len(raw) && binary.LittleEndian.Uint32(raw[xattrStart:]) == 0xea020000
+	externalAttrs := binary.LittleEndian.Uint32(raw[104:]) != 0 || binary.LittleEndian.Uint16(raw[118:]) != 0
+	if inlineAttrs || externalAttrs {
 		return fmt.Errorf("cannot modify guest directory %q with extended attributes (including ACLs or security labels)", name)
 	}
 	return nil
 }
 
 func checkWritableDirectory(filesystem *ext4.FileSystem, name, child string, layout ext4Layout) error {
-	if err := checkDirectoryMetadata(filesystem, name); err != nil {
+	if err := checkDirectoryMetadata(filesystem, name, layout); err != nil {
 		return err
 	}
 	info, err := filesystem.Stat(name)

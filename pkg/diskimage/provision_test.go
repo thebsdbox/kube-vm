@@ -256,17 +256,25 @@ func TestProvisionRejectsDirectoryXattrs(t *testing.T) {
 	if err != nil {
 		t.Skip("debugfs is required to prepare extended attributes")
 	}
-	for _, directoryEntry := range []bool{false, true} {
-		t.Run(fmt.Sprint(directoryEntry), func(t *testing.T) {
+	for _, test := range []struct {
+		directory bool
+		value     string
+	}{
+		{false, "preserve-me"},
+		{true, "preserve-me"},
+		{false, `""`},
+		{true, `""`},
+	} {
+		t.Run(fmt.Sprintf("%t-%s", test.directory, test.value), func(t *testing.T) {
 			base := makeBase(t, "4096")
-			for _, command := range []string{"mkdir /existing", "ea_set /existing user.test preserve-me"} {
+			for _, command := range []string{"mkdir /existing", "ea_set /existing user.test " + test.value} {
 				if out, err := exec.Command(debugfs, "-w", "-R", command, base).CombinedOutput(); err != nil {
 					t.Fatalf("prepare xattrs: %v\n%s", err, out)
 				}
 			}
 			overlay := filepath.Join(t.TempDir(), "failed.overlay")
 			entry := Entry{Path: "/existing/child", Mode: 0o600}
-			if directoryEntry {
+			if test.directory {
 				entry = Entry{Path: "/existing", Directory: true, Mode: 0o700}
 			}
 			err := Provision(base, overlay, []Entry{entry})
