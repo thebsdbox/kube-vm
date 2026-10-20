@@ -738,6 +738,8 @@ type daemonStats struct {
 	StartedAt      string `json:"started_at"`
 	UptimeSec      int64  `json:"uptime_sec"`
 	VMTotal        int    `json:"vm_total"`
+	HostCPUPct     float64 `json:"host_cpu_pct"`
+	RSSBytes       uint64 `json:"rss_bytes"`
 	GoRoutines     int    `json:"go_routines"`
 	HeapAllocBytes uint64 `json:"heap_alloc_bytes"`
 	HeapObjects    uint64 `json:"heap_objects"`
@@ -1000,6 +1002,8 @@ func (s *vmServer) daemonStats() daemonStats {
 		StartedAt:      snap.StartedAt,
 		UptimeSec:      snap.UptimeSec,
 		VMTotal:        snap.VMTotal,
+		HostCPUPct:     snap.HostCPUPct,
+		RSSBytes:       snap.RSSBytes,
 		GoRoutines:     snap.GoRoutines,
 		HeapAllocBytes: snap.HeapAllocBytes,
 		HeapObjects:    snap.HeapObjects,
