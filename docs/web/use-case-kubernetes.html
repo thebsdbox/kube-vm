@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kubernetes VMs | kube-vm use-cases</title>
+    <meta name="description" content="Explore a one-second prepared Kubernetes control-plane boot target, build a Kubernetes VM image, and distinguish boot speed from cluster provisioning and readiness." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+    <script src="design.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / use-cases</span></a>
+    <div><a href="index.html#use-cases">Use-cases</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">02 / Virtual machines for Kubernetes</p>
+        <h1>A control plane. A one-second boot target.</h1>
+        <p>Spend your iteration loop testing Kubernetes, not installing it. The fast-path use-case is one second from VM boot to a running control plane on a prepared image—with the expensive provisioning work moved out of the boot path.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Use-case navigation">
+            <h2>Use-cases</h2>
+            <ol>
+                <li><a href="use-case-general.html">01 · Debian &amp; Ubuntu</a></li>
+                <li><a href="use-case-kubernetes.html" aria-current="page">02 · Kubernetes</a></li>
+                <li><a href="use-case-agents.html">03 · AI agents</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article">
+            <section aria-labelledby="fast-path">
+                <h2 id="fast-path">Prepare once. Get back to the API quickly.</h2>
+                <p>A dedicated guest kernel and predictable block devices make kube-vm useful for control-plane experiments, CNI testing, and reproducible cluster debugging. Direct kernel loading removes firmware and bootloader work; a preconfigured guest removes package installation and cluster initialization from the critical path.</p>
+                <div class="callout"><strong>What “one second” means here.</strong> This is a prepared-boot target, not a measured guarantee for the commands below. No reproducible one-second control-plane benchmark ships with this repository. First-time image downloads, <code>kubeadm init</code>, and CNI installation are separate work. A running kubelet or a login prompt is not proof that the Kubernetes API is ready.</div>
+                <figure class="explainer">
+                    <div class="diagram" tabindex="0" role="region" aria-label="Scrollable prepared Kubernetes boot diagram">
+                        <svg viewBox="0 0 680 250" role="img" aria-labelledby="k8s-title k8s-desc">
+                            <title id="k8s-title">Prepared control-plane boot path</title>
+                            <desc id="k8s-desc">Prepare images, configuration, and cluster identity before boot. Direct kernel boot starts containerd and kubelet; control-plane processes start; verify the API readyz endpoint. One second is a target, not a measured timeline.</desc>
+                            <text x="340" y="28" class="small">PREPARED BOOT · 1 SECOND TARGET · NOT TO SCALE</text>
+                            <path class="wire" d="M160 125H185 M335 125H360 M510 125H535" />
+                            <path class="signal" data-phase="0" pathLength="100" d="M160 125H185" />
+                            <path class="signal" data-phase="1" pathLength="100" d="M335 125H360" />
+                            <path class="signal blue" data-phase="2" pathLength="100" d="M510 125H535" />
+                            <g class="node" data-phase="0"><rect x="10" y="75" width="150" height="100" rx="12" /><text x="85" y="114">VM boot</text><text x="85" y="141" class="small">prepared root disk</text></g>
+                            <g class="node" data-phase="1"><rect x="185" y="75" width="150" height="100" rx="12" /><text x="260" y="114">Guest services</text><text x="260" y="141" class="small">containerd + kubelet</text></g>
+                            <g class="node" data-phase="2"><rect x="360" y="75" width="150" height="100" rx="12" /><text x="435" y="114">Control plane</text><text x="435" y="141" class="small">etcd + API + peers</text></g>
+                            <g class="node blue" data-phase="3"><rect x="535" y="75" width="135" height="100" rx="12" /><text x="602" y="114">Verify ready</text><text x="602" y="141" class="small">/readyz → ok</text></g>
+                        </svg>
+                    </div>
+                    <div class="animation-toolbar">
+                        <div><button type="button" data-play>Pause animation</button><button type="button" data-replay>Replay</button></div>
+                        <span class="animation-status" aria-live="off"></span>
+                    </div>
+                    <ol class="animation-steps">
+                        <li><button type="button">1 · Enter Linux directly</button><span class="step-detail">Load the kernel and attach the prepared root disk. Downloads, package setup, and initial cluster bootstrap belong outside this timed path.</span></li>
+                        <li><button type="button">2 · Bring up the runtime</button><span class="step-detail">Guest init starts containerd and kubelet using compatible cgroup settings and the saved node configuration.</span></li>
+                        <li><button type="button">3 · Start the control-plane processes</button><span class="step-detail">For a kubeadm-managed node, kubelet starts the static Pods for etcd, the API server, scheduler, and controller manager from local manifests and cached images.</span></li>
+                        <li><button type="button">4 · Check useful readiness</button><span class="step-detail">Probe the API's readyz endpoint with an authorized kubeconfig. Check node and CNI readiness separately before scheduling application workloads.</span></li>
+                    </ol>
+                    <figcaption>The animation explains ordering, not elapsed boot time. Service startup overlaps in a real guest.</figcaption>
+                </figure>
+            </section>
+            <section aria-labelledby="build">
+                <h2 id="build">Stand up your first Kubernetes VM</h2>
+                <p>First follow the <a href="use-case-general.html#build">host and kernel prerequisites</a>. Build the Ubuntu systemd container used as the Kubernetes recipe's parent, then export the Kubernetes filesystem. Review the recipe's Kubernetes repository version for availability and your environment before building.</p>
+                <pre><code>make build
+mkdir -p disks
+docker build -t ubuntu:systemd -f ./Dockerfiles/Dockerfile_ubuntu .
+make build-disk DOCKER_TAG=kube-vm-kubernetes:local \
+  DOCKERFILE=./Dockerfiles/Dockerfile_ubuntu_kubernetes \
+  DISK_IMG=kubernetes-base.img DISK_SIZE=8G
+
+./bin/kube-vm -server=false \
+  -kernel ./bzImage -mem 4096 -cpu 2 -nat \
+  -cow-block ./disks/kubernetes-base.img=./disks/control-plane.overlay \
+  -cmdline "console=hvc0 root=/dev/vda rw init=/sbin/init reboot=t"</code></pre>
+                <p>Host NAT requires <code>ip</code>, <code>iptables</code>, and suitable privileges. Configure guest networking/DHCP and DNS first, and verify connectivity before provisioning. The supplied image includes a bootstrap script at <code>/home/ubuntu/kubernetes.sh</code>; it is not automatically executed by this launch command.</p>
+                <p>Inside the guest, as the configured <code>ubuntu</code> user, review the bootstrap script and its remote CNI manifest before running it:</p>
+                <pre><code>bash /home/ubuntu/kubernetes.sh
+kubectl get --raw='/readyz?verbose'
+kubectl get nodes -o wide
+kubectl get pods -A</code></pre>
+                <p>The script pulls control-plane images, waits three seconds, runs <code>kubeadm init</code> with Pod CIDR <code>10.244.0.0/16</code>, installs the user's kubeconfig, and applies Flannel. This first-run workflow is <em>not</em> the one-second path. It also bypasses the SystemVerification preflight check; validate your kernel, cgroups, swap configuration, and runtime compatibility rather than treating that bypass as a production recommendation.</p>
+                <div class="callout"><strong>Keep experiments private.</strong> This recipe inherits the Ubuntu demonstration account and passwordless sudo. Harden access before networking, keep the API private, protect kubeconfigs and cluster keys, and pin/review external manifests for reproducible deployments.</div>
+            </section>
+            <section aria-labelledby="repeat">
+                <h2 id="repeat">Turn provisioning into a repeatable boot</h2>
+                <ul>
+                    <li><strong>Prepare:</strong> cache the exact control-plane images and persist the initialized node's configuration, certificates, manifests, and etcd data. Verify that guest init starts the required services on reboot.</li>
+                    <li><strong>Reuse deliberately:</strong> reboot the same node with its existing overlay to preserve its identity. For independent clusters or nodes, provision distinct identities and networking; do not blindly clone live etcd state or certificates.</li>
+                    <li><strong>Measure honestly:</strong> record host VM launch time and the first successful authenticated <code>/readyz</code> response. Report kernel, CPU/RAM, storage, cache state, and repeated runs. Measure CNI and Node Ready separately.</li>
+                    <li><strong>Resume instead of reboot:</strong> a <a href="snapshots.html">checkpoint</a> can retain initialized memory and device state too. Label it as restore latency, not cold-boot performance, and check clocks and network connections after resuming.</li>
+                </ul>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm/blob/main/Dockerfiles/Dockerfile_ubuntu_kubernetes">Kubernetes image and bootstrap script</a><a href="networking.html">Guest networking</a><a href="storage.html">Persistent disk layering</a></p>
+            </section>
+            <nav class="next-page" aria-label="Page navigation"><a href="use-case-general.html">← Debian &amp; Ubuntu</a><a href="use-case-agents.html">Next: AI agents →</a></nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Use-cases · Linux + KVM + Go</footer>
+</body>
+</html>

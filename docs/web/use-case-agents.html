@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI agent VMs | kube-vm use-cases</title>
+    <meta name="description" content="Boot AI agent workloads with kube-vm-init: custom PID 1, Tetragon eBPF observability and policy control, then a workload in new Linux PID and mount namespaces." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+    <script src="design.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / use-cases</span></a>
+    <div><a href="index.html#use-cases">Use-cases</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">03 / Virtual machines for AI agents</p>
+        <h1>Small boot path. Visible agent behavior.</h1>
+        <p>Give an agent a dedicated guest kernel and a disposable workspace. kube-vm-init is the custom init process for agentic workloads: set up the guest, start Tetragon, then launch the workload in new Linux namespaces.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Use-case navigation">
+            <h2>Use-cases</h2>
+            <ol>
+                <li><a href="use-case-general.html">01 · Debian &amp; Ubuntu</a></li>
+                <li><a href="use-case-kubernetes.html">02 · Kubernetes</a></li>
+                <li><a href="use-case-agents.html" aria-current="page">03 · AI agents</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article">
+            <section aria-labelledby="sequence">
+                <h2 id="sequence">VM start → custom init → Tetragon → workload namespace</h2>
+                <p><a href="https://github.com/thebsdbox/kube-vm-init">kube-vm-init</a> supplies <code>/init</code> in an initramfs, rather than starting a full distribution service stack. The agent's runtime, tools, and application files live on a separate ext4 root disk. This keeps the early boot environment distinct from the workload filesystem.</p>
+                <figure class="explainer">
+                    <div class="diagram" tabindex="0" role="region" aria-label="Scrollable agent boot and observability diagram">
+                        <svg viewBox="0 0 680 380" role="img" aria-labelledby="agent-title agent-desc">
+                            <title id="agent-title">Agent VM startup and observation boundary</title>
+                            <desc id="agent-desc">VM start enters the guest kernel, which launches the custom kube-vm-init process. Init starts Tetragon for eBPF-powered observability, control, and monitoring, then creates new PID and mount namespaces and chroots into the workload disk. Tetragon remains outside those namespaces in the same guest and observes workload kernel activity. Starting Tetragon is not a policy-readiness gate.</desc>
+                            <path class="wire" d="M195 90H255 M425 90H485 M575 145V215H435 M435 285H610V145" />
+                            <path class="signal" data-phase="0" pathLength="100" d="M195 90H255" />
+                            <path class="signal amber" data-phase="1" pathLength="100" d="M425 90H485" />
+                            <path class="signal" data-phase="2" pathLength="100" d="M575 145V215H435" />
+                            <path class="signal blue" data-phase="3" pathLength="100" d="M435 285H610V145" />
+                            <g class="node" data-phase="0"><rect x="15" y="45" width="180" height="90" rx="12" /><text x="105" y="81">VM start</text><text x="105" y="108" class="small">KVM → guest Linux</text></g>
+                            <g class="node" data-phase="1"><rect x="255" y="45" width="170" height="90" rx="12" /><text x="340" y="81">Custom init</text><text x="340" y="108" class="small">kube-vm-init / PID 1</text></g>
+                            <g class="node amber" data-phase="2 3"><rect x="485" y="45" width="180" height="100" rx="12" /><text x="575" y="76">Tetragon</text><text x="575" y="100" class="small">eBPF observability</text><text x="575" y="123" class="small">control + monitoring</text></g>
+                            <g class="node blue" data-phase="3"><rect x="255" y="185" width="180" height="130" rx="12" /><text x="345" y="215">New namespaces</text><text x="345" y="242" class="small">PID + mount</text><text x="345" y="266" class="small">chroot → agent exec</text><text x="345" y="291" class="small">workload PID 1</text></g>
+                            <text x="117" y="235" class="small">Guest boundary</text>
+                            <text x="117" y="257" class="small">separate from host</text>
+                            <text x="555" y="324" class="small">workload activity</text>
+                            <text x="555" y="346" class="small">→ guest kernel hooks</text>
+                        </svg>
+                    </div>
+                    <div class="animation-toolbar">
+                        <div><button type="button" data-play>Pause animation</button><button type="button" data-replay>Replay</button></div>
+                        <span class="animation-status" aria-live="off"></span>
+                    </div>
+                    <ol class="animation-steps">
+                        <li><button type="button">1 · Start the VM</button><span class="step-detail">kube-vm loads the guest kernel and initramfs. Linux runs /init as guest PID 1; the host does not execute the agent's userspace directly.</span></li>
+                        <li><button type="button">2 · Run the custom init</button><span class="step-detail">kube-vm-init creates devices, mounts early filesystems, parses the kernel command line, and optionally starts DHCP.</span></li>
+                        <li><button type="button">3 · Start Tetragon outside the workload</button><span class="step-detail">Init starts the Tetragon process before launching the child. Tetragon uses guest-kernel eBPF hooks for observability and monitoring; configured tracing policies can add control actions.</span></li>
+                        <li><button type="button">4 · Enter the workload's Linux namespaces</button><span class="step-detail">Init mounts the workload disk, clones a child with CLONE_NEWPID and CLONE_NEWNS, marks mounts private, chroots to /mnt, remounts /proc, and execs the configured entrypoint. Tetragon remains in the outer guest environment.</span></li>
+                    </ol>
+                    <figcaption>Startup order, not a security-readiness guarantee. Select any step to inspect the boundaries; monitoring continues while the workload runs.</figcaption>
+                </figure>
+            </section>
+            <section aria-labelledby="launch">
+                <h2 id="launch">One initramfs. One workload disk. One launch.</h2>
+                <p>Use the <a href="use-case-general.html#build">kube-vm host prerequisites</a> and a guest kernel with virtio block/net/console, ext4, namespaces, and the eBPF/BTF features required by your Tetragon version. Review and pin the companion project's build inputs for your kernel and architecture.</p>
+                <ol>
+                    <li>In your separate <a href="https://github.com/thebsdbox/kube-vm-init">kube-vm-init checkout</a>, create its <code>output</code> directory and run <code>./ginit.sh</code>. Its Docker build packages <code>/init</code>, BusyBox, and Tetragon into <code>output/initramfs.cpio.gz</code>. Copy that artifact to the kube-vm working directory.</li>
+                    <li>Prepare a trusted agent container image with an executable <code>/usr/local/bin/agent</code> and its runtime dependencies. Ensure the exported root filesystem contains <code>/dev</code>, <code>/proc</code>, and <code>/etc</code>. The entrypoint is explicit; Docker metadata will not launch it.</li>
+                    <li>From the kube-vm repository root, export the image and start an isolated disk instance using the commands below. Replace <code>my-agent:local</code> with your built image.</li>
+                </ol>
+                <pre><code>make build
+mkdir -p disks
+make build-disk DOCKER_TAG=my-agent:local \
+  DISK_IMG=agent-base.img DISK_SIZE=4G
+
+./bin/kube-vm -server=false \
+  -kernel ./bzImage -initrd ./initramfs.cpio.gz \
+  -mem 2048 -cpu 2 \
+  -cow-block ./disks/agent-base.img=./disks/agent-run-001.overlay \
+  -cmdline "console=hvc0 reboot=t newroot=/dev/vda entrypoint=/usr/local/bin/agent"</code></pre>
+                <p><code>newroot=/dev/vda</code> is consumed by the custom init, which mounts the ext4 workload disk at <code>/mnt</code>. It is not the <code>root=/dev/vda init=/sbin/init</code> path used for a general-purpose VM. The kernel first runs the initramfs's <code>/init</code>; the namespace child later execs the agent from the disk.</p>
+                <p>This minimal example omits networking. For agents that need an external model API, add host <code>-nat</code> and init's <code>dhcp=true</code> option, then configure and verify DNS/routing. The init also accepts <code>hostname</code> and <code>dns</code> parameters. New PID and mount namespaces do <em>not</em> create a separate network namespace.</p>
+            </section>
+            <section aria-labelledby="observe">
+                <h2 id="observe">Observe first. Enforce deliberately.</h2>
+                <h3>eBPF-powered observability and monitoring</h3>
+                <p>Tetragon runs in the same guest kernel as the agent, but outside its new PID/mount namespaces. Process execution and exit events provide a view of the agent's subprocesses; additional kernel activity is observable through configured tracing policies. Arrange event export and retention outside the disposable workload before relying on this for auditability.</p>
+                <h3>Control requires policy—and a readiness gate</h3>
+                <p>Tetragon can apply policy actions to selected kernel events, but launching its binary does not install your workload-specific enforcement policy. The current init calls <code>cmd.Start()</code> without waiting for Tetragon readiness, and logs a startup error before continuing. For enforcement-sensitive use, add a fail-closed readiness/policy gate to your init deployment before releasing untrusted work; verify policies with test events.</p>
+                <h3>Layer boundaries, rather than promising a sandbox</h3>
+                <p>The VM provides a guest-kernel boundary from the host. Inside it, the current child setup adds PID and mount namespaces plus a chroot—not user/network namespaces, capability dropping, seccomp, or an automatic non-root identity. Chroot alone is not a security boundary, and this flow does not by itself make privileged or hostile code safe.</p>
+                <ul>
+                    <li>Use a fresh overlay per agent run, stop the VM before cleanup, and collect required output before discarding its disk changes.</li>
+                    <li>Provide only the workspace and network destinations needed. Do not expose host credentials, control sockets, or unnecessary host filesystem access.</li>
+                    <li>Do not bake model API tokens into disk images, snapshots, or kernel arguments. Use a reviewed runtime secret-delivery mechanism and keep secrets out of telemetry.</li>
+                </ul>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm-init/blob/main/main.go">Init, Tetragon startup, and namespace code</a><a href="https://github.com/thebsdbox/kube-vm-init/blob/main/initrd.Dockerfile">Initramfs packaging</a><a href="https://github.com/thebsdbox/kube-vm-init/blob/main/pkg/realm/disk.go">Workload root mount</a><a href="https://tetragon.io/docs/">Tetragon policy and kernel requirements</a></p>
+            </section>
+            <nav class="next-page" aria-label="Page navigation"><a href="use-case-kubernetes.html">← Kubernetes</a><a href="index.html#use-cases">All use-cases →</a></nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Use-cases · Linux + KVM + Go</footer>
+</body>
+</html>
