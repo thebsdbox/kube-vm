@@ -241,7 +241,7 @@ const frontendHTML = `<!doctype html>
 							<option value="errors">Storage errors / second</option>
 							<option value="network">Network throughput</option>
 							<option value="packets">Network packet rate</option>
-							<option value="cpu">VM host CPU</option>
+							<option value="cpu">Host CPU</option>
 							<option value="memory">Memory</option>
 						</select></div>
 						<div><label for="stats-history-window">Time window</label><select id="stats-history-window">
@@ -251,7 +251,7 @@ const frontendHTML = `<!doctype html>
 					<div class="history-chart" id="stats-history-chart"></div>
 					<div class="history-legend" id="stats-history-legend"></div>
 					<div class="status" id="stats-history-summary"></div>
-					<div class="status">Samples are collected every 5 seconds while this page is open, even when hidden. Up to one hour is kept in this tab; reloading clears history. Memory shows daemon heap or VM assigned memory.</div>
+					<div class="status">Samples are collected every 5 seconds while this page is open, even when hidden. Up to one hour is kept in this tab; reloading clears history. Memory shows daemon RSS or VM assigned memory.</div>
 					<div class="status">Network RX/TX follows the host-side NIC counters: RX is traffic delivered to the guest, TX is traffic sent by the guest. Choose a VM or network interface for network graphs; disk sources have no network metrics.</div>
 				</div>
 			</div>
@@ -1003,6 +1003,8 @@ const frontendHTML = `<!doctype html>
         ['Daemon state', daemon.state || 'unknown'],
         ['Daemon uptime', fmtUptime(daemon.uptime_sec)],
         ['VM total', String(daemon.vm_total || 0)],
+				['Global CPU', Number(daemon.host_cpu_pct || 0).toFixed(1) + '%'],
+				['Daemon memory', fmtBytes(daemon.rss_bytes || 0)],
         ['Go routines', String(daemon.go_routines || 0)],
         ['Heap alloc', fmtBytes(daemon.heap_alloc_bytes || 0)],
         ['Heap objects', String(daemon.heap_objects || 0)]
@@ -1038,8 +1040,8 @@ const frontendHTML = `<!doctype html>
 				if (!Number.isFinite(at) || (samples.length && at <= samples[samples.length - 1].at)) return;
 				const series = new Map();
 				const all = empty('Server / all VMs');
-				all.cpu = 0;
-				all.memory = number(daemon.heap_alloc_bytes);
+				all.cpu = number(daemon.host_cpu_pct);
+				all.memory = number(daemon.rss_bytes);
 				series.set('all', all);
 				const nextDisks = new Map();
 				const nextNICs = new Map();
@@ -1048,7 +1050,6 @@ const frontendHTML = `<!doctype html>
 					const total = empty('VM ' + vm.uid);
 					total.cpu = number(vm.host_cpu_pct);
 					total.memory = number(vm.host_mem_bytes);
-					all.cpu += total.cpu;
 					series.set(vmKey, total);
 					(Array.isArray(vm.nics) ? vm.nics : []).forEach(function(nic, index) {
 						if (!nic) return;
@@ -1114,7 +1115,7 @@ const frontendHTML = `<!doctype html>
 			errors: {title: 'Storage errors / second', keys: ['errors'], labels: ['Failed requests'], format: value => value.toFixed(2) + '/s'},
 			network: {title: 'Network throughput', keys: ['rx', 'tx'], labels: ['Receive (RX)', 'Transmit (TX)'], format: value => fmtBytes(value) + '/s'},
 			packets: {title: 'Network packet rate', keys: ['rxPackets', 'txPackets'], labels: ['Receive (RX)', 'Transmit (TX)'], format: value => value.toFixed(1) + ' packets/s'},
-			cpu: {title: 'VM host CPU', keys: ['cpu'], labels: ['Host CPU'], format: value => value.toFixed(1) + '%'},
+			cpu: {title: 'Host CPU', keys: ['cpu'], labels: ['Host CPU'], format: value => value.toFixed(1) + '%'},
 			memory: {title: 'Memory', keys: ['memory'], labels: ['Memory'], format: value => fmtBytes(value)}
 		};
 
