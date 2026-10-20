@@ -1,10 +1,116 @@
 package webui
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestParseStartRequestProvision(t *testing.T) {
+	data := []byte{0, 0xff, 0x80, '\n'}
+	entries := []any{
+		map[string]any{"path": "/etc/private/key", "data": base64.StdEncoding.EncodeToString(data), "mode": "0600", "uid": 123.0, "gid": 456.0},
+		map[string]any{"path": "/etc/private", "directory": true, "mode": "0700"},
+	}
+	for _, form := range []bool{false, true} {
+		t.Run(map[bool]string{false: "JSON", true: "form"}[form], func(t *testing.T) {
+			provision, _ := json.Marshal(entries)
+			body := `{"uid":"test","base_disk":"/base.img","provision":` + string(provision) + `}`
+			contentType := "application/json"
+			if form {
+				body = url.Values{"uid": {"test"}, "base_disk": {"/base.img"}, "provision": {string(provision)}}.Encode()
+				contentType = "application/x-www-form-urlencoded"
+			}
+			req := httptest.NewRequest("POST", "/api/v1/vms/start", strings.NewReader(body))
+			req.Header.Set("Content-Type", contentType)
+			uid, payload, err := parseStartRequest(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if uid != "test" || payload["base_disk"] != "/base.img" || !reflect.DeepEqual(payload["provision"], entries) {
+				t.Fatalf("unexpected payload: uid=%q, payload=%#v", uid, payload)
+			}
+			if _, ok := payload["block"]; ok {
+				t.Fatal("absent CoW fields must not create a block device")
+			}
+		})
+	}
+}
+
+func TestParseStartRequestRejectsInvalidProvision(t *testing.T) {
+	for _, provision := range []string{
+		`{}`, `"host/path"`, `[{"path":"/key","data":"not base64!"}]`,
+		`[{"path":"/key","data":123}]`, `[{"path":"/key","source":"/host/secret"}]`,
+		`[{"path":"/a/../key"}]`, `[{"path":"/key","mode":"0888"}]`,
+		`[{"path":"/key","uid":-1}]`, `[{"path":"/key","gid":1.5}]`,
+		`[{"path":"/key","directory":true,"data":"YQ=="}]`,
+		`[{"path":"/key"},{"path":"/key"}]`,
+		`[` + strings.Repeat(`{"path":"/key"},`, 128) + `{"path":"/last"}]`,
+	} {
+		for _, contentType := range []string{"application/json", "application/x-www-form-urlencoded"} {
+			body := `{"provision":` + provision + `}`
+			if contentType != "application/json" {
+				body = url.Values{"provision": {provision}}.Encode()
+			}
+			req := httptest.NewRequest("POST", "/api/v1/vms/start", strings.NewReader(body))
+			req.Header.Set("Content-Type", contentType)
+			if _, _, err := parseStartRequest(req); err == nil {
+				t.Errorf("accepted invalid provision (%s): %.100s", contentType, provision)
+			}
+		}
+	}
+}
+
+func TestParseStartRequestProvisionAbsentOrNull(t *testing.T) {
+	for _, body := range []string{`{}`, `{"provision":null}`, `{"provision":[]}`} {
+		req := httptest.NewRequest("POST", "/api/v1/vms/start", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if _, _, err := parseStartRequest(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := httptest.NewRequest("POST", "/api/v1/vms/start", strings.NewReader("provision=%5B%5D&provision=%5B%5D"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if _, _, err := parseStartRequest(req); err == nil {
+		t.Fatal("accepted multiple provision fields")
+	}
+}
+
+func TestStartProvisionAPIValidation(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{`{"uid":"test","base_disk":"/base.img","provision":[{"path":"/key","data":"AP+A"}]}`, http.StatusOK},
+		{`{"uid":"test","cow_base":"/base.img","cow_overlay":"/new.overlay","provision":[{"path":"/key","data":"AP+A"}]}`, http.StatusOK},
+		{`{"provision":[{"path":"/key","data":"bad!"}]}`, http.StatusBadRequest},
+		{`{"cow_base":"/base.img","provision":[{"path":"/key"}]}`, http.StatusBadRequest},
+		{`{"cow_base":12}`, http.StatusBadRequest},
+		{`{} {"provision":[{"path":"/key"}]}`, http.StatusBadRequest},
+		{`null`, http.StatusBadRequest},
+	} {
+		calls := 0
+		handler := newHandler(Service{Start: func(uid string, payload map[string]any) (string, error) {
+			calls++
+			if _, ok := payload["provision"]; !ok {
+				t.Fatal("start lost provisioning entries")
+			}
+			return uid, nil
+		}}, "", newConsoleManager())
+		req := httptest.NewRequest("POST", "/api/v1/vms/start", strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != tc.status || (tc.status == http.StatusOK) != (calls == 1) {
+			t.Errorf("body=%s status=%d calls=%d", tc.body, resp.Code, calls)
+		}
+	}
+}
 
 func TestParseStartRequestFormIncludesVhost(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/v1/vms/start", strings.NewReader("uid=testvm&tap=tap0&vhost=true&nat=false&snapshot=/tmp/test.snap"))

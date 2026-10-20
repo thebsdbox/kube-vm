@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -91,6 +92,10 @@ func parseProvisionMode(flag, text string) (os.FileMode, error) {
 }
 
 func readProvisionSource(path string) ([]byte, error) {
+	return readProvisionSourceLimit(path, -1)
+}
+
+func readProvisionSourceLimit(path string, limit int64) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, fmt.Errorf("inspect --file source %q: %w", path, err)
@@ -109,9 +114,25 @@ func readProvisionSource(path string) ([]byte, error) {
 	if resolved != absolute {
 		return nil, fmt.Errorf("--file source %q must not traverse symlinks", path)
 	}
-	data, err := os.ReadFile(path)
+	source, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("read --file source %q: %w", path, err)
+	}
+	defer source.Close()
+	openedInfo, err := source.Stat()
+	if err != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
+		return nil, fmt.Errorf("--file source %q changed while opening", path)
+	}
+	var reader io.Reader = source
+	if limit >= 0 {
+		reader = io.LimitReader(source, limit+1)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, fmt.Errorf("read --file source %q: %w", path, err)
+	}
+	if limit >= 0 && int64(len(data)) > limit {
+		return nil, fmt.Errorf("provision file contents exceed the start request limit")
 	}
 	return data, nil
 }

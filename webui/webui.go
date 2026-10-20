@@ -201,10 +201,10 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		if len(payload) == 0 && svc.DefaultStartPayload != nil {
 			payload = svc.DefaultStartPayload()
 		}
-		fmt.Fprintf(os.Stderr, "kube-vm: webui: start request remote=%s uid=%q payload=%#v\n", r.RemoteAddr, uid, payload)
+		fmt.Fprintf(os.Stderr, "kube-vm: webui: start request remote=%s uid=%q\n", r.RemoteAddr, uid)
 		started, err := svc.Start(uid, payload)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kube-vm: webui: start rejected remote=%s uid=%q payload=%#v err=%v\n", r.RemoteAddr, uid, payload, err)
+			fmt.Fprintf(os.Stderr, "kube-vm: webui: start rejected remote=%s uid=%q err=%v\n", r.RemoteAddr, uid, err)
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}

@@ -302,6 +302,12 @@ const frontendHTML = `<!doctype html>
 						<label for="start-connect" style="margin:0;">Auto-connect web console after VM start</label>
 					</div>
           </div>
+					<fieldset id="provision-fields" style="margin-top:20px;">
+						<legend>Guest files and directories (optional)</legend>
+						<p class="section-note">Upload files from this browser into a fresh private CoW disk before boot. Select a base disk above or provide both CoW fields. Requires a clean raw ext4 image; existing files are never replaced. Up to 128 entries and 4 MiB total. Uploads are not saved in configurations or history; the guest overlay retains them unencrypted.</p>
+						<div id="provision-rows"></div>
+						<div class="actions"><button class="ghost" id="provision-add-file" type="button">Add file upload</button><button class="ghost" id="provision-add-directory" type="button">Add directory</button><button class="ghost" id="provision-clear" type="button">Clear uploads</button></div>
+					</fieldset>
 					<div class="actions"><button class="primary" type="submit">Start virtual machine</button><button class="ghost" type="button" data-reveal="saved-configurations">Use a saved configuration</button></div>
         </form>
       </div>
@@ -489,7 +495,7 @@ const frontendHTML = `<!doctype html>
 			const body = await api('/api/v1/configs/global', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ id: id || '', name: name, payload: cfg })
+				body: JSON.stringify({ id: id || '', name: name, payload: normalizeConfigPayload(cfg) })
 			});
 			return body && body.config ? body.config : null;
 		}
@@ -503,10 +509,13 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function saveRecentConfigs(items) {
-			localStorage.setItem(recentConfigKey, JSON.stringify(items || []));
+			localStorage.setItem(recentConfigKey, JSON.stringify((items || []).map(function(item) {
+				return { ...item, payload: normalizeConfigPayload(item.payload || {}) };
+			})));
 		}
 
 		function normalizeConfigPayload(cfg) {
+			// Only reusable boot settings belong here, never one-shot provision bytes.
 			const extracted = normalizeBlockFields(cfg.block, cfg.cow_base, cfg.cow_overlay);
 			return {
 				uid: String(cfg.uid || '').trim(),
@@ -585,6 +594,100 @@ const frontendHTML = `<!doctype html>
 			};
 		}
 
+		function addProvisionRow(directory) {
+			const container = document.getElementById('provision-rows');
+			if (container.children.length >= 128) {
+				statusEl.textContent = 'At most 128 provisioning entries are allowed.';
+				return;
+			}
+			const row = document.createElement('div');
+			row.className = 'grid compact-grid';
+			row.style.marginBottom = '16px';
+			row.dataset.directory = String(directory);
+			function field(title, key, type, value) {
+				const label = document.createElement('label');
+				label.textContent = title;
+				const input = document.createElement('input');
+				input.type = type;
+				input.dataset.provision = key;
+				input.autocomplete = 'off';
+				if (value !== undefined) input.value = value;
+				label.appendChild(input);
+				row.appendChild(label);
+				return input;
+			}
+			field(directory ? 'Guest directory path' : 'Guest file path', 'path', 'text', '').required = true;
+			if (!directory) field('Local browser file', 'file', 'file').required = true;
+			const mode = field('Octal permissions (optional)', 'mode', 'text', '');
+			mode.placeholder = directory ? '0700' : '0600';
+			mode.pattern = '0?[0-7]{3}';
+			for (const key of ['uid', 'gid']) {
+				const owner = field(key.toUpperCase() + ' (optional)', key, 'number', '');
+				owner.min = '0'; owner.max = '4294967295'; owner.step = '1'; owner.placeholder = '0';
+			}
+			const remove = document.createElement('button');
+			remove.type = 'button'; remove.className = 'ghost'; remove.textContent = 'Remove entry';
+			remove.addEventListener('click', () => row.remove());
+			row.appendChild(remove);
+			container.appendChild(row);
+		}
+
+		function clearProvisionRows() {
+			document.getElementById('provision-rows').replaceChildren();
+		}
+
+		async function collectProvisionEntries(config) {
+			const rows = Array.from(document.getElementById('provision-rows').children);
+			if (rows.length > 128) throw new Error('At most 128 provisioning entries are allowed.');
+			if (rows.length && (config.snapshot || !(config.base_disk || (config.cow_base && config.cow_overlay)))) {
+				throw new Error('Guest provisioning requires a base disk or both CoW fields, and cannot resume a checkpoint.');
+			}
+			let total = 0;
+			const seen = new Set();
+			const pending = rows.map(function(row) {
+				const value = key => row.querySelector('[data-provision="' + key + '"]');
+				const path = value('path').value;
+				if (!path.startsWith('/') || path === '/' || path.includes('\0') || path.split('/').slice(1).some(part => !part || part === '.' || part === '..')) {
+					throw new Error('Guest paths must be absolute and canonical, for example /etc/app/config.');
+				}
+				if (seen.has(path)) throw new Error('Duplicate guest path.');
+				seen.add(path);
+				const directory = row.dataset.directory === 'true';
+				const entry = {path, directory};
+				const mode = value('mode').value;
+				if (mode) {
+					if (!/^0?[0-7]{3}$/.test(mode)) throw new Error('Permissions must be octal, for example 0600.');
+					entry.mode = mode;
+				}
+				for (const key of ['uid', 'gid']) {
+					const raw = value(key).value;
+					if (raw !== '') {
+						const n = Number(raw);
+						if (!/^\d+$/.test(raw) || !Number.isInteger(n) || n < 0 || n > 4294967295) throw new Error('UID and GID must be unsigned 32-bit integers.');
+						entry[key] = n;
+					}
+				}
+				const file = directory ? null : value('file').files[0];
+				if (!directory && !file) throw new Error('Select a local file for every file entry.');
+				total += file ? file.size : 0;
+				if (total > 4 * 1024 * 1024) throw new Error('Uploaded content exceeds 4 MiB.');
+				return {entry, file};
+			});
+			const entries = [];
+			for (const {entry, file} of pending) {
+				if (file) {
+					const bytes = new Uint8Array(await file.arrayBuffer());
+					let binary = '';
+					for (let i = 0; i < bytes.length; i += 8192) {
+						binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+					}
+					entry.data = btoa(binary);
+				}
+				entries.push(entry);
+			}
+			return entries;
+		}
+
 		function collectFormConfig() {
 			const fd = new FormData(startFormEl);
 			return normalizeConfigPayload({
@@ -613,6 +716,7 @@ const frontendHTML = `<!doctype html>
 				return;
 			}
 			revealPanel('launch-panel');
+			clearProvisionRows();
 			const fields = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'tap', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
 			for (const key of fields) {
 				const el = startFormEl.elements.namedItem(key);
@@ -2144,8 +2248,13 @@ const frontendHTML = `<!doctype html>
 			}
     }
 
+		let startPending = false;
     startFormEl.addEventListener('submit', async (ev) => {
       ev.preventDefault();
+			if (startPending) return;
+			startPending = true;
+			const provisionFields = document.getElementById('provision-fields');
+			provisionFields.disabled = true;
       statusEl.textContent = 'starting vm...';
       try {
         const fd = new FormData(ev.target);
@@ -2158,11 +2267,14 @@ const frontendHTML = `<!doctype html>
 					cmdlineInputEl.value = fixedCmdline;
 				}
 			}
-        const payload = new URLSearchParams();
+        const payload = {};
         for (const pair of fd.entries()) {
-          if (String(pair[1]).trim() !== '') payload.append(pair[0], pair[1]);
+          if (typeof pair[1] === 'string' && pair[1].trim() !== '') payload[pair[0]] = pair[1];
         }
-        const body = await api('/api/v1/vms/start', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: payload.toString() });
+				const provision = await collectProvisionEntries(runConfig);
+				if (provision.length) payload.provision = provision;
+        const body = await api('/api/v1/vms/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+				clearProvisionRows();
 			statusEl.textContent = 'started ' + body.uid;
 			if (startConnectEl && startConnectEl.checked && body.uid) {
 				try {
@@ -2193,10 +2305,16 @@ const frontendHTML = `<!doctype html>
         if (consoleStatus) {
           consoleStatus.textContent = 'start failed: ' + msg;
         }
+      } finally {
+				startPending = false;
+				provisionFields.disabled = false;
       }
     });
 
 const refreshBtn = document.getElementById('refresh');
+		document.getElementById('provision-add-file').addEventListener('click', () => addProvisionRow(false));
+		document.getElementById('provision-add-directory').addEventListener('click', () => addProvisionRow(true));
+		document.getElementById('provision-clear').addEventListener('click', clearProvisionRows);
 		const consoleOpenBtn = document.getElementById('console-open');
 		const consoleOpenWindowBtn = document.getElementById('console-open-window');
 		const consoleCopyLinkBtn = document.getElementById('console-copy-link');

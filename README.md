@@ -158,6 +158,45 @@ UIDs match, the command lists the matches and refuses to act until more
 characters are supplied. An exact UID always wins over longer prefix matches.
 New UIDs supplied to `start` or template launch commands are used literally.
 
+### Provision files when starting a VM
+
+`start` accepts the same file, directory, ownership, and permission options as
+`provision-disk`. The CLI reads files on the **client**, sends their contents to
+the daemon, and the daemon creates and syncs a private overlay before boot:
+
+```sh
+./kube-vmctl start --detach --kernel ./bzImage \
+  --base-disk ubuntu.ext4 \
+  --directory /root/.ssh \
+  --file ./authorized_keys=/root/.ssh/authorized_keys \
+  --owner-uid 0 --owner-gid 0 \
+  --file-mode 0600 --directory-mode 0700
+```
+
+Select a managed `--base-disk` or supply a single `--cow-block BASE=NEW_OVERLAY`.
+The overlay must not already exist; existing guest files are never replaced.
+Provisioning is not supported with snapshot restores. If provisioning or VM
+setup fails before the start request succeeds, the newly provisioned overlay is
+removed. After a successful start request, the overlay remains persistent even
+if the guest later stops or fails.
+
+The web launch form also supports adding files from your browser and directory
+entries with guest paths, permissions, and UID/GID. Select a base disk or supply
+the CoW base/new overlay fields. Provisioning contents are one-shot: they are
+not saved in templates or recent configurations and must be supplied again for
+another launch. Start requests allow up to 128 entries and 4 MiB of file contents.
+Use a trusted connection to the web API (HTTPS when accessed remotely);
+base64 transport encoding is not encryption.
+
+For API clients, include a `provision` array in the start payload. Each entry
+accepts `path`, base64-encoded `data`, octal string `mode`, numeric `uid`/`gid`,
+and boolean `directory`. File/directory permissions default to `0600`/`0700`
+and ownership defaults to `0:0`. The API never interprets entry paths as host
+source files.
+
+All ext4 safeguards and plaintext-overlay warnings below also apply to startup
+provisioning.
+
 ### Offline disk provisioning
 
 Copy local configuration or credentials into a **new** copy-on-write overlay

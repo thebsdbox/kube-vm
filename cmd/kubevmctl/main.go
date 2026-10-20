@@ -223,6 +223,9 @@ func saveTemplate(socketPath, name string, payload map[string]any) (map[string]a
 	if payload == nil {
 		return nil, fmt.Errorf("template payload is required")
 	}
+	if _, ok := payload["provision"]; ok {
+		return nil, fmt.Errorf("provisioning contents are one-shot and cannot be saved in templates")
+	}
 
 	templates, err := loadSavedTemplates(socketPath)
 	if err != nil {
@@ -677,6 +680,7 @@ func newStatusCmd() *cobra.Command {
 }
 
 func newStartCmd() *cobra.Command {
+	var provisioning startProvisionFlags
 	cmd := &cobra.Command{
 		Use:   "start [uid]",
 		Short: "Start a VM",
@@ -724,6 +728,13 @@ func newStartCmd() *cobra.Command {
 			if uid != "" {
 				payload["uid"] = uid
 			}
+			entries, err := provisioning.entries(snapshot, baseDisk, blockSpecs)
+			if err != nil {
+				return err
+			}
+			if len(entries) > 0 {
+				payload["provision"] = entries
+			}
 			resp, err := controlDial(socketPath, "start", payload)
 			if err != nil {
 				return err
@@ -758,6 +769,7 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
 	cmd.Flags().Var(&blkdev, "block", "add a block device (multiple OK), append :ro for read-only")
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
+	provisioning.register(cmd)
 	return cmd
 }
 

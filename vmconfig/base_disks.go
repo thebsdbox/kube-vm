@@ -78,6 +78,9 @@ func ResolveBaseDisk(baseDisk string) (string, error) {
 }
 
 func PrepareVMOverlayForBaseDisk(uid, baseDisk string) (string, error) {
+	if err := ValidateStorageUID(uid); err != nil {
+		return "", err
+	}
 	basePath, err := ResolveBaseDisk(baseDisk)
 	if err != nil {
 		return "", err
@@ -105,4 +108,40 @@ func EncodeBaseDiskCOWSpec(baseDisk, uid string) (string, error) {
 		return "", err
 	}
 	return EncodeCOWBlockSpec(basePath, overlayPath)
+}
+
+// ValidateStorageUID prevents VM identifiers from escaping the storage directory.
+func ValidateStorageUID(uid string) error {
+	if uid == "" || uid == "." || uid == ".." || len(uid) > 255 {
+		return fmt.Errorf("VM uid must be a single safe filename component")
+	}
+	for _, r := range uid {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return fmt.Errorf("VM uid must be a single safe filename component")
+		}
+	}
+	return nil
+}
+
+// NewProvisioningOverlay reserves a private VM storage directory, but deliberately
+// leaves the overlay absent for diskimage.Provision's exclusive creation.
+func NewProvisioningOverlay(uid, baseDisk string) (basePath, overlayPath string, cleanup func(), err error) {
+	if err = ValidateStorageUID(uid); err != nil {
+		return
+	}
+	basePath, err = ResolveBaseDisk(baseDisk)
+	if err != nil {
+		return
+	}
+	root := effectiveVMDiskDir()
+	if err = os.MkdirAll(root, 0o755); err != nil {
+		return
+	}
+	vmDir := filepath.Join(root, uid)
+	if err = os.Mkdir(vmDir, 0o700); err != nil {
+		return
+	}
+	overlayPath = filepath.Join(vmDir, filepath.Base(basePath))
+	cleanup = func() { _ = os.Remove(vmDir) }
+	return
 }
