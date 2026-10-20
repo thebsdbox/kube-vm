@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Debian &amp; Ubuntu VMs | kube-vm use-cases</title>
+    <meta name="description" content="Build a Debian or Ubuntu root filesystem, boot it directly with KVM, and reuse an immutable disk with per-VM copy-on-write storage." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+    <script src="design.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / use-cases</span></a>
+    <div><a href="index.html#use-cases">Use-cases</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">01 / General-purpose virtual machines</p>
+        <h1>Your Linux environment. Without the ceremony.</h1>
+        <p>Build a familiar Debian or Ubuntu userspace, attach a kernel, and boot straight into a real virtual machine. No installer session, firmware configuration, or bootloader required.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Use-case navigation">
+            <h2>Use-cases</h2>
+            <ol>
+                <li><a href="use-case-general.html" aria-current="page">01 · Debian &amp; Ubuntu</a></li>
+                <li><a href="use-case-kubernetes.html">02 · Kubernetes</a></li>
+                <li><a href="use-case-agents.html">03 · AI agents</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article">
+            <section aria-labelledby="flow">
+                <h2 id="flow">From a container build to a Linux login</h2>
+                <p>Use ordinary package-manager tooling to assemble your environment. kube-vm runs that filesystem under its own guest kernel, rather than sharing the host kernel as a container would. It is a small, repeatable loop for development machines, package testing, and disposable integration environments.</p>
+                <figure class="explainer">
+                    <div class="diagram" tabindex="0" role="region" aria-label="Scrollable general-purpose VM boot diagram">
+                        <svg viewBox="0 0 680 210" role="img" aria-labelledby="general-title general-desc">
+                            <title id="general-title">Build once, boot directly, work in Linux</title>
+                            <desc id="general-desc">A Debian or Ubuntu container build is exported to an ext4 disk. KVM boots a compatible Linux kernel, which starts the guest init process and services.</desc>
+                            <path class="wire" d="M160 100H185 M335 100H360 M510 100H535" />
+                            <path class="signal" data-phase="0" pathLength="100" d="M160 100H185" />
+                            <path class="signal" data-phase="1" pathLength="100" d="M335 100H360" />
+                            <path class="signal blue" data-phase="2" pathLength="100" d="M510 100H535" />
+                            <g class="node" data-phase="0"><rect x="10" y="55" width="150" height="90" rx="12" /><text x="85" y="90">Container build</text><text x="85" y="116" class="small">Debian / Ubuntu</text></g>
+                            <g class="node" data-phase="0"><rect x="185" y="55" width="150" height="90" rx="12" /><text x="260" y="90">ext4 root disk</text><text x="260" y="116" class="small">private CoW writes</text></g>
+                            <g class="node" data-phase="1"><rect x="360" y="55" width="150" height="90" rx="12" /><text x="435" y="90">Direct boot</text><text x="435" y="116" class="small">bzImage + KVM</text></g>
+                            <g class="node blue" data-phase="2"><rect x="535" y="55" width="135" height="90" rx="12" /><text x="602" y="90">Ready to work</text><text x="602" y="116" class="small">init → services</text></g>
+                        </svg>
+                    </div>
+                    <div class="animation-toolbar">
+                        <div><button type="button" data-play>Pause animation</button><button type="button" data-replay>Replay</button></div>
+                        <span class="animation-status" aria-live="off"></span>
+                    </div>
+                    <ol class="animation-steps">
+                        <li><button type="button">1 · Build the filesystem</button><span class="step-detail">Docker assembles the packages; build-disk exports the container into a whole-device ext4 image. Keep the finished base unchanged.</span></li>
+                        <li><button type="button">2 · Start the machine</button><span class="step-detail">kube-vm loads the kernel into guest RAM and enters KVM. The guest sees its writable disk through virtio block.</span></li>
+                        <li><button type="button">3 · Use familiar Linux tools</button><span class="step-detail">The guest's init starts services. Work through the console, or configure guest networking and SSH for remote access.</span></li>
+                    </ol>
+                    <figcaption>Conceptual sequence, not a stopwatch. Pause or select a step to inspect it.</figcaption>
+                </figure>
+            </section>
+            <section aria-labelledby="build">
+                <h2 id="build">Build it. Boot it. Change it.</h2>
+                <p>Run from the kube-vm repository root on Linux amd64 with <code>/dev/kvm</code>, Go 1.24+, Docker, and sudo/loop-mount permissions. The build target installs privileged binaries; use a trusted checkout. Supply a compatible <code>bzImage</code> separately.</p>
+                <pre><code>make build
+mkdir -p disks
+make build-disk DOCKER_TAG=kube-vm-ubuntu:local \
+  DOCKERFILE=./Dockerfiles/Dockerfile_ubuntu \
+  DISK_IMG=ubuntu-base.img DISK_SIZE=2500M
+
+./bin/kube-vm -server=false \
+  -kernel ./bzImage -mem 1024 -cpu 2 \
+  -cow-block ./disks/ubuntu-base.img=./disks/dev.overlay \
+  -cmdline "console=hvc0 root=/dev/vda rw init=/sbin/init reboot=t"</code></pre>
+                <p>The console stays attached in this foreground example. The root disk is ext4 across the entire device, so it is <code>/dev/vda</code>, not <code>/dev/vda1</code>. Build virtio-MMIO, virtio block, virtio console, and ext4 into the kernel for this no-initrd path; otherwise supply an initrd that loads them.</p>
+                <h3>Prefer Debian?</h3>
+                <p>Use your own Debian-based Dockerfile with the same <code>build-disk</code> target. Install an init system such as systemd with <code>/sbin/init</code>, add the packages you need, and configure console access. A stock Debian container image is not a ready-to-boot VM: Linux does not execute Docker's <code>CMD</code> or <code>ENTRYPOINT</code>.</p>
+                <div class="callout"><strong>Development image, not a hardened appliance.</strong> The included Ubuntu recipe uses demonstration credentials and passwordless sudo. Replace those credentials, configure key-based access, and review guest services before enabling network access. This example deliberately omits networking.</div>
+            </section>
+            <section aria-labelledby="iterate">
+                <h2 id="iterate">Make disposable machines, not disposable work</h2>
+                <ul>
+                    <li><strong>One base, separate changes:</strong> choose a unique overlay per VM. Reuse that overlay to retain changes, or start with a new one for a clean environment; never share a writable overlay between running VMs.</li>
+                    <li><strong>Networking when you need it:</strong> add <code>-nat</code> with host <code>ip</code> and <code>iptables</code> available, and configure DHCP inside the guest. Host NAT does not configure guest SSH or networking services for you.</li>
+                    <li><strong>Keep the execution state too:</strong> use <a href="snapshots.html">pause and checkpoint</a> when a disk alone is not enough. A normal disk boot restarts Linux; a checkpoint resumes captured state.</li>
+                </ul>
+                <p>For image layout and export details, see <a href="images.html">Docker to disk</a>; for the loading path, see <a href="boot.html">direct kernel boot</a>.</p>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm/blob/main/Makefile">Build targets</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/Dockerfiles/Dockerfile_ubuntu">Ubuntu image recipe</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/README.md">CLI reference</a></p>
+            </section>
+            <nav class="next-page" aria-label="Page navigation"><a href="index.html#use-cases">← All use-cases</a><a href="use-case-kubernetes.html">Next: Kubernetes →</a></nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Use-cases · Linux + KVM + Go</footer>
+</body>
+</html>

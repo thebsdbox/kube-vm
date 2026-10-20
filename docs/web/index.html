@@ -519,7 +519,7 @@
     <a class="skip-link" href="#main">Skip to content</a>
     <nav class="site-nav" aria-label="Main navigation">
         <a class="wordmark" href="index.html">kube-vm<span> / under the hood</span></a>
-        <div><a href="#contents">Design guide</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
+        <div><a href="#use-cases">Use-cases</a><a href="#contents">Design guide</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
     </nav>
     <main class="page-wrap" id="main">
         <section class="hero">
@@ -544,6 +544,16 @@
                     Capture and restore VM state to speed up repeatable test scenarios.
                 </div>
             </div>
+        </section>
+
+        <section class="section" id="use-cases" style="--delay: .02s;" aria-labelledby="use-cases-title">
+            <h2 id="use-cases-title">Small machines. Real use-cases.</h2>
+            <p class="section-sub">Build a filesystem, boot a kernel, and get to work. Three practical paths, with technical walkthroughs and animations you can pause and explore.</p>
+            <ol class="contents-grid">
+                <li><a href="use-case-general.html"><strong>General-purpose Debian &amp; Ubuntu VMs</strong><span>Go from a container build to a familiar Linux environment, with direct kernel boot and private disk changes.</span></a></li>
+                <li><a href="use-case-kubernetes.html"><strong>Virtual machines for Kubernetes</strong><span>Explore a one-second prepared control-plane boot target, first-run provisioning, and meaningful readiness checks.</span></a></li>
+                <li><a href="use-case-agents.html"><strong>Virtual machines for AI agents</strong><span>Custom init, Tetragon eBPF observability and control, then a dedicated Linux namespace for the workload.</span></a></li>
+            </ol>
         </section>
 
         <section class="section" id="contents" style="--delay: .04s;" aria-labelledby="contents-title">
