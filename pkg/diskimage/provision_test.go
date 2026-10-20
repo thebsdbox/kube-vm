@@ -300,6 +300,20 @@ func TestProvisionRejectsPreallocatedDirectoryWrites(t *testing.T) {
 	}
 }
 
+func TestProvisionRejectsUninitializedBitmapAllocation(t *testing.T) {
+	base := makeBase(t, "1024")
+	overlay := filepath.Join(t.TempDir(), "failed.overlay")
+	err := Provision(base, overlay, []Entry{
+		{Path: "/large-file", Data: make([]byte, 10<<20), Mode: 0o600},
+	})
+	if err == nil || !strings.Contains(err.Error(), "uninitialized ext4 bitmap") {
+		t.Fatalf("uninitialized bitmap error = %v", err)
+	}
+	if _, err := os.Stat(overlay); !os.IsNotExist(err) {
+		t.Fatal("failed overlay not removed")
+	}
+}
+
 func TestProvisionRemovesFailedOverlay(t *testing.T) {
 	base := makeBase(t, "4096")
 	before := imageHash(t, base)
@@ -467,6 +481,22 @@ func TestBackendExposesLogicalDisk(t *testing.T) {
 	}
 	if _, err := b.Sys(); !errors.Is(err, backend.ErrNotSuitable) || b.Path() != "" {
 		t.Fatal("backend exposed a raw host file")
+	}
+	b.blocked = []diskRange{{100, 200}}
+	for _, read := range []func() error{
+		func() error { _, err := b.ReadAt(make([]byte, 10), 95); return err },
+		func() error {
+			if _, err := b.Seek(95, io.SeekStart); err != nil {
+				return err
+			}
+			_, err := b.Read(make([]byte, 10))
+			return err
+		},
+		func() error { _, err := b.WriteAt(make([]byte, 10), 195); return err },
+	} {
+		if err := read(); err == nil || !strings.Contains(err.Error(), "uninitialized") {
+			t.Fatalf("bitmap access guard error = %v", err)
+		}
 	}
 	if err := b.Close(); err != nil {
 		t.Fatal(err)

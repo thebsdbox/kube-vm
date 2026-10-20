@@ -32,6 +32,7 @@ type ext4Layout struct {
 	inodeSize      uint16
 	inodesPerGroup uint32
 	descriptorSize uint16
+	groupCount     uint64
 	reader         io.ReaderAt
 }
 
@@ -90,6 +91,9 @@ func Provision(basePath, overlayPath string, entries []Entry) (err error) {
 		return err
 	}
 	layout.reader = b
+	if err := guardUninitializedBitmaps(b, layout); err != nil {
+		return err
+	}
 	filesystem, err := ext4.Read(b, info.Size(), 0, 512)
 	if err != nil {
 		return fmt.Errorf("open ext4: %w", err)
@@ -169,7 +173,46 @@ func checkExt4(base io.ReaderAt) (ext4Layout, error) {
 		(layout.descriptorSize != 32 && layout.descriptorSize != 64) {
 		return layout, fmt.Errorf("unsupported ext4 inode or group descriptor layout")
 	}
+	blockCount := uint64(binary.LittleEndian.Uint32(sb[4:]))
+	if incompat&0x80 != 0 {
+		blockCount |= uint64(binary.LittleEndian.Uint32(sb[336:])) << 32
+	}
+	firstBlock := uint64(binary.LittleEndian.Uint32(sb[20:]))
+	blocksPerGroup := uint64(binary.LittleEndian.Uint32(sb[32:]))
+	if blockCount <= firstBlock || blocksPerGroup == 0 {
+		return layout, fmt.Errorf("invalid ext4 block group geometry")
+	}
+	layout.groupCount = (blockCount-firstBlock-1)/blocksPerGroup + 1
 	return layout, nil
+}
+
+func guardUninitializedBitmaps(b *cowBackend, layout ext4Layout) error {
+	gdtOffset := layout.blockSize
+	if layout.blockSize == 1024 {
+		gdtOffset *= 2
+	}
+	for group := uint64(0); group < layout.groupCount; group++ {
+		descriptor := make([]byte, layout.descriptorSize)
+		if _, err := b.ReadAt(descriptor, gdtOffset+int64(group)*int64(layout.descriptorSize)); err != nil {
+			return err
+		}
+		flags := binary.LittleEndian.Uint16(descriptor[18:])
+		for _, bitmap := range []struct {
+			flag     uint16
+			lo, high int
+		}{{2, 0, 32}, {1, 4, 36}} {
+			if flags&bitmap.flag == 0 {
+				continue
+			}
+			block := uint64(binary.LittleEndian.Uint32(descriptor[bitmap.lo:]))
+			if layout.descriptorSize == 64 {
+				block |= uint64(binary.LittleEndian.Uint32(descriptor[bitmap.high:])) << 32
+			}
+			start := int64(block) * layout.blockSize
+			b.blocked = append(b.blocked, diskRange{start, start + layout.blockSize})
+		}
+	}
+	return nil
 }
 
 func inject(filesystem *ext4.FileSystem, entry Entry, layout ext4Layout) error {

@@ -194,6 +194,8 @@ features are rejected rather than modified. Adding entries directly to indexed
 (htree), immutable, append-only, preallocated, or sparse directories is not
 supported. Modifying directories with extended attributes (including ACLs and
 SELinux labels) is rejected to avoid losing metadata.
+Allocations are limited to already-initialized block-group bitmaps; provisioning
+fails safely if it needs an uninitialized group.
 The base is opened read-only and remains unchanged. The overlay must not already
 exist and is created with host mode `0600`. Its host parent directory must
 already exist; the command does not create host directories.

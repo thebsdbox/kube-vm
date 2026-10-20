@@ -1,6 +1,7 @@
 package diskimage
 
 import (
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -16,6 +17,20 @@ type cowBackend struct {
 	*io.SectionReader
 	storage *virtio.COWStorage
 	info    fs.FileInfo
+	blocked []diskRange
+}
+
+type diskRange struct {
+	start, end int64
+}
+
+type guardedReader struct{ backend *cowBackend }
+
+func (r guardedReader) ReadAt(p []byte, off int64) (int, error) {
+	if err := r.backend.checkAccess(off, len(p)); err != nil {
+		return 0, err
+	}
+	return r.backend.storage.ReadAt(p, off)
 }
 
 var _ backend.Storage = (*cowBackend)(nil)
@@ -25,15 +40,25 @@ func newBackend(storage *virtio.COWStorage, info fs.FileInfo) (*cowBackend, erro
 	if err != nil {
 		return nil, err
 	}
-	return &cowBackend{
-		SectionReader: io.NewSectionReader(storage, 0, size),
-		storage:       storage,
-		info:          info,
-	}, nil
+	b := &cowBackend{storage: storage, info: info}
+	b.SectionReader = io.NewSectionReader(guardedReader{b}, 0, size)
+	return b, nil
 }
 
 func (b *cowBackend) WriteAt(p []byte, off int64) (int, error) {
+	if err := b.checkAccess(off, len(p)); err != nil {
+		return 0, err
+	}
 	return b.storage.WriteAt(p, off)
+}
+
+func (b *cowBackend) checkAccess(off int64, size int) error {
+	for _, block := range b.blocked {
+		if size > 0 && off < block.end && off+int64(size) > block.start {
+			return fmt.Errorf("allocation requires an uninitialized ext4 bitmap; provisioning cannot safely use this block group")
+		}
+	}
+	return nil
 }
 
 func (b *cowBackend) Stat() (fs.FileInfo, error) { return b.info, nil }
