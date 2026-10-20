@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -344,11 +345,21 @@ func runDiskCommand(name string, args ...string) error {
 }
 
 func extractTarToDir(r io.Reader, dest string) error {
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	type directory struct {
+		name   string
+		header *tar.Header
+	}
+	var directories []directory
 	tr := tar.NewReader(r)
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			break
 		}
 		if err != nil {
 			return err
@@ -357,16 +368,18 @@ func extractTarToDir(r io.Reader, dest string) error {
 		if !strings.HasPrefix(filepath.Clean(targetPath), filepath.Clean(dest)+string(os.PathSeparator)) && targetPath != filepath.Clean(dest) {
 			return fmt.Errorf("refusing to extract unsafe path %q", header.Name)
 		}
+		name := filepath.Clean(filepath.FromSlash(header.Name))
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(targetPath, os.FileMode(header.Mode)); err != nil {
+			if err := root.MkdirAll(name, 0o755); err != nil {
 				return err
 			}
+			directories = append(directories, directory{name, header})
 		case tar.TypeReg, tar.TypeRegA:
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 				return err
 			}
-			out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(header.Mode))
+			out, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 			if err != nil {
 				return err
 			}
@@ -374,23 +387,54 @@ func extractTarToDir(r io.Reader, dest string) error {
 				_ = out.Close()
 				return err
 			}
+			if err := out.Chown(header.Uid, header.Gid); err != nil {
+				_ = out.Close()
+				return err
+			}
+			// Writing and chown can clear setuid/setgid, so apply modes last.
+			if err := out.Chmod(header.FileInfo().Mode()); err != nil {
+				_ = out.Close()
+				return err
+			}
 			if err := out.Close(); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 				return err
 			}
-			if err := os.Symlink(header.Linkname, targetPath); err != nil && !os.IsExist(err) {
+			if err := root.Symlink(header.Linkname, name); err != nil && !os.IsExist(err) {
+				return err
+			}
+			if err := root.Lchown(name, header.Uid, header.Gid); err != nil {
 				return err
 			}
 		case tar.TypeLink:
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 				return err
 			}
-			if err := os.Link(filepath.Join(dest, filepath.FromSlash(header.Linkname)), targetPath); err != nil && !os.IsExist(err) {
+			if err := root.Link(filepath.FromSlash(header.Linkname), name); err != nil && !os.IsExist(err) {
 				return err
 			}
 		}
 	}
+	// Restore directory metadata after children, including pre-existing parents.
+	sort.SliceStable(directories, func(i, j int) bool {
+		if directories[i].name == "." {
+			return false
+		}
+		if directories[j].name == "." {
+			return true
+		}
+		return strings.Count(directories[i].name, string(os.PathSeparator)) > strings.Count(directories[j].name, string(os.PathSeparator))
+	})
+	for _, dir := range directories {
+		if err := root.Chown(dir.name, dir.header.Uid, dir.header.Gid); err != nil {
+			return err
+		}
+		if err := root.Chmod(dir.name, dir.header.FileInfo().Mode()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
