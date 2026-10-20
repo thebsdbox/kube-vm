@@ -15,6 +15,7 @@ import (
 )
 
 type provisionFunc func(string, string, []diskimage.Entry) error
+type provisionSSHFunc func(string, string, []diskimage.Entry, diskimage.SSHAccess, string) (string, error)
 
 func buildStartConfig(opts vmconfig.Options, provisioned bool, build func(vmconfig.Options) (vmm.Config, vmnet.Config, error)) (vmm.Config, vmnet.Config, func(), error) {
 	var disks []virtio.BlockStorage
@@ -51,7 +52,11 @@ func closeStartupStorage(storage virtio.BlockStorage) {
 // prepareProvisioning never precreates the overlay: Provision owns its exclusive
 // creation and removes it on failure. A successful result transfers cleanup to Start.
 func prepareProvisioning(uid string, payload map[string]any, entries []diskimage.Entry, provision provisionFunc) (func(), error) {
-	if len(entries) == 0 {
+	return prepareProvisioningStorage(uid, payload, entries, provision, len(entries) != 0)
+}
+
+func prepareProvisioningStorage(uid string, payload map[string]any, entries []diskimage.Entry, provision provisionFunc, requested bool) (func(), error) {
+	if !requested {
 		return func() {}, nil
 	}
 	if asString(payload, "snapshot", "") != "" {
@@ -116,7 +121,7 @@ func prepareProvisioning(uid string, payload map[string]any, entries []diskimage
 func withoutProvision(payload map[string]any) map[string]any {
 	out := make(map[string]any, len(payload))
 	for key, value := range payload {
-		if key != "provision" {
+		if key != "provision" && key != "ssh_access" {
 			out[key] = value
 		}
 	}

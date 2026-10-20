@@ -197,6 +197,41 @@ source files.
 All ext4 safeguards and plaintext-overlay warnings below also apply to startup
 provisioning.
 
+### Automatic SSH access
+
+Opt in at launch to authorize the VM's generated SSH key for an **existing
+guest account**:
+
+```sh
+./kube-vmctl start --detach --nat --kernel ./bzImage --base-disk ubuntu.ext4 \
+  --ssh-access --ssh-user ubuntu
+./kube-vmctl ssh <vm-uid>
+```
+
+Alternatively, select the account by its home directory with
+`--ssh-access --ssh-home /home/ubuntu`. If neither target is supplied, the CLI
+asks for a guest username or absolute home directory on the terminal; scripts
+must supply one explicitly. These are guest account details, not host users.
+The web launch form has the same unchecked SSH-access opt-in and target fields.
+
+The account's UID, GID, and home are resolved from the image's `/etc/passwd`.
+Only the **public key** is installed in the CoW layer's
+`HOME/.ssh/authorized_keys`; existing authorized keys are retained. The home and
+`.ssh` directories are owned by that account with mode `0700`, and
+`authorized_keys` has mode `0600`. The private key stays in the daemon's existing
+per-VM key storage and is selected automatically by `ssh <vm-uid>`, along with
+the provisioned username. `ssh --user` and `--identity-file` override those
+defaults. You can also retrieve the key explicitly using `ssh-key <vm-uid>`.
+Direct IP connections continue using the normal local SSH credentials.
+
+This does not create guest accounts, install/start an SSH server, unlock
+accounts, or change SSH server policy; prepare those in the base image.
+Use a fresh CoW overlay and a normal boot, not a snapshot restore. Unsafe
+symlinks, hard-linked authorization files, conflicting file entries, and
+unsupported ext4 metadata are rejected. The SSH opt-in is one-shot and is not
+saved in templates or recent configurations. VM-managed keys are not restored
+from checkpoints; retain an explicit identity for later use if needed.
+
 ### Offline disk provisioning
 
 Copy local configuration or credentials into a **new** copy-on-write overlay

@@ -232,6 +232,7 @@ type vmServer struct {
 	vms           map[string]*vmController
 	starting      map[string]bool
 	provisionDisk provisionFunc
+	provisionSSH  provisionSSHFunc
 }
 
 func logVM(uid, phase, format string, args ...any) {
@@ -329,14 +330,21 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	if err != nil {
 		return "", errors.New("vm: invalid provisioning entries")
 	}
+	if value, exists := payload["ssh_access"]; exists && value == nil {
+		return "", errors.New("vm: ssh_access must be an object")
+	}
+	sshAccess, err := diskimage.ParseSSHAccess(payload["ssh_access"])
+	if err != nil {
+		return "", errors.New("vm: invalid ssh_access request")
+	}
 	payload = withoutProvision(payload)
-	provisioned := len(entries) > 0
+	provisioned := len(entries) > 0 || sshAccess != nil
 	if provisioned {
 		if err := vmconfig.ValidateStorageUID(uid); err != nil {
 			return "", errors.New("vm: provisioning requires a safe VM uid")
 		}
 	}
-	if len(entries) > 0 && asString(payload, "snapshot", "") != "" {
+	if provisioned && asString(payload, "snapshot", "") != "" {
 		return "", errors.New("vm: provisioning is not supported with snapshots")
 	}
 	release, err := s.reserveStart(uid)
@@ -352,12 +360,30 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		}
 	}()
 	logVM(uid, "start", "request payload keys=%v", sortedPayloadKeys(payload))
-	if len(entries) > 0 {
+	var privateKeyPEM, publicKeyPEM, sshUser string
+	if sshAccess != nil {
+		privateKeyPEM, publicKeyPEM, err = generateVMSSHKeyPair()
+		if err != nil {
+			return "", err
+		}
+	}
+	if provisioned {
 		provision := s.provisionDisk
 		if provision == nil {
 			provision = diskimage.Provision
 		}
-		cleanupOverlay, err = prepareProvisioning(uid, payload, entries, provision)
+		if sshAccess != nil {
+			provisionSSH := s.provisionSSH
+			if provisionSSH == nil {
+				provisionSSH = diskimage.ProvisionWithSSH
+			}
+			provision = func(base, overlay string, entries []diskimage.Entry) error {
+				var err error
+				sshUser, err = provisionSSH(base, overlay, entries, *sshAccess, publicKeyPEM)
+				return err
+			}
+		}
+		cleanupOverlay, err = prepareProvisioningStorage(uid, payload, entries, provision, true)
 		if err != nil {
 			// No overlay ownership was transferred on failure.
 			cleanupOverlay = func() {}
@@ -377,9 +403,11 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}
 	s.mu.Unlock()
 
-	privateKeyPEM, publicKeyPEM, err := generateVMSSHKeyPair()
-	if err != nil {
-		return "", err
+	if sshAccess == nil {
+		privateKeyPEM, publicKeyPEM, err = generateVMSSHKeyPair()
+		if err != nil {
+			return "", err
+		}
 	}
 
 	consoleSession := control.NewConsoleSession()
@@ -412,6 +440,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		block:          asStringSlice(payload, "block"),
 		sshPrivateKey:  privateKeyPEM,
 		sshPublicKey:   publicKeyPEM,
+		sshUser:        sshUser,
 	}
 	consoleSession.SetOnClose(func() {
 		logVM(uid, "console", "session closed; requesting shutdown")
@@ -721,6 +750,7 @@ type vmController struct {
 	natGuestIP     string
 	sshPrivateKey  string
 	sshPublicKey   string
+	sshUser        string
 	nics           []vmnet.NICStatsSource
 	storage        []*virtio.BlockMetrics
 	block          []string
@@ -736,32 +766,33 @@ type vmController struct {
 }
 
 type vmStats struct {
-	UID            string              `json:"uid"`
-	State          string              `json:"state"`
-	StartedAt      string              `json:"started_at,omitempty"`
-	UptimeSec      int64               `json:"uptime_sec,omitempty"`
-	MemMiB         int                 `json:"mem_mib,omitempty"`
-	NumCPU         int                 `json:"num_cpu,omitempty"`
-	Firmware       string              `json:"firmware,omitempty"`
-	Kernel         string              `json:"kernel,omitempty"`
-	Initrd         string              `json:"initrd,omitempty"`
-	ISO            string              `json:"iso,omitempty"`
-	Cmdline        string              `json:"cmdline,omitempty"`
-	Tap            string              `json:"tap,omitempty"`
-	NAT            bool                `json:"nat,omitempty"`
-	VhostNet       bool                `json:"vhost_net,omitempty"`
-	NATSubnet      string              `json:"nat_subnet,omitempty"`
-	NATGateway     string              `json:"nat_gateway,omitempty"`
-	NATGuestIP     string              `json:"nat_guest_ip,omitempty"`
-	SSHPrivateKey  string              `json:"ssh_private_key,omitempty"`
-	SSHPublicKey   string              `json:"ssh_public_key,omitempty"`
-	NICs           []nicStats          `json:"nics,omitempty"`
-	Block          []string            `json:"block,omitempty"`
-	Storage        []virtio.BlockStats `json:"storage,omitempty"`
-	HostMemBytes   uint64              `json:"host_mem_bytes,omitempty"`
-	HostCPUSec     float64             `json:"host_cpu_sec,omitempty"`
-	HostCPUPct     float64             `json:"host_cpu_pct,omitempty"`
-	LastError      string              `json:"last_error,omitempty"`
+	UID           string              `json:"uid"`
+	State         string              `json:"state"`
+	StartedAt     string              `json:"started_at,omitempty"`
+	UptimeSec     int64               `json:"uptime_sec,omitempty"`
+	MemMiB        int                 `json:"mem_mib,omitempty"`
+	NumCPU        int                 `json:"num_cpu,omitempty"`
+	Firmware      string              `json:"firmware,omitempty"`
+	Kernel        string              `json:"kernel,omitempty"`
+	Initrd        string              `json:"initrd,omitempty"`
+	ISO           string              `json:"iso,omitempty"`
+	Cmdline       string              `json:"cmdline,omitempty"`
+	Tap           string              `json:"tap,omitempty"`
+	NAT           bool                `json:"nat,omitempty"`
+	VhostNet      bool                `json:"vhost_net,omitempty"`
+	NATSubnet     string              `json:"nat_subnet,omitempty"`
+	NATGateway    string              `json:"nat_gateway,omitempty"`
+	NATGuestIP    string              `json:"nat_guest_ip,omitempty"`
+	SSHPrivateKey string              `json:"ssh_private_key,omitempty"`
+	SSHPublicKey  string              `json:"ssh_public_key,omitempty"`
+	SSHUser       string              `json:"ssh_user,omitempty"`
+	NICs          []nicStats          `json:"nics,omitempty"`
+	Block         []string            `json:"block,omitempty"`
+	Storage       []virtio.BlockStats `json:"storage,omitempty"`
+	HostMemBytes  uint64              `json:"host_mem_bytes,omitempty"`
+	HostCPUSec    float64             `json:"host_cpu_sec,omitempty"`
+	HostCPUPct    float64             `json:"host_cpu_pct,omitempty"`
+	LastError     string              `json:"last_error,omitempty"`
 }
 
 type nicStats struct {
@@ -804,6 +835,7 @@ func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 		NATGuestIP:    snap.NATGuestIP,
 		SSHPrivateKey: snap.SSHPrivateKey,
 		SSHPublicKey:  snap.SSHPublicKey,
+		SSHUser:       snap.SSHUser,
 		HostMemBytes:  snap.HostMemBytes,
 		HostCPUSec:    snap.HostCPUSec,
 		HostCPUPct:    snap.HostCPUPct,
@@ -956,6 +988,7 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 		NATGuestIP:    c.natGuestIP,
 		SSHPrivateKey: c.sshPrivateKey,
 		SSHPublicKey:  c.sshPublicKey,
+		SSHUser:       c.sshUser,
 		HostMemBytes:  uint64(c.memMiB) << 20,
 		HostCPUSec:    c.hostCPUSec,
 		HostCPUPct:    c.hostCPUPercent,
@@ -1177,6 +1210,9 @@ func (s *vmServer) saveConfig(item map[string]any) (map[string]any, error) {
 	if _, exists := payload["provision"]; exists {
 		return nil, errors.New("provisioning entries cannot be saved")
 	}
+	if _, exists := payload["ssh_access"]; exists {
+		return nil, errors.New("SSH provisioning cannot be saved")
+	}
 	id := strings.TrimSpace(asString(item, "id", ""))
 	if id == "" {
 		id = fmt.Sprintf("saved-%d", time.Now().UnixNano())
@@ -1234,7 +1270,7 @@ func (s *vmServer) defaultConfigs() []map[string]any {
 	if len(s.defaultStart) > 0 {
 		payload := make(map[string]any, len(s.defaultStart))
 		for k, v := range s.defaultStart {
-			if k == "provision" {
+			if k == "provision" || k == "ssh_access" {
 				continue
 			}
 			if blocks, ok := v.([]string); ok {
@@ -1263,7 +1299,7 @@ func (s *vmServer) defaultStartPayload() map[string]any {
 	defer s.mu.Unlock()
 	out := make(map[string]any, len(s.defaultStart))
 	for k, v := range s.defaultStart {
-		if k == "provision" {
+		if k == "provision" || k == "ssh_access" {
 			continue
 		}
 		if blocks, ok := v.([]string); ok {

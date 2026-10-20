@@ -53,6 +53,12 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 		if _, err := diskimage.ParseEntries(payload["provision"]); err != nil {
 			return "", nil, err
 		}
+		if access, present := payload["ssh_access"]; present && access == nil {
+			return "", nil, fmt.Errorf("ssh_access must be an object")
+		}
+		if _, err := diskimage.ParseSSHAccess(payload["ssh_access"]); err != nil {
+			return "", nil, err
+		}
 		return uid, payload, nil
 	}
 
@@ -93,6 +99,22 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 			return "", nil, err
 		}
 		payload["provision"] = provision
+	}
+	if values, ok := r.Form["ssh_access"]; ok {
+		if len(values) != 1 {
+			return "", nil, fmt.Errorf("ssh_access must be one JSON object")
+		}
+		var access any
+		if err := json.Unmarshal([]byte(values[0]), &access); err != nil {
+			return "", nil, fmt.Errorf("ssh_access must be a valid JSON object")
+		}
+		if access == nil {
+			return "", nil, fmt.Errorf("ssh_access must be an object")
+		}
+		if _, err := diskimage.ParseSSHAccess(access); err != nil {
+			return "", nil, err
+		}
+		payload["ssh_access"] = access
 	}
 	return uid, payload, nil
 }

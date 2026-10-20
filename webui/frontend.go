@@ -302,6 +302,15 @@ const frontendHTML = `<!doctype html>
 						<label for="start-connect" style="margin:0;">Auto-connect web console after VM start</label>
 					</div>
           </div>
+					<fieldset id="ssh-access-fields" style="margin-top:20px;">
+						<legend>Automatic SSH access (optional)</legend>
+						<label style="display:flex; align-items:center; gap:8px;"><input id="ssh-access-enabled" type="checkbox" style="width:auto;" />Install this VM's SSH public key before boot</label>
+						<div class="grid compact-grid">
+							<div class="field"><label for="ssh-access-user">Guest username (and/or home required when enabled)</label><input id="ssh-access-user" placeholder="root" autocomplete="off" /></div>
+							<div class="field"><label for="ssh-access-home">Guest home path</label><input id="ssh-access-home" placeholder="/root" autocomplete="off" /></div>
+						</div>
+						<p class="section-note">Opt in for this start only, using a base disk or both fresh CoW fields, never a checkpoint. The guest's /etc/passwd resolves the user, home, and UID/GID. The daemon generates a per-VM key pair; only the public key enters the disk, preserving existing authorized_keys. The guest's .ssh directory uses 0700 and authorized_keys uses 0600 with guest ownership. An SSH server must already exist in the guest. Connect with <code>kubevmctl ssh UID</code>, matching this VM's Machine ID to the private key held by the daemon. These settings are not saved in configurations or history.</p>
+					</fieldset>
 					<fieldset id="provision-fields" style="margin-top:20px;">
 						<legend>Guest files and directories (optional)</legend>
 						<p class="section-note">Upload files from this browser into a fresh private CoW disk before boot. Select a base disk above or provide both CoW fields. Requires a clean raw ext4 image; existing files are never replaced. Up to 128 entries and 4 MiB total. Uploads are not saved in configurations or history; the guest overlay retains them unencrypted.</p>
@@ -515,7 +524,7 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function normalizeConfigPayload(cfg) {
-			// Only reusable boot settings belong here, never one-shot provision bytes.
+			// Only reusable boot settings belong here, never one-shot provisioning or SSH access.
 			const extracted = normalizeBlockFields(cfg.block, cfg.cow_base, cfg.cow_overlay);
 			return {
 				uid: String(cfg.uid || '').trim(),
@@ -592,6 +601,23 @@ const frontendHTML = `<!doctype html>
 				base: decodeURIComponent(base),
 				overlay: overlay
 			};
+		}
+
+		function clearSSHAccess() {
+			document.getElementById('ssh-access-enabled').checked = false;
+			document.getElementById('ssh-access-user').value = '';
+			document.getElementById('ssh-access-home').value = '';
+		}
+
+		function collectSSHAccess(config) {
+			if (!document.getElementById('ssh-access-enabled').checked) return null;
+			const user = document.getElementById('ssh-access-user').value.trim();
+			const home = document.getElementById('ssh-access-home').value.trim();
+			if (!user && !home) throw new Error('Automatic SSH access requires a guest username and/or home path.');
+			if (config.snapshot || !(config.base_disk || (config.cow_base && config.cow_overlay))) {
+				throw new Error('Automatic SSH access requires a base disk or both fresh CoW fields, and cannot resume a checkpoint.');
+			}
+			return {...(user ? {user} : {}), ...(home ? {home} : {})};
 		}
 
 		function addProvisionRow(directory) {
@@ -717,6 +743,7 @@ const frontendHTML = `<!doctype html>
 			}
 			revealPanel('launch-panel');
 			clearProvisionRows();
+			clearSSHAccess();
 			const fields = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'tap', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
 			for (const key of fields) {
 				const el = startFormEl.elements.namedItem(key);
@@ -2255,6 +2282,8 @@ const frontendHTML = `<!doctype html>
 			startPending = true;
 			const provisionFields = document.getElementById('provision-fields');
 			provisionFields.disabled = true;
+			const sshAccessFields = document.getElementById('ssh-access-fields');
+			sshAccessFields.disabled = true;
       statusEl.textContent = 'starting vm...';
       try {
         const fd = new FormData(ev.target);
@@ -2271,10 +2300,13 @@ const frontendHTML = `<!doctype html>
         for (const pair of fd.entries()) {
           if (typeof pair[1] === 'string' && pair[1].trim() !== '') payload[pair[0]] = pair[1];
         }
+				const sshAccess = collectSSHAccess(runConfig);
+				if (sshAccess) payload.ssh_access = sshAccess;
 				const provision = await collectProvisionEntries(runConfig);
 				if (provision.length) payload.provision = provision;
         const body = await api('/api/v1/vms/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
 				clearProvisionRows();
+				clearSSHAccess();
 			statusEl.textContent = 'started ' + body.uid;
 			if (startConnectEl && startConnectEl.checked && body.uid) {
 				try {
@@ -2308,6 +2340,7 @@ const frontendHTML = `<!doctype html>
       } finally {
 				startPending = false;
 				provisionFields.disabled = false;
+				sshAccessFields.disabled = false;
       }
     });
 

@@ -46,6 +46,10 @@ func Provision(basePath, overlayPath string, entries []Entry) (err error) {
 	if len(entries) == 0 {
 		return fmt.Errorf("at least one entry is required")
 	}
+	return provision(basePath, overlayPath, entries, nil)
+}
+
+func provision(basePath, overlayPath string, entries []Entry, prepare func(*ext4.FileSystem, ext4Layout) (func() error, error)) (err error) {
 	seen := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		if err := validateEntry(entry); err != nil {
@@ -99,6 +103,18 @@ func Provision(basePath, overlayPath string, entries []Entry) (err error) {
 		return fmt.Errorf("open ext4: %w", err)
 	}
 	defer func() { err = errors.Join(err, filesystem.Close()) }()
+	var apply func() error
+	if prepare != nil {
+		apply, err = prepare(filesystem, layout)
+		if err != nil {
+			return err
+		}
+	}
+	if apply != nil {
+		if err := apply(); err != nil {
+			return err
+		}
+	}
 	for _, entry := range entries {
 		if err := inject(filesystem, entry, layout); err != nil {
 			return fmt.Errorf("provision %q: %w", entry.Path, err)
@@ -297,22 +313,8 @@ func checkDirectoryMetadata(filesystem *ext4.FileSystem, name string, layout ext
 	if !ok || stat.Ino == 0 {
 		return fmt.Errorf("cannot inspect ext4 inode for %q", name)
 	}
-	group := (stat.Ino - 1) / layout.inodesPerGroup
-	index := (stat.Ino - 1) % layout.inodesPerGroup
-	gdtOffset := layout.blockSize
-	if layout.blockSize == 1024 {
-		gdtOffset *= 2
-	}
-	descriptor := make([]byte, layout.descriptorSize)
-	if _, err := layout.reader.ReadAt(descriptor, gdtOffset+int64(group)*int64(layout.descriptorSize)); err != nil {
-		return err
-	}
-	tableBlock := uint64(binary.LittleEndian.Uint32(descriptor[8:]))
-	if layout.descriptorSize == 64 {
-		tableBlock |= uint64(binary.LittleEndian.Uint32(descriptor[40:])) << 32
-	}
-	raw := make([]byte, layout.inodeSize)
-	if _, err := layout.reader.ReadAt(raw, int64(tableBlock)*layout.blockSize+int64(index)*int64(layout.inodeSize)); err != nil {
+	raw, err := readExt4Inode(layout, stat.Ino)
+	if err != nil {
 		return err
 	}
 	// Inspect the raw inode: go-diskfs omits empty-valued xattrs from GetXattr
@@ -324,6 +326,34 @@ func checkDirectoryMetadata(filesystem *ext4.FileSystem, name string, layout ext
 		return fmt.Errorf("cannot modify guest directory %q with extended attributes (including ACLs or security labels)", name)
 	}
 	return nil
+}
+
+func readExt4Inode(layout ext4Layout, number uint32) ([]byte, error) {
+	if number == 0 {
+		return nil, fmt.Errorf("invalid ext4 inode number")
+	}
+	group := (number - 1) / layout.inodesPerGroup
+	index := (number - 1) % layout.inodesPerGroup
+	if uint64(group) >= layout.groupCount {
+		return nil, fmt.Errorf("invalid ext4 inode group")
+	}
+	gdtOffset := layout.blockSize
+	if layout.blockSize == 1024 {
+		gdtOffset *= 2
+	}
+	descriptor := make([]byte, layout.descriptorSize)
+	if _, err := layout.reader.ReadAt(descriptor, gdtOffset+int64(group)*int64(layout.descriptorSize)); err != nil {
+		return nil, err
+	}
+	tableBlock := uint64(binary.LittleEndian.Uint32(descriptor[8:]))
+	if layout.descriptorSize == 64 {
+		tableBlock |= uint64(binary.LittleEndian.Uint32(descriptor[40:])) << 32
+	}
+	raw := make([]byte, layout.inodeSize)
+	if _, err := layout.reader.ReadAt(raw, int64(tableBlock)*layout.blockSize+int64(index)*int64(layout.inodeSize)); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 func checkWritableDirectory(filesystem *ext4.FileSystem, name, child string, layout ext4Layout) error {
