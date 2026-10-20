@@ -97,6 +97,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newSSHCmd())
 	rootCmd.AddCommand(newSSHKeyCmd())
 	rootCmd.AddCommand(newBuildDiskCmd())
+	rootCmd.AddCommand(newProvisionDiskCmd())
 	rootCmd.AddCommand(newStopCmd())
 	rootCmd.AddCommand(newSaveCmd())
 	rootCmd.AddCommand(newRestoreCmd())
@@ -221,6 +222,12 @@ func saveTemplate(socketPath, name string, payload map[string]any) (map[string]a
 	}
 	if payload == nil {
 		return nil, fmt.Errorf("template payload is required")
+	}
+	if _, ok := payload["provision"]; ok {
+		return nil, fmt.Errorf("provisioning contents are one-shot and cannot be saved in templates")
+	}
+	if _, ok := payload["ssh_access"]; ok {
+		return nil, fmt.Errorf("SSH provisioning is one-shot and cannot be saved in templates")
 	}
 
 	templates, err := loadSavedTemplates(socketPath)
@@ -676,6 +683,8 @@ func newStatusCmd() *cobra.Command {
 }
 
 func newStartCmd() *cobra.Command {
+	var provisioning startProvisionFlags
+	var sshAccess startSSHFlags
 	cmd := &cobra.Command{
 		Use:   "start [uid]",
 		Short: "Start a VM",
@@ -723,6 +732,20 @@ func newStartCmd() *cobra.Command {
 			if uid != "" {
 				payload["uid"] = uid
 			}
+			entries, err := provisioning.entries(snapshot, baseDisk, blockSpecs)
+			if err != nil {
+				return err
+			}
+			if len(entries) > 0 {
+				payload["provision"] = entries
+			}
+			access, err := sshAccess.request(snapshot, baseDisk, blockSpecs)
+			if err != nil {
+				return err
+			}
+			if access != nil {
+				payload["ssh_access"] = access
+			}
 			resp, err := controlDial(socketPath, "start", payload)
 			if err != nil {
 				return err
@@ -757,6 +780,8 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
 	cmd.Flags().Var(&blkdev, "block", "add a block device (multiple OK), append :ro for read-only")
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
+	provisioning.register(cmd)
+	sshAccess.register(cmd)
 	return cmd
 }
 
@@ -846,11 +871,19 @@ func newSSHCmd() *cobra.Command {
 		Args:                  cobra.MinimumNArgs(1),
 		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			host, err := resolveSSHTarget(socketPath, args[0], sshUser)
+			host, details, err := resolveSSHConnection(socketPath, args[0])
 			if err != nil {
 				return err
 			}
 			invocation := sshInvocation{Host: host, User: sshUser, Port: sshPort, IdentityFile: sshIdentityFile, IgnoreHostKey: ignoreHostKey}
+			if details != nil && details.SSHUser != "" {
+				if invocation.User == "" {
+					invocation.User = details.SSHUser
+				}
+				if invocation.IdentityFile == "" {
+					invocation.PrivateKey = details.SSHPrivateKey
+				}
+			}
 			if len(args) > 1 {
 				invocation.Command = append([]string(nil), args[1:]...)
 			}
@@ -1043,36 +1076,8 @@ func main() {
 
 
 func resolveSSHTarget(socketPath, target, user string) (string, error) {
-	target = strings.TrimSpace(target)
-	if target == "" {
-		return "", fmt.Errorf("ssh target is required")
-	}
-
-	host := target
-	if ip := net.ParseIP(target); ip == nil {
-		resp, err := dialVM(socketPath, "examine", map[string]any{"uid": target})
-		if err != nil {
-			return "", err
-		}
-		if !resp.OK {
-			if resp.Error != "" {
-				return "", fmt.Errorf("%s", resp.Error)
-			}
-			return "", fmt.Errorf("control request failed")
-		}
-		if resp.VM == nil {
-			return "", fmt.Errorf("control request returned no VM details")
-		}
-		host = strings.TrimSpace(resp.VM.NATGuestIP)
-		if host == "" {
-			return "", fmt.Errorf("vm %s does not have a guest IP address", target)
-		}
-	}
-
-	if user == "" {
-		return host, nil
-	}
-	return host, nil
+	host, _, err := resolveSSHConnection(socketPath, target)
+	return host, err
 }
 
 func runSSHCommand(invocation sshInvocation) error {

@@ -5,21 +5,28 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"kube-vm/pkg/diskimage"
 	"kube-vm/vmconfig"
 )
 
 func parseStartRequest(r *http.Request) (string, map[string]any, error) {
+	r.Body = http.MaxBytesReader(nil, r.Body, 24<<20)
 	payload := map[string]any{}
 	uid := ""
 
 	if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
 		var raw map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		decoder := json.NewDecoder(r.Body)
+		if err := decoder.Decode(&raw); err != nil {
 			return "", nil, fmt.Errorf("invalid JSON payload: %w", err)
+		}
+		if raw == nil || decoder.Decode(new(any)) != io.EOF {
+			return "", nil, fmt.Errorf("start payload must be one JSON object")
 		}
 		if v, ok := raw["uid"].(string); ok {
 			uid = strings.TrimSpace(v)
@@ -30,7 +37,26 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 			}
 			payload[k] = v
 		}
-		if err := appendCOWBlockPayload(payload, asJSONString(raw["cow_base"]), asJSONString(raw["cow_overlay"])); err != nil {
+		cowFields := make(map[string]string, 2)
+		for _, key := range []string{"cow_base", "cow_overlay"} {
+			if value, present := raw[key]; present {
+				text, ok := value.(string)
+				if !ok {
+					return "", nil, fmt.Errorf("%s must be a string", key)
+				}
+				cowFields[key] = strings.TrimSpace(text)
+			}
+		}
+		if err := appendCOWBlockPayload(payload, cowFields["cow_base"], cowFields["cow_overlay"]); err != nil {
+			return "", nil, err
+		}
+		if _, err := diskimage.ParseEntries(payload["provision"]); err != nil {
+			return "", nil, err
+		}
+		if access, present := payload["ssh_access"]; present && access == nil {
+			return "", nil, fmt.Errorf("ssh_access must be an object")
+		}
+		if _, err := diskimage.ParseSSHAccess(payload["ssh_access"]); err != nil {
 			return "", nil, err
 		}
 		return uid, payload, nil
@@ -60,6 +86,35 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 	}
 	if len(blocks) > 0 {
 		payload["block"] = blocks
+	}
+	if values, ok := r.Form["provision"]; ok {
+		if len(values) != 1 {
+			return "", nil, fmt.Errorf("provision must be one JSON array")
+		}
+		var provision any
+		if err := json.Unmarshal([]byte(values[0]), &provision); err != nil {
+			return "", nil, fmt.Errorf("provision must be a valid JSON array")
+		}
+		if _, err := diskimage.ParseEntries(provision); err != nil {
+			return "", nil, err
+		}
+		payload["provision"] = provision
+	}
+	if values, ok := r.Form["ssh_access"]; ok {
+		if len(values) != 1 {
+			return "", nil, fmt.Errorf("ssh_access must be one JSON object")
+		}
+		var access any
+		if err := json.Unmarshal([]byte(values[0]), &access); err != nil {
+			return "", nil, fmt.Errorf("ssh_access must be a valid JSON object")
+		}
+		if access == nil {
+			return "", nil, fmt.Errorf("ssh_access must be an object")
+		}
+		if _, err := diskimage.ParseSSHAccess(access); err != nil {
+			return "", nil, err
+		}
+		payload["ssh_access"] = access
 	}
 	return uid, payload, nil
 }

@@ -43,6 +43,8 @@ type Options struct {
 	VSOCKPort      uint32
 	ConsoleIn      io.Reader
 	ConsoleOut     io.Writer
+	// OnBlockDevice transfers access to newly opened storage for caller cleanup.
+	OnBlockDevice func(*virtio.BlockDevice)
 }
 
 const (
@@ -199,6 +201,9 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 			return vmm.Config{}, vmnet.Config{}, err
 		}
 		cfg.Devices = append(cfg.Devices, bd)
+		if opts.OnBlockDevice != nil {
+			opts.OnBlockDevice(bd)
+		}
 	}
 
 	if opts.ISOPath != "" {
@@ -211,6 +216,9 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 			return vmm.Config{}, vmnet.Config{}, err
 		}
 		cfg.Devices = append(cfg.Devices, isoDev)
+		if opts.OnBlockDevice != nil {
+			opts.OnBlockDevice(isoDev)
+		}
 	}
 
 	netCfg, err := vmnet.AttachDevice(&cfg, cfg.SnapshotConfig.NetworkUID, opts.TapName, opts.NATMode, opts.VhostNet)
@@ -314,7 +322,15 @@ func ensureParentDir(path string) error {
 	return nil
 }
 
-func blockDeviceFromSpec(spec string, readOnly bool) (*virtio.BlockDevice, error) {
+func blockDeviceFromSpec(spec string, readOnly bool) (_ *virtio.BlockDevice, err error) {
+	var cowFiles []*os.File
+	defer func() {
+		if err != nil {
+			for _, file := range cowFiles {
+				_ = file.Close()
+			}
+		}
+	}()
 	u, err := url.Parse(spec)
 	if err != nil {
 		return nil, fmt.Errorf("kube-vm: parse block device %q: %w", spec, err)
@@ -354,10 +370,12 @@ func blockDeviceFromSpec(spec string, readOnly bool) (*virtio.BlockDevice, error
 			return nil, fmt.Errorf("kube-vm: open COW base file %q: %w", basePath, err)
 		}
 		base := &virtio.FileStorage{File: f}
+		cowFiles = append(cowFiles, f)
 		overlayFile, err := os.OpenFile(overlayPath, os.O_CREATE|os.O_RDWR, 0o644)
 		if err != nil {
 			return nil, fmt.Errorf("kube-vm: open block overlay %q: %w", overlayPath, err)
 		}
+		cowFiles = append(cowFiles, overlayFile)
 		stg, err = virtio.OpenCOWStorage(base, overlayFile)
 		if err != nil {
 			return nil, fmt.Errorf("kube-vm: open block overlay %q: %w", overlayPath, err)
@@ -376,10 +394,12 @@ func blockDeviceFromSpec(spec string, readOnly bool) (*virtio.BlockDevice, error
 			stg = base
 			break
 		}
+		cowFiles = append(cowFiles, f)
 		overlayFile, err := os.OpenFile(overlayPath, os.O_CREATE|os.O_RDWR, 0o644)
 		if err != nil {
 			return nil, fmt.Errorf("kube-vm: open block overlay %q: %w", overlayPath, err)
 		}
+		cowFiles = append(cowFiles, overlayFile)
 		stg, err = virtio.OpenCOWStorage(base, overlayFile)
 		if err != nil {
 			return nil, fmt.Errorf("kube-vm: open block overlay %q: %w", overlayPath, err)

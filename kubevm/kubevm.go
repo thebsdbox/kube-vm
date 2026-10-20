@@ -21,6 +21,7 @@ import (
 
 	"kube-vm/control"
 	"kube-vm/hoststats"
+	"kube-vm/pkg/diskimage"
 	"kube-vm/virtio"
 	"kube-vm/vmconfig"
 	"kube-vm/vmm"
@@ -222,13 +223,16 @@ func runLocalVM(ctx context.Context, opts Options) error {
 }
 
 type vmServer struct {
-	mu           sync.Mutex
-	ctx          context.Context
-	socketPath   string
-	configsPath  string
-	startedAt    time.Time
-	defaultStart map[string]any
-	vms          map[string]*vmController
+	mu            sync.Mutex
+	ctx           context.Context
+	socketPath    string
+	configsPath   string
+	startedAt     time.Time
+	defaultStart  map[string]any
+	vms           map[string]*vmController
+	starting      map[string]bool
+	provisionDisk provisionFunc
+	provisionSSH  provisionSSHFunc
 }
 
 func logVM(uid, phase, format string, args ...any) {
@@ -322,11 +326,71 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	if uid == "" {
 		uid = generateUID()
 	}
-	if payload == nil {
-		payload = map[string]any{}
+	entries, err := diskimage.ParseEntries(payload["provision"])
+	if err != nil {
+		return "", errors.New("vm: invalid provisioning entries")
 	}
+	if value, exists := payload["ssh_access"]; exists && value == nil {
+		return "", errors.New("vm: ssh_access must be an object")
+	}
+	sshAccess, err := diskimage.ParseSSHAccess(payload["ssh_access"])
+	if err != nil {
+		return "", errors.New("vm: invalid ssh_access request")
+	}
+	payload = withoutProvision(payload)
+	provisioned := len(entries) > 0 || sshAccess != nil
+	if provisioned {
+		if err := vmconfig.ValidateStorageUID(uid); err != nil {
+			return "", errors.New("vm: provisioning requires a safe VM uid")
+		}
+	}
+	if provisioned && asString(payload, "snapshot", "") != "" {
+		return "", errors.New("vm: provisioning is not supported with snapshots")
+	}
+	release, err := s.reserveStart(uid)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	cleanupOverlay := func() {}
+	started := false
+	defer func() {
+		if !started {
+			cleanupOverlay()
+		}
+	}()
 	logVM(uid, "start", "request payload keys=%v", sortedPayloadKeys(payload))
-	if asString(payload, "snapshot", "") == "" {
+	var privateKeyPEM, publicKeyPEM, sshUser string
+	if sshAccess != nil {
+		privateKeyPEM, publicKeyPEM, err = generateVMSSHKeyPair()
+		if err != nil {
+			return "", err
+		}
+	}
+	if provisioned {
+		provision := s.provisionDisk
+		if provision == nil {
+			provision = diskimage.Provision
+		}
+		if sshAccess != nil {
+			provisionSSH := s.provisionSSH
+			if provisionSSH == nil {
+				provisionSSH = diskimage.ProvisionWithSSH
+			}
+			provision = func(base, overlay string, entries []diskimage.Entry) error {
+				var err error
+				sshUser, err = provisionSSH(base, overlay, entries, *sshAccess, publicKeyPEM)
+				return err
+			}
+		}
+		cleanupOverlay, err = prepareProvisioningStorage(uid, payload, entries, provision, true)
+		if err != nil {
+			// No overlay ownership was transferred on failure.
+			cleanupOverlay = func() {}
+			return "", err
+		}
+		entries = nil
+	} else if asString(payload, "snapshot", "") == "" {
 		if err := normalizeBaseDiskPayload(uid, payload); err != nil {
 			logVM(uid, "start", "base disk normalization failed: %v", err)
 			return "", err
@@ -334,23 +398,27 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}
 
 	s.mu.Lock()
-	if _, ok := s.vms[uid]; ok {
-		s.mu.Unlock()
-		logVM(uid, "start", "rejected: uid already exists")
-		return "", fmt.Errorf("vm: uid %s already exists", uid)
-	}
 	if s.vms == nil {
 		s.vms = make(map[string]*vmController)
 	}
 	s.mu.Unlock()
 
-	privateKeyPEM, publicKeyPEM, err := generateVMSSHKeyPair()
-	if err != nil {
-		return "", err
+	if sshAccess == nil {
+		privateKeyPEM, publicKeyPEM, err = generateVMSSHKeyPair()
+		if err != nil {
+			return "", err
+		}
 	}
 
 	consoleSession := control.NewConsoleSession()
 	vmCtx, cancel := context.WithCancel(s.ctx)
+	defer func() {
+		if !started {
+			cancel()
+			consoleSession.SetOnClose(nil)
+			_ = consoleSession.Close()
+		}
+	}()
 	vmc := &vmController{
 		ctx:            vmCtx,
 		cancel:         cancel,
@@ -372,6 +440,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		block:          asStringSlice(payload, "block"),
 		sshPrivateKey:  privateKeyPEM,
 		sshPublicKey:   publicKeyPEM,
+		sshUser:        sshUser,
 	}
 	consoleSession.SetOnClose(func() {
 		logVM(uid, "console", "session closed; requesting shutdown")
@@ -381,7 +450,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	})
 	payload["uid"] = uid
 	logVM(uid, "start", "building VM configuration")
-	cfg, netCfg, err := vmconfig.Build(vmconfig.Options{
+	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
 		UID:           uid,
 		SnapshotPath:  asString(payload, "snapshot", ""),
 		FirmwarePath:  asString(payload, "firmware", ""),
@@ -400,7 +469,12 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		VSOCKPort:     uint32(asInt(payload, "vsock", 0)),
 		ConsoleIn:     consoleSession,
 		ConsoleOut:    consoleSession,
-	})
+	}, provisioned, vmconfig.Build)
+	defer func() {
+		if !started {
+			closeDisks()
+		}
+	}()
 	if err != nil {
 		logVM(uid, "start", "config build failed: %v", err)
 		cancel()
@@ -408,6 +482,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		_ = consoleSession.Close()
 		return "", err
 	}
+	vmc.closeDisks = closeDisks
 	// Snapshot hardware and disk copies replace CLI/form defaults.
 	vmc.memMiB, vmc.numCPU = cfg.MemSize>>20, cfg.NumCPU
 	vmc.firmware, vmc.kernel, vmc.initrd = cfg.SnapshotConfig.FirmwarePath, cfg.SnapshotConfig.KernelPath, cfg.SnapshotConfig.InitrdPath
@@ -462,6 +537,10 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		return "", fmt.Errorf("vm: console startup failed: %w", err)
 	}
 
+	s.mu.Lock()
+	s.vms[uid] = vmc
+	s.mu.Unlock()
+
 	go func() {
 		defer close(vmc.runDone)
 		defer func() {
@@ -482,21 +561,10 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		}()
 
 		logVM(uid, "run", "starting VM run loop")
-		if err := m.Run(vmCtx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, vmm.ErrVMClosed) {
-			vmc.setLastError(err)
-			fmt.Fprintf(os.Stderr, "kube-vm: vm %s exited: %v\n", uid, err)
-		}
-		logVM(uid, "run", "run loop exited; invoking shutdown")
-		if err := vmc.Shutdown(); err != nil && !errors.Is(err, vmm.ErrVMClosed) {
-			fmt.Fprintf(os.Stderr, "kube-vm: shutdown vm %s: %v\n", uid, err)
-		}
-		logVM(uid, "run", "shutdown after run loop complete")
+		vmc.finishRun(m.Run(vmCtx))
 	}()
 
-	s.mu.Lock()
-	s.vms[uid] = vmc
-	s.mu.Unlock()
-
+	started = true
 	return uid, nil
 }
 
@@ -660,6 +728,7 @@ func waitForConsoleSocket(ctx context.Context, socketPath string, errC <-chan er
 // readURL reads body from a file path or URL.
 // It supports file, http, and https schemes.
 type vmController struct {
+	closeDisks     func()
 	mu             sync.Mutex
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -681,6 +750,7 @@ type vmController struct {
 	natGuestIP     string
 	sshPrivateKey  string
 	sshPublicKey   string
+	sshUser        string
 	nics           []vmnet.NICStatsSource
 	storage        []*virtio.BlockMetrics
 	block          []string
@@ -696,32 +766,33 @@ type vmController struct {
 }
 
 type vmStats struct {
-	UID            string              `json:"uid"`
-	State          string              `json:"state"`
-	StartedAt      string              `json:"started_at,omitempty"`
-	UptimeSec      int64               `json:"uptime_sec,omitempty"`
-	MemMiB         int                 `json:"mem_mib,omitempty"`
-	NumCPU         int                 `json:"num_cpu,omitempty"`
-	Firmware       string              `json:"firmware,omitempty"`
-	Kernel         string              `json:"kernel,omitempty"`
-	Initrd         string              `json:"initrd,omitempty"`
-	ISO            string              `json:"iso,omitempty"`
-	Cmdline        string              `json:"cmdline,omitempty"`
-	Tap            string              `json:"tap,omitempty"`
-	NAT            bool                `json:"nat,omitempty"`
-	VhostNet       bool                `json:"vhost_net,omitempty"`
-	NATSubnet      string              `json:"nat_subnet,omitempty"`
-	NATGateway     string              `json:"nat_gateway,omitempty"`
-	NATGuestIP     string              `json:"nat_guest_ip,omitempty"`
-	SSHPrivateKey  string              `json:"ssh_private_key,omitempty"`
-	SSHPublicKey   string              `json:"ssh_public_key,omitempty"`
-	NICs           []nicStats          `json:"nics,omitempty"`
-	Block          []string            `json:"block,omitempty"`
-	Storage        []virtio.BlockStats `json:"storage,omitempty"`
-	HostMemBytes   uint64              `json:"host_mem_bytes,omitempty"`
-	HostCPUSec     float64             `json:"host_cpu_sec,omitempty"`
-	HostCPUPct     float64             `json:"host_cpu_pct,omitempty"`
-	LastError      string              `json:"last_error,omitempty"`
+	UID           string              `json:"uid"`
+	State         string              `json:"state"`
+	StartedAt     string              `json:"started_at,omitempty"`
+	UptimeSec     int64               `json:"uptime_sec,omitempty"`
+	MemMiB        int                 `json:"mem_mib,omitempty"`
+	NumCPU        int                 `json:"num_cpu,omitempty"`
+	Firmware      string              `json:"firmware,omitempty"`
+	Kernel        string              `json:"kernel,omitempty"`
+	Initrd        string              `json:"initrd,omitempty"`
+	ISO           string              `json:"iso,omitempty"`
+	Cmdline       string              `json:"cmdline,omitempty"`
+	Tap           string              `json:"tap,omitempty"`
+	NAT           bool                `json:"nat,omitempty"`
+	VhostNet      bool                `json:"vhost_net,omitempty"`
+	NATSubnet     string              `json:"nat_subnet,omitempty"`
+	NATGateway    string              `json:"nat_gateway,omitempty"`
+	NATGuestIP    string              `json:"nat_guest_ip,omitempty"`
+	SSHPrivateKey string              `json:"ssh_private_key,omitempty"`
+	SSHPublicKey  string              `json:"ssh_public_key,omitempty"`
+	SSHUser       string              `json:"ssh_user,omitempty"`
+	NICs          []nicStats          `json:"nics,omitempty"`
+	Block         []string            `json:"block,omitempty"`
+	Storage       []virtio.BlockStats `json:"storage,omitempty"`
+	HostMemBytes  uint64              `json:"host_mem_bytes,omitempty"`
+	HostCPUSec    float64             `json:"host_cpu_sec,omitempty"`
+	HostCPUPct    float64             `json:"host_cpu_pct,omitempty"`
+	LastError     string              `json:"last_error,omitempty"`
 }
 
 type nicStats struct {
@@ -766,6 +837,7 @@ func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 		NATGuestIP:    snap.NATGuestIP,
 		SSHPrivateKey: snap.SSHPrivateKey,
 		SSHPublicKey:  snap.SSHPublicKey,
+		SSHUser:       snap.SSHUser,
 		HostMemBytes:  snap.HostMemBytes,
 		HostCPUSec:    snap.HostCPUSec,
 		HostCPUPct:    snap.HostCPUPct,
@@ -809,7 +881,23 @@ func (c *vmController) Connect() error {
 	return nil
 }
 
+func (c *vmController) finishRun(err error) {
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, vmm.ErrVMClosed) {
+		c.setLastError(err)
+		fmt.Fprintf(os.Stderr, "kube-vm: vm %s exited: %v\n", c.uid, err)
+	}
+	logVM(c.uid, "run", "run loop exited; invoking shutdown")
+	if err := c.Shutdown(); err != nil && !errors.Is(err, vmm.ErrVMClosed) {
+		fmt.Fprintf(os.Stderr, "kube-vm: shutdown vm %s: %v\n", c.uid, err)
+	}
+	logVM(c.uid, "run", "shutdown after run loop complete")
+}
+
 func (c *vmController) Shutdown() error {
+	return c.shutdown(safeCloseVM)
+}
+
+func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	c.mu.Lock()
 	if c.shuttingDown {
 		c.mu.Unlock()
@@ -833,10 +921,13 @@ func (c *vmController) Shutdown() error {
 	var err error
 	if vm != nil {
 		logVM(c.uid, "shutdown", "calling vmm.Close")
-		err = safeCloseVM(vm)
+		err = closeVM(vm)
 		if errors.Is(err, vmm.ErrVMClosed) {
 			err = nil
 		}
+	}
+	if err == nil && c.closeDisks != nil {
+		c.closeDisks()
 	}
 	if c.tap != "" {
 		if tapErr := virtio.RemoveTAP(c.tap); tapErr != nil {
@@ -899,6 +990,7 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 		NATGuestIP:    c.natGuestIP,
 		SSHPrivateKey: c.sshPrivateKey,
 		SSHPublicKey:  c.sshPublicKey,
+		SSHUser:       c.sshUser,
 		HostMemBytes:  uint64(c.memMiB) << 20,
 		HostCPUSec:    c.hostCPUSec,
 		HostCPUPct:    c.hostCPUPercent,
@@ -1030,6 +1122,11 @@ func (s *vmServer) loadSavedConfigs() []map[string]any {
 		fmt.Fprintf(os.Stderr, "kube-vm: config store parse failed: %v\n", err)
 		return nil
 	}
+	for _, item := range items {
+		if payload, ok := item["payload"].(map[string]any); ok {
+			item["payload"] = withoutProvision(payload)
+		}
+	}
 	return items
 }
 
@@ -1114,6 +1211,12 @@ func (s *vmServer) saveConfig(item map[string]any) (map[string]any, error) {
 	if !ok {
 		return nil, fmt.Errorf("config payload is required")
 	}
+	if _, exists := payload["provision"]; exists {
+		return nil, errors.New("provisioning entries cannot be saved")
+	}
+	if _, exists := payload["ssh_access"]; exists {
+		return nil, errors.New("SSH provisioning cannot be saved")
+	}
 	id := strings.TrimSpace(asString(item, "id", ""))
 	if id == "" {
 		id = fmt.Sprintf("saved-%d", time.Now().UnixNano())
@@ -1171,6 +1274,9 @@ func (s *vmServer) defaultConfigs() []map[string]any {
 	if len(s.defaultStart) > 0 {
 		payload := make(map[string]any, len(s.defaultStart))
 		for k, v := range s.defaultStart {
+			if k == "provision" || k == "ssh_access" {
+				continue
+			}
 			if blocks, ok := v.([]string); ok {
 				cp := make([]string, len(blocks))
 				copy(cp, blocks)
@@ -1197,6 +1303,9 @@ func (s *vmServer) defaultStartPayload() map[string]any {
 	defer s.mu.Unlock()
 	out := make(map[string]any, len(s.defaultStart))
 	for k, v := range s.defaultStart {
+		if k == "provision" || k == "ssh_access" {
+			continue
+		}
 		if blocks, ok := v.([]string); ok {
 			cp := make([]string, len(blocks))
 			copy(cp, blocks)

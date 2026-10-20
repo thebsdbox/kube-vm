@@ -7,6 +7,204 @@ import (
 	"testing"
 )
 
+func TestProvisionAndSSHAccessFrontend(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	section := func(start, end string) string {
+		t.Helper()
+		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
+		if a < 0 || b <= a {
+			t.Fatalf("missing script section %q", start)
+		}
+		return frontendHTML[a:b]
+	}
+	script := `
+const assert = require('node:assert/strict');
+class Element {
+	constructor() { this.children = []; this.dataset = {}; this.style = {}; this.value = ''; this.files = []; this.events = {}; this.checked = false; }
+	appendChild(child) { this.children.push(child); child.parent = this; return child; }
+	addEventListener(event, fn) { this.events[event] = fn; }
+	replaceChildren() { this.children = []; }
+	remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
+	querySelector(selector) {
+		const key = selector.match(/data-provision="([^"]+)"/)[1];
+		return this.children.flatMap(child => [child, ...child.children]).find(child => child.dataset.provision === key);
+	}
+}
+const elements = new Map();
+const document = {createElement: () => new Element(), getElementById(id) {
+	if (!elements.has(id)) elements.set(id, new Element());
+	return elements.get(id);
+}};
+const statusEl = {}, configStatusEl = {}, consoleStatus = {};
+const startFormEl = new Element(), startConnectEl = {checked: false};
+startFormEl.elements = {namedItem: () => null};
+function revealPanel() {}
+function refreshNetworkModeUI() {}
+const natModeEl = {checked: false}, cmdlineInputEl = {};
+const serialConsoleEl = {checked: false}, vhostNetEl = {checked: false};
+const container = document.getElementById('provision-rows');
+let config = {base_disk: '/base.img', uid: 'test'};
+class FormData { constructor() {} entries() { return Object.entries(config); } get(key) { return config[key]; } }
+const collectFormConfig = () => normalizeConfigPayload(config);
+let skipRememberRecentOnce = false, failAPI = false;
+const requests = [], remembered = [], stored = new Map();
+const localStorage = {setItem(key, value) { stored.set(key, value); }};
+const recentConfigKey = 'recent';
+async function api(url, options) {
+	requests.push({url, options});
+	if (failAPI) throw new Error('rejected');
+	return {uid: 'test'};
+}
+async function refresh() {}
+function rememberRecentConfig(cfg) { remembered.push(cfg); saveRecentConfigs([{payload: cfg}]); }
+` + section("function normalizeConfigPayload(", "function addProvisionRow(") +
+		section("function addProvisionRow(", "function collectFormConfig(") +
+		section("function saveRecentConfigs(", "function normalizeConfigPayload(") +
+		section("async function saveConfigToServer(", "async function deleteConfigFromServer(") +
+		section("function applyFormConfig(", "function configSummary(") +
+		section("let startPending = false;", "const refreshBtn =") + `
+const field = (row, key) => row.querySelector('[data-provision="' + key + '"]');
+function fileRow(path = '/etc/key', bytes = [0, 255, 128, 10]) {
+	addProvisionRow(false);
+	const row = container.children.at(-1);
+	field(row, 'path').value = path;
+	field(row, 'file').files = [{size: bytes.length, arrayBuffer: async () => Uint8Array.from(bytes).buffer}];
+	return row;
+}
+const submit = () => startFormEl.events.submit({preventDefault() {}, target: startFormEl});
+const sshEnabled = document.getElementById('ssh-access-enabled');
+const sshUser = document.getElementById('ssh-access-user');
+const sshHome = document.getElementById('ssh-access-home');
+(async () => {
+	assert.equal(collectSSHAccess(config), null);
+	sshUser.value = 'root'; sshHome.value = '/root';
+	assert.equal(collectSSHAccess(config), null); // Text alone never opts in.
+	sshEnabled.checked = true;
+	assert.deepEqual(collectSSHAccess(config), {user: 'root', home: '/root'});
+	sshHome.value = '';
+	assert.deepEqual(collectSSHAccess(config), {user: 'root'});
+	sshUser.value = ''; sshHome.value = ' /home/test ';
+	assert.deepEqual(collectSSHAccess(config), {home: '/home/test'});
+	assert.deepEqual(collectSSHAccess({cow_base: '/base', cow_overlay: '/fresh'}), {home: '/home/test'});
+	for (const invalid of [{}, {cow_base: '/base'}, {cow_overlay: '/fresh'}, {...config, snapshot: '/snapshot'}]) {
+		assert.throws(() => collectSSHAccess(invalid), /requires a base disk/);
+	}
+	sshHome.value = ' ';
+	await submit();
+	assert.equal(requests.length, 0);
+	assert.match(statusEl.textContent, /requires a guest username/);
+	assert.equal(sshEnabled.checked, true);
+	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
+	clearSSHAccess();
+	let row = fileRow();
+	field(row, 'mode').value = '0640'; field(row, 'uid').value = '123'; field(row, 'gid').value = '456';
+	addProvisionRow(true); field(container.children.at(-1), 'path').value = '/etc/private';
+	let entries = await collectProvisionEntries(config);
+	assert.deepEqual(entries[0], {path: '/etc/key', directory: false, data: 'AP+ACg==', mode: '0640', uid: 123, gid: 456});
+	assert.deepEqual(entries[1], {path: '/etc/private', directory: true});
+	await assert.rejects(collectProvisionEntries({}), /requires a base disk/);
+	await assert.rejects(collectProvisionEntries({...config, snapshot: '/snapshot'}), /cannot resume/);
+	assert.equal((await collectProvisionEntries({cow_base: '/base', cow_overlay: '/new'})).length, 2);
+	field(row, 'path').value = '/bad/../path';
+	await assert.rejects(collectProvisionEntries(config), /canonical/);
+	field(row, 'path').value = '/etc/key';
+	field(row, 'mode').value = '0888';
+	await assert.rejects(collectProvisionEntries(config), /octal/);
+	field(row, 'mode').value = '';
+	field(row, 'uid').value = '-1';
+	await assert.rejects(collectProvisionEntries(config), /UID/);
+	field(row, 'uid').value = '';
+	field(row, 'file').files = [];
+	await assert.rejects(collectProvisionEntries(config), /Select a local file/);
+	clearProvisionRows(); row = fileRow();
+	field(row, 'file').files[0].size = 4 * 1024 * 1024 + 1;
+	await assert.rejects(collectProvisionEntries(config), /exceeds 4 MiB/);
+	clearProvisionRows(); fileRow('/same'); fileRow('/same');
+	await assert.rejects(collectProvisionEntries(config), /Duplicate/);
+	clearProvisionRows();
+	for (let i = 0; i < 129; i++) addProvisionRow(true);
+	assert.equal(container.children.length, 128);
+	container.children.push(new Element());
+	await assert.rejects(collectProvisionEntries(config), /128/);
+	clearProvisionRows(); row = fileRow();
+	field(row, 'path').value = 'invalid';
+	await submit();
+	assert.equal(requests.length, 0); assert.equal(container.children.length, 1);
+	assert.equal(document.getElementById('provision-fields').disabled, false);
+	field(row, 'path').value = '/etc/key';
+	failAPI = true; await submit();
+	assert.equal(container.children.length, 1); // Retain selected file for retry.
+	assert.match(statusEl.textContent, /start failed/);
+	assert.equal(startPending, false);
+	failAPI = false; await submit();
+	const request = requests.at(-1);
+	assert.equal(request.options.headers['Content-Type'], 'application/json');
+	assert.equal(JSON.parse(request.options.body).provision[0].data, 'AP+ACg==');
+	assert.equal('ssh_access' in JSON.parse(request.options.body), false);
+	assert.equal(container.children.length, 0);
+	assert.equal(remembered.length, 1);
+	assert.equal('provision' in remembered[0], false);
+	assert.equal(stored.get('recent').includes('AP+ACg=='), false);
+	assert.equal('provision' in normalizeConfigPayload({...config, provision: entries}), false);
+	saveRecentConfigs([{payload: {...config, provision: entries}}]);
+	assert.equal(stored.get('recent').includes('provision'), false);
+	await saveConfigToServer({...config, provision: entries}, 'safe', '');
+	assert.equal(requests.at(-1).options.body.includes('provision'), false);
+	row.children.at(-1).events.click(); // Remove remains usable.
+
+	sshEnabled.checked = true; sshUser.value = ' guest '; sshHome.value = '/home/guest';
+	row = fileRow('/etc/also-uploaded');
+	failAPI = true; await submit();
+	assert.equal(sshEnabled.checked, true);
+	assert.equal(sshUser.value, ' guest ');
+	assert.equal(sshHome.value, '/home/guest');
+	assert.equal(container.children.length, 1);
+	failAPI = false; await submit();
+	const combined = JSON.parse(requests.at(-1).options.body);
+	assert.deepEqual(combined.ssh_access, {user: 'guest', home: '/home/guest'});
+	assert.equal(combined.provision[0].path, '/etc/also-uploaded');
+	assert.equal(sshEnabled.checked, false);
+	assert.equal(sshUser.value, ''); assert.equal(sshHome.value, '');
+	assert.equal(container.children.length, 0);
+	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
+	assert.equal(remembered.some(cfg => 'ssh_access' in cfg), false);
+	const oneShot = {...config, ssh_access: combined.ssh_access, provision: entries};
+	assert.equal('ssh_access' in normalizeConfigPayload(oneShot), false);
+	saveRecentConfigs([{payload: oneShot}]);
+	assert.equal(stored.get('recent').includes('ssh_access'), false);
+	await saveConfigToServer(oneShot, 'safe', '');
+	assert.equal(requests.at(-1).options.body.includes('ssh_access'), false);
+	sshEnabled.checked = true; sshUser.value = 'root'; sshHome.value = '/root'; fileRow();
+	applyFormConfig(oneShot);
+	assert.equal(sshEnabled.checked, false);
+	assert.equal(sshUser.value, ''); assert.equal(sshHome.value, '');
+	assert.equal(container.children.length, 0);
+	await submit(); // Starting the applied saved configuration does not opt in.
+	const savedStart = JSON.parse(requests.at(-1).options.body);
+	assert.equal('ssh_access' in savedStart, false);
+	assert.equal('provision' in savedStart, false);
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(script)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("provision and SSH access frontend: %v\n%s", err, output)
+	}
+}
+
+func TestSSHAccessFormOptInOnly(t *testing.T) {
+	markup := strings.Split(frontendHTML, "<script>")[0]
+	for _, id := range []string{"ssh-access-enabled", "ssh-access-user", "ssh-access-home"} {
+		tag := regexp.MustCompile(`<input\b[^>]*\bid="` + id + `"[^>]*>`).FindString(markup)
+		if tag == "" || regexp.MustCompile(`\b(?:checked|value|name)=?`).MatchString(tag) {
+			t.Errorf("SSH access field must have no default value or submitted form name: %s", tag)
+		}
+	}
+}
+
 func TestPauseFrontendPayload(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
