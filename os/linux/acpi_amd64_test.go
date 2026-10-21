@@ -73,7 +73,7 @@ func TestInstallACPITables(t *testing.T) {
 		t.Fatalf("AML _SB scope package length = %#x, want 0x15", got)
 	}
 	const powerButtonHIDOffset = 36 + 12 + 6 + 1 + 1 + 4 + 1 + 4 + 1
-	if got := dsdt[powerButtonHIDOffset : powerButtonHIDOffset+5]; string(got) != string([]byte{0x0c, 0x0c, 0x0c, 0xd0, 0x41}) {
+	if got := dsdt[powerButtonHIDOffset : powerButtonHIDOffset+5]; string(got) != string([]byte{0x0c, 0x41, 0xd0, 0x0c, 0x0c}) {
 		t.Fatalf("power-button _HID EISA ID encoding = %x", got)
 	}
 }
