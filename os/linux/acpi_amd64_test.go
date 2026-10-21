@@ -9,7 +9,7 @@ import (
 
 func TestInstallACPITables(t *testing.T) {
 	mem := make([]byte, 1<<20)
-	if err := installACPITables(mem); err != nil {
+	if err := installACPITables(mem, 2); err != nil {
 		t.Fatal(err)
 	}
 	rsdp := mem[acpiRSDPAddr : acpiRSDPAddr+20]
@@ -20,12 +20,15 @@ func TestInstallACPITables(t *testing.T) {
 		t.Fatalf("RSDT address = %#x, want %#x", got, acpiRSDTAddr)
 	}
 
-	rsdt := mem[acpiRSDTAddr : acpiRSDTAddr+40]
+	rsdt := mem[acpiRSDTAddr : acpiRSDTAddr+44]
 	if string(rsdt[:4]) != "RSDT" || sumBytes(rsdt) != 0 {
 		t.Fatalf("invalid RSDT: %x", rsdt)
 	}
 	if got := binary.LittleEndian.Uint32(rsdt[36:40]); got != acpiFADTAddr {
 		t.Fatalf("FADT address = %#x, want %#x", got, acpiFADTAddr)
+	}
+	if got := binary.LittleEndian.Uint32(rsdt[40:44]); got != acpiMADTAddr {
+		t.Fatalf("MADT address = %#x, want %#x", got, acpiMADTAddr)
 	}
 	fadt := mem[acpiFADTAddr : acpiFADTAddr+116]
 	if string(fadt[:4]) != "FACP" || sumBytes(fadt) != 0 {
@@ -41,6 +44,27 @@ func TestInstallACPITables(t *testing.T) {
 		t.Fatalf("PM1 event port = %#x, want %#x", got, acpiPM1EventPort)
 	}
 
+	madt := mem[acpiMADTAddr : acpiMADTAddr+int(binary.LittleEndian.Uint32(mem[acpiMADTAddr+4:acpiMADTAddr+8]))]
+	if string(madt[:4]) != "APIC" || sumBytes(madt) != 0 {
+		t.Fatalf("invalid MADT: %x", madt)
+	}
+	if got := binary.LittleEndian.Uint32(madt[36:40]); got != defaultLAPICAddr {
+		t.Fatalf("local APIC address = %#x, want %#x", got, defaultLAPICAddr)
+	}
+	if got := binary.LittleEndian.Uint32(madt[40:44]); got&1 == 0 {
+		t.Fatalf("MADT PCAT_COMPAT flag not set: %#x", got)
+	}
+	entries := madt[44:]
+	if len(entries) != 2*8 {
+		t.Fatalf("MADT entry bytes = %d, want %d", len(entries), 2*8)
+	}
+	for cpu := 0; cpu < 2; cpu++ {
+		entry := entries[cpu*8 : (cpu+1)*8]
+		if entry[0] != 0 || entry[1] != 8 || entry[2] != byte(cpu) || entry[3] != byte(cpu) || binary.LittleEndian.Uint32(entry[4:8]) != 1 {
+			t.Fatalf("invalid LAPIC entry for CPU %d: %x", cpu, entry)
+		}
+	}
+
 	dsdt := mem[acpiDSDTAddr : acpiDSDTAddr+int(binary.LittleEndian.Uint32(mem[acpiDSDTAddr+4:acpiDSDTAddr+8]))]
 	if string(dsdt[:4]) != "DSDT" || sumBytes(dsdt) != 0 {
 		t.Fatalf("invalid DSDT: %x", dsdt)
@@ -51,6 +75,14 @@ func TestInstallACPITables(t *testing.T) {
 	const powerButtonHIDOffset = 36 + 12 + 6 + 1 + 1 + 4 + 1 + 4 + 1
 	if got := dsdt[powerButtonHIDOffset : powerButtonHIDOffset+5]; string(got) != string([]byte{0x0c, 0x0c, 0x0c, 0xd0, 0x41}) {
 		t.Fatalf("power-button _HID EISA ID encoding = %x", got)
+	}
+}
+
+func TestInstallACPITablesRejectsInvalidCPUCount(t *testing.T) {
+	for _, cpuCount := range []int{0, 256} {
+		if err := installACPITables(make([]byte, 1<<20), cpuCount); err == nil {
+			t.Errorf("accepted CPU count %d", cpuCount)
+		}
 	}
 }
 
