@@ -69,8 +69,11 @@ func TestInstallACPITables(t *testing.T) {
 	if string(dsdt[:4]) != "DSDT" || sumBytes(dsdt) != 0 {
 		t.Fatalf("invalid DSDT: %x", dsdt)
 	}
-	if got := dsdt[36+13]; got != 0x15 {
-		t.Fatalf("AML _SB scope package length = %#x, want 0x15", got)
+	if got := dsdt[36+13]; got != 0x16 {
+		t.Fatalf("AML _SB scope package length = %#x, want 0x16", got)
+	}
+	if got := dsdt[36+20]; got != 0x0f {
+		t.Fatalf("AML PWRB device package length = %#x, want 0x0f", got)
 	}
 	const powerButtonHIDOffset = 36 + 12 + 6 + 1 + 1 + 4 + 1 + 4 + 1
 	if got := dsdt[powerButtonHIDOffset : powerButtonHIDOffset+5]; string(got) != string([]byte{0x0c, 0x41, 0xd0, 0x0c, 0x0c}) {
