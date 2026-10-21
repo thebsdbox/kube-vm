@@ -104,7 +104,7 @@ Commands:
 - `list`
 - `start` / `run`
 - `connect` / `attach`
-- `shutdown` / `stop` / `quit`
+- `stop` / `kill`
 - `provision-disk` (offline; no daemon required)
 
 Examples:
@@ -146,11 +146,22 @@ KUBEVM_SSH_ACCEPT_NEW_HOSTS=1 KUBEVM_SSH_PASSWORD=secret ./kube-vmctl ssh -l roo
 # Disable SSH host key verification entirely
 KUBEVM_SSH_IGNORE_HOST_KEY=1 KUBEVM_SSH_PASSWORD=secret ./kube-vmctl ssh -l root abc123
 
-# Stop VM
-./kube-vmctl shutdown -uid abc123
+# Gracefully request the guest OS to shut down (forced after 30 seconds)
+./kube-vmctl stop abc123
+
+# Force stop immediately if needed
+./kube-vmctl kill abc123
+# Equivalent explicit option
+./kube-vmctl stop --force abc123
 ```
 
-Existing-VM commands (`stop`, `pause`, `resume`, `status`, `examine`, `console`,
+Graceful shutdown sends a virtual ACPI power-button event to Linux guests booted
+through the kernel loader with ACPI enabled. The guest's power-management policy
+must be configured to act on the button; otherwise kube-vm force-stops it after
+30 seconds. The WebUI provides separate **Shut down guest** and **Force stop**
+actions. Force stop immediately tears down the VM and can lose unsaved guest work.
+
+Existing-VM commands (`stop`, `kill`, `pause`, `resume`, `status`, `examine`, `console`,
 `ssh`, `save`, and `restore`) accept a full UID or a unique leading prefix,
 either positionally or through `--uid` where supported. For example,
 `kube-vmctl stop f` targets the only VM whose UID begins with `f`. If several

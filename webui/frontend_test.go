@@ -380,7 +380,7 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.ok(text(card).includes(vm.uid)); // Machine IDs are text, not innerHTML.
 	assert.ok(!text(card).includes('CPU seconds')); // Detailed metrics stay out of cards.
 	let buttons = rows.querySelectorAll('button');
-	assert.deepEqual(buttons.map(button => button.getAttribute('data-action')), ['console', 'statistics', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop']);
+	assert.deepEqual(buttons.map(button => button.getAttribute('data-action')), ['console', 'statistics', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop', 'force-stop']);
 	const findWake = () => rows.querySelectorAll('[data-vm]').find(el => el.getAttribute('data-action') === 'wake-on-network');
 	const clickPause = async action => {
 		await rows.querySelectorAll('button').find(el => el.getAttribute('data-action') === action).events.click();

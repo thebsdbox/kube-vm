@@ -12,32 +12,32 @@ import (
 // struct boot_params is packed, BootParams doesn't have exactly the same layout. Instead,
 // it implements BinaryUnmarshaler and BinaryMarshaler.
 type BootParams struct {
-	_           [64]byte   // 	struct screen_info screen_info;			/* 0x000 */
-	_           [20]byte   // 	struct apm_bios_info apm_bios_info;		/* 0x040 */
-	_           [4]uint8   // 	__u8  _pad2[4];					/* 0x054 */
-	_           uint64     // 	__u64  tboot_addr;				/* 0x058 */
-	_           [16]byte   // 	struct ist_info ist_info;			/* 0x060 */
-	_           uint64     // 	__u64 acpi_rsdp_addr;				/* 0x070 */
-	_           [8]uint8   // 	__u8  _pad3[8];					/* 0x078 */
-	_           [16]uint8  // 	__u8  hd0_info[16];	/* obsolete! */		/* 0x080 */
-	_           [16]uint8  // 	__u8  hd1_info[16];	/* obsolete! */		/* 0x090 */
-	_           [16]byte   // 	struct sys_desc_table sys_desc_table; /* obsolete! */	/* 0x0a0 */
-	_           [16]byte   // 	struct olpc_ofw_header olpc_ofw_header;		/* 0x0b0 */
-	_           uint32     // 	__u32 ext_ramdisk_image;			/* 0x0c0 */
-	_           uint32     // 	__u32 ext_ramdisk_size;				/* 0x0c4 */
-	_           uint32     // 	__u32 ext_cmd_line_ptr;				/* 0x0c8 */
-	_           [112]uint8 // 	__u8  _pad4[112];				/* 0x0cc */
-	_           uint32     // 	__u32 cc_blob_address;				/* 0x13c */
-	_           [128]byte  // 	struct edid_info edid_info;			/* 0x140 */
-	_           [32]byte   // 	struct efi_info efi_info;			/* 0x1c0 */
-	_           uint32     // 	__u32 alt_mem_k;				/* 0x1e0 */
-	_           uint32     // 	__u32 scratch;		/* Scratch field! */	/* 0x1e4 */
-	E820Entries uint8      // 	__u8  e820_entries;				/* 0x1e8 */
-	_           uint8      // 	__u8  eddbuf_entries;				/* 0x1e9 */
-	_           uint8      // 	__u8  edd_mbr_sig_buf_entries;			/* 0x1ea */
-	_           uint8      // 	__u8  kbd_status;				/* 0x1eb */
-	_           uint8      // 	__u8  secure_boot;				/* 0x1ec */
-	_           [2]uint8   // 	__u8  _pad5[2];					/* 0x1ed */
+	_            [64]byte   // 	struct screen_info screen_info;			/* 0x000 */
+	_            [20]byte   // 	struct apm_bios_info apm_bios_info;		/* 0x040 */
+	_            [4]uint8   // 	__u8  _pad2[4];					/* 0x054 */
+	_            uint64     // 	__u64  tboot_addr;				/* 0x058 */
+	_            [16]byte   // 	struct ist_info ist_info;			/* 0x060 */
+	AcpiRsdpAddr uint64     // 	__u64 acpi_rsdp_addr;				/* 0x070 */
+	_            [8]uint8   // 	__u8  _pad3[8];					/* 0x078 */
+	_            [16]uint8  // 	__u8  hd0_info[16];	/* obsolete! */		/* 0x080 */
+	_            [16]uint8  // 	__u8  hd1_info[16];	/* obsolete! */		/* 0x090 */
+	_            [16]byte   // 	struct sys_desc_table sys_desc_table; /* obsolete! */	/* 0x0a0 */
+	_            [16]byte   // 	struct olpc_ofw_header olpc_ofw_header;		/* 0x0b0 */
+	_            uint32     // 	__u32 ext_ramdisk_image;			/* 0x0c0 */
+	_            uint32     // 	__u32 ext_ramdisk_size;				/* 0x0c4 */
+	_            uint32     // 	__u32 ext_cmd_line_ptr;				/* 0x0c8 */
+	_            [112]uint8 // 	__u8  _pad4[112];				/* 0x0cc */
+	_            uint32     // 	__u32 cc_blob_address;				/* 0x13c */
+	_            [128]byte  // 	struct edid_info edid_info;			/* 0x140 */
+	_            [32]byte   // 	struct efi_info efi_info;			/* 0x1c0 */
+	_            uint32     // 	__u32 alt_mem_k;				/* 0x1e0 */
+	_            uint32     // 	__u32 scratch;		/* Scratch field! */	/* 0x1e4 */
+	E820Entries  uint8      // 	__u8  e820_entries;				/* 0x1e8 */
+	_            uint8      // 	__u8  eddbuf_entries;				/* 0x1e9 */
+	_            uint8      // 	__u8  edd_mbr_sig_buf_entries;			/* 0x1ea */
+	_            uint8      // 	__u8  kbd_status;				/* 0x1eb */
+	_            uint8      // 	__u8  secure_boot;				/* 0x1ec */
+	_            [2]uint8   // 	__u8  _pad5[2];					/* 0x1ed */
 
 	// 	/*
 	// 	 * The sentinel is set to a nonzero value (0xff) in header.S.

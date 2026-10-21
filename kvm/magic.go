@@ -1051,6 +1051,7 @@ const (
 	kGetFPU                 = 0x81a0ae8c
 	kSetFPU                 = 0x41a0ae8d
 	kCreateIRQChip          = 0xae60
+	kIRQLine                = 0x4008ae61
 	kCreatePIT2             = 0x4040ae77
 	kGetClock               = 0x8030ae7c
 	kSetClock               = 0x4030ae7b

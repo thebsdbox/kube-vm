@@ -52,7 +52,7 @@ func TestResolveVMUID(t *testing.T) {
 func TestVMPrefixCommands(t *testing.T) {
 	oldDial := controlDial
 	t.Cleanup(func() { controlDial = oldDial })
-	for _, name := range []string{"stop", "pause", "resume", "status", "examine", "save", "restore"} {
+	for _, name := range []string{"stop", "kill", "pause", "resume", "status", "examine", "save", "restore"} {
 		for _, flag := range []string{"", "--uid", "-u"} {
 			t.Run(name+"/"+flag, func(t *testing.T) {
 				called := false
@@ -60,8 +60,9 @@ func TestVMPrefixCommands(t *testing.T) {
 					if action == "list" {
 						return control.Response{OK: true, VMs: []control.VMSummary{{UID: "fb123"}, {UID: "fa123"}}}, nil
 					}
+
 					wantAction := name
-					if name == "stop" {
+					if name == "kill" {
 						wantAction = "shutdown"
 					}
 					if action != wantAction || payload["uid"] != "fa123" {
@@ -90,6 +91,29 @@ func TestVMPrefixCommands(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestStopForceFlag(t *testing.T) {
+	oldDial := controlDial
+	t.Cleanup(func() { controlDial = oldDial })
+	called := false
+	controlDial = func(_ string, action string, payload map[string]any) (control.Response, error) {
+		if action == "list" {
+			return control.Response{OK: true, VMs: []control.VMSummary{{UID: "vm"}}}, nil
+		}
+		if action != "shutdown" || payload["uid"] != "vm" {
+			t.Fatalf("request action=%q payload=%+v, want forced stop of vm", action, payload)
+		}
+		called = true
+		return control.Response{OK: true, UID: "vm"}, nil
+	}
+	cmd := newRootCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"stop", "--force", "vm"})
+	if err := cmd.Execute(); err != nil || !called {
+		t.Fatalf("execute: %v, force request sent: %t", err, called)
 	}
 }
 

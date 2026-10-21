@@ -138,6 +138,11 @@ func (d *serialDevice) writeRegister(port uint16, value byte) error {
 }
 
 func (m *VM) handleIO(xd *kvm.IOExitData, data []byte) error {
+	if m.acpi != nil {
+		if handled, err := m.acpi.handleIO(xd, data, func() { m.powerOff.Store(true) }); handled {
+			return err
+		}
+	}
 	if m.serial != nil && m.serial.handles(xd.Port) {
 		if xd.IsOut {
 			return m.serial.write(xd.Port, xd.Size, data)

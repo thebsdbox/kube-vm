@@ -21,6 +21,7 @@ func checkpointFixture() *VMSnapshot {
 		Mem:      make([]byte, MemSizeMin),
 		CPU:      []VMSnapshotCPU{{Hardware: &kvm.CPUState{Regs: kvm.Regs{RAX: 42}}}},
 		Hardware: &kvm.VMState{},
+		ACPI:     &ACPIState{},
 	}
 }
 
@@ -35,6 +36,7 @@ func TestCheckpointValidation(t *testing.T) {
 		{"memory metadata", func(s *VMSnapshot) { s.Config.MemSize++ }},
 		{"CPU metadata", func(s *VMSnapshot) { s.Config.NumCPU++ }},
 		{"kernel state", func(s *VMSnapshot) { s.Hardware = nil }},
+		{"ACPI state", func(s *VMSnapshot) { s.ACPI = nil }},
 		{"extended CPU state", func(s *VMSnapshot) { s.CPU[0].Hardware = nil }},
 		{"UART state", func(s *VMSnapshot) { s.Config.SerialConsole = true }},
 		{"VSock", func(s *VMSnapshot) { s.Config.VSOCKPort = 1234 }},
@@ -98,6 +100,7 @@ func TestFailedSnapshotDoesNotReplaceExistingFile(t *testing.T) {
 
 func TestCheckpointExtendedStateRoundTripAndGzipIntegrity(t *testing.T) {
 	s := checkpointFixture()
+	s.ACPI = &ACPIState{PM1Status: 0x100, PM1Enable: 0x100, PM1Control: 0x2000}
 	s.CPU[0].Hardware.XSAVE = bytes.Repeat([]byte{0x12}, 4096)
 	s.CPU[0].Hardware.MSRs = []kvm.MSREntry{{Index: 0x174, Data: 7}}
 	var buf bytes.Buffer
@@ -117,6 +120,9 @@ func TestCheckpointExtendedStateRoundTripAndGzipIntegrity(t *testing.T) {
 	}
 	if out.CPU[0].Hardware.Regs.RAX != 42 || out.CPU[0].Hardware.MSRs[0].Data != 7 || !bytes.Equal(out.CPU[0].Hardware.XSAVE, s.CPU[0].Hardware.XSAVE) {
 		t.Fatal("extended CPU state did not round-trip")
+	}
+	if out.ACPI == nil || *out.ACPI != *s.ACPI {
+		t.Fatalf("ACPI state did not round-trip: got %+v want %+v", out.ACPI, s.ACPI)
 	}
 	broken := append([]byte(nil), buf.Bytes()...)
 	broken[len(broken)-8] ^= 0xff

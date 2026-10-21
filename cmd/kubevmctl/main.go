@@ -99,6 +99,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newBuildDiskCmd())
 	rootCmd.AddCommand(newProvisionDiskCmd())
 	rootCmd.AddCommand(newStopCmd())
+	rootCmd.AddCommand(newKillCmd())
 	rootCmd.AddCommand(newSaveCmd())
 	rootCmd.AddCommand(newRestoreCmd())
 	rootCmd.AddCommand(newSnapshotCmd())
@@ -570,7 +571,7 @@ func newListCmd() *cobra.Command {
 					uptime = 0
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", vm.UID, vm.State, ip,
-					(time.Duration(uptime)*time.Second).String(), baseDisk)
+					(time.Duration(uptime) * time.Second).String(), baseDisk)
 			}
 			return w.Flush()
 		},
@@ -980,15 +981,33 @@ func newBuildDiskCmd() *cobra.Command {
 }
 
 func newStopCmd() *cobra.Command {
+	return newStopModeCmd(false)
+}
+
+func newKillCmd() *cobra.Command {
+	return newStopModeCmd(true)
+}
+
+func newStopModeCmd(forceByDefault bool) *cobra.Command {
+	force := forceByDefault
+	use, short := "stop [uid]", "Request a graceful guest shutdown"
+	action := "stop"
+	if forceByDefault {
+		use, short, action = "kill [uid]", "Force stop a running VM", "shutdown"
+	}
 	cmd := &cobra.Command{
-		Use:   "stop [uid]",
-		Short: "Stop a running VM",
+		Use:   use,
+		Short: short,
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				uid = args[0]
 			}
-			resp, err := dialVM(socketPath, "shutdown", map[string]any{"uid": uid})
+			requestAction := action
+			if force {
+				requestAction = "shutdown"
+			}
+			resp, err := dialVM(socketPath, requestAction, map[string]any{"uid": uid})
 			if err != nil {
 				return err
 			}
@@ -1001,6 +1020,9 @@ func newStopCmd() *cobra.Command {
 			fmt.Printf("uid=%s\n", resp.UID)
 			return nil
 		},
+	}
+	if !forceByDefault {
+		cmd.Flags().BoolVar(&force, "force", false, "skip guest shutdown and immediately stop the VM")
 	}
 	return cmd
 }
@@ -1073,7 +1095,6 @@ func main() {
 		os.Exit(1)
 	}
 }
-
 
 func resolveSSHTarget(socketPath, target, user string) (string, error) {
 	host, _, err := resolveSSHConnection(socketPath, target)

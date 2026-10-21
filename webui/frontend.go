@@ -1365,11 +1365,14 @@ const frontendHTML = `<!doctype html>
 			setStatsHistoryVisible(visible);
 		}
 
-    async function stopVM(uid) {
-			if (!window.confirm('Stop virtual machine ' + uid + '? Any unsaved guest work may be lost.')) return;
-      statusEl.textContent = 'stopping ' + uid + '...';
-      await api('/api/v1/vms/stop?uid=' + encodeURIComponent(uid), { method: 'POST' });
-      statusEl.textContent = 'stopped ' + uid;
+    async function stopVM(uid, force = false) {
+			const message = force
+				? 'Force stop virtual machine ' + uid + '? Unsaved guest work may be lost.'
+				: 'Request a graceful shutdown of ' + uid + '? It will be force-stopped if the guest does not shut down within 30 seconds.';
+			if (!window.confirm(message)) return;
+      statusEl.textContent = (force ? 'force stopping ' : 'shutting down ') + uid + '...';
+      await api('/api/v1/vms/' + (force ? 'kill' : 'stop') + '?uid=' + encodeURIComponent(uid), { method: 'POST' });
+      statusEl.textContent = (force ? 'force stopped ' : 'stopped ') + uid;
       await refresh();
     }
 
@@ -1576,7 +1579,8 @@ const frontendHTML = `<!doctype html>
 			button(extra, 'Resume', 'resume', () => resumeVM(vm.uid));
 			button(extra, 'Save snapshot', 'save', () => saveVM(vm.uid));
 			button(extra, 'Restore snapshot', 'restore', () => restoreVM(vm.uid));
-			button(extra, 'Stop VM', 'stop', () => stopVM(vm.uid), 'danger');
+			button(extra, 'Shut down guest', 'stop', () => stopVM(vm.uid), 'danger');
+			button(extra, 'Force stop', 'force-stop', () => stopVM(vm.uid, true), 'danger');
 			more.appendChild(extra);
 			card.appendChild(more);
 			return card;

@@ -134,7 +134,8 @@ func Run(ctx context.Context, opts Options) error {
 			fmt.Fprintf(os.Stderr, "kube-vm: web frontend listening on http://%s\n", addr)
 			svc := webui.Service{
 				Start:               server.Start,
-				Stop:                server.Shutdown,
+				Stop:                server.GracefulShutdown,
+				ForceStop:           server.Shutdown,
 				Pause:               server.Pause,
 				PauseWithOptions:    server.PauseWithOptions,
 				Resume:              server.Resume,
@@ -674,6 +675,16 @@ func (s *vmServer) Shutdown(uid string) error {
 	return err
 }
 
+func (s *vmServer) GracefulShutdown(uid string) error {
+	s.mu.Lock()
+	vm, ok := s.vms[uid]
+	s.mu.Unlock()
+	if !ok || vm == nil {
+		return nil
+	}
+	return vm.GracefulShutdown(30 * time.Second)
+}
+
 func sortedPayloadKeys(payload map[string]any) []string {
 	keys := make([]string, 0, len(payload))
 	for k := range payload {
@@ -805,15 +816,15 @@ type nicStats struct {
 }
 
 type daemonStats struct {
-	State          string `json:"state"`
-	StartedAt      string `json:"started_at"`
-	UptimeSec      int64  `json:"uptime_sec"`
-	VMTotal        int    `json:"vm_total"`
+	State          string  `json:"state"`
+	StartedAt      string  `json:"started_at"`
+	UptimeSec      int64   `json:"uptime_sec"`
+	VMTotal        int     `json:"vm_total"`
 	HostCPUPct     float64 `json:"host_cpu_pct"`
-	RSSBytes       uint64 `json:"rss_bytes"`
-	GoRoutines     int    `json:"go_routines"`
-	HeapAllocBytes uint64 `json:"heap_alloc_bytes"`
-	HeapObjects    uint64 `json:"heap_objects"`
+	RSSBytes       uint64  `json:"rss_bytes"`
+	GoRoutines     int     `json:"go_routines"`
+	HeapAllocBytes uint64  `json:"heap_alloc_bytes"`
+	HeapObjects    uint64  `json:"heap_objects"`
 }
 
 func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
@@ -895,6 +906,63 @@ func (c *vmController) finishRun(err error) {
 
 func (c *vmController) Shutdown() error {
 	return c.shutdown(safeCloseVM)
+}
+
+func (c *vmController) GracefulShutdown(timeout time.Duration) error {
+	c.mu.Lock()
+	vm := c.vm
+	done := c.runDone
+	shuttingDown := c.shuttingDown
+	c.mu.Unlock()
+	if vm == nil {
+		return nil
+	}
+	if shuttingDown {
+		waitForControllerRun(done)
+		return nil
+	}
+	if err := vm.Resume(); err != nil {
+		if errors.Is(err, vmm.ErrVMClosed) {
+			waitForControllerRun(done)
+			return nil
+		}
+		return err
+	}
+	if err := vm.RequestPowerButton(); err != nil {
+		if errors.Is(err, vmm.ErrVMClosed) {
+			waitForControllerRun(done)
+			return nil
+		}
+		return err
+	}
+	return waitForGuestShutdown(done, timeout, func() error {
+		logVM(c.uid, "shutdown", "guest did not power off before timeout; forcing stop")
+		if err := c.Shutdown(); err != nil {
+			return err
+		}
+		waitForControllerRun(done)
+		return nil
+	})
+}
+
+func waitForControllerRun(done <-chan struct{}) {
+	if done != nil {
+		<-done
+	}
+}
+
+func waitForGuestShutdown(done <-chan struct{}, timeout time.Duration, force func() error) error {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return nil
+	case <-timer.C:
+		return force()
+	}
 }
 
 func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {

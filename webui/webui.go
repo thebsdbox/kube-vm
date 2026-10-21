@@ -22,6 +22,7 @@ import (
 type Service struct {
 	Start               func(uid string, payload map[string]any) (string, error)
 	Stop                func(uid string) error
+	ForceStop           func(uid string) error
 	Pause               func(uid string) error
 	PauseWithOptions    func(uid string, options control.PauseOptions) error
 	Resume              func(uid string) error
@@ -227,6 +228,31 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			return
 		}
 		if err := svc.Stop(uid); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": uid})
+	}))
+
+	mux.HandleFunc("/api/v1/vms/kill", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			return
+		}
+		uid := strings.TrimSpace(r.URL.Query().Get("uid"))
+		if uid == "" {
+			_ = r.ParseForm()
+			uid = strings.TrimSpace(r.FormValue("uid"))
+		}
+		if uid == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "uid is required"})
+			return
+		}
+		if svc.ForceStop == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "force stop is not available"})
+			return
+		}
+		if err := svc.ForceStop(uid); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}

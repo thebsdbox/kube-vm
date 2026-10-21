@@ -96,6 +96,10 @@ type pauseOptionsHandler interface {
 	PauseWithOptions(uid string, options PauseOptions) error
 }
 
+type gracefulShutdownHandler interface {
+	GracefulShutdown(uid string) error
+}
+
 // VMSummary describes a running VM instance.
 type VMSummary struct {
 	UID       string `json:"uid"`
@@ -115,33 +119,33 @@ type VMNIC struct {
 }
 
 type VMDetails struct {
-	UID          string              `json:"uid,omitempty"`
-	State        string              `json:"state,omitempty"`
-	StartedAt    string              `json:"started_at,omitempty"`
-	UptimeSec    int64               `json:"uptime_sec,omitempty"`
-	MemMiB       int                 `json:"mem_mib,omitempty"`
-	NumCPU       int                 `json:"num_cpu,omitempty"`
-	Firmware     string              `json:"firmware,omitempty"`
-	Kernel       string              `json:"kernel,omitempty"`
-	Initrd       string              `json:"initrd,omitempty"`
-	ISO          string              `json:"iso,omitempty"`
-	Cmdline      string              `json:"cmdline,omitempty"`
-	Tap          string              `json:"tap,omitempty"`
-	NAT          bool                `json:"nat,omitempty"`
-	VhostNet     bool                `json:"vhost_net,omitempty"`
-	NATSubnet    string              `json:"nat_subnet,omitempty"`
-	NATGateway   string              `json:"nat_gateway,omitempty"`
-	NATGuestIP   string              `json:"nat_guest_ip,omitempty"`
-	SSHPrivateKey string            `json:"ssh_private_key,omitempty"`
-	SSHPublicKey  string            `json:"ssh_public_key,omitempty"`
-	SSHUser       string            `json:"ssh_user,omitempty"`
-	Block        []string            `json:"block,omitempty"`
-	HostMemBytes uint64              `json:"host_mem_bytes,omitempty"`
-	HostCPUSec   float64             `json:"host_cpu_sec,omitempty"`
-	HostCPUPct   float64             `json:"host_cpu_pct,omitempty"`
-	LastError    string              `json:"last_error,omitempty"`
-	NICs         []VMNIC             `json:"nics,omitempty"`
-	Storage      []virtio.BlockStats `json:"storage,omitempty"`
+	UID           string              `json:"uid,omitempty"`
+	State         string              `json:"state,omitempty"`
+	StartedAt     string              `json:"started_at,omitempty"`
+	UptimeSec     int64               `json:"uptime_sec,omitempty"`
+	MemMiB        int                 `json:"mem_mib,omitempty"`
+	NumCPU        int                 `json:"num_cpu,omitempty"`
+	Firmware      string              `json:"firmware,omitempty"`
+	Kernel        string              `json:"kernel,omitempty"`
+	Initrd        string              `json:"initrd,omitempty"`
+	ISO           string              `json:"iso,omitempty"`
+	Cmdline       string              `json:"cmdline,omitempty"`
+	Tap           string              `json:"tap,omitempty"`
+	NAT           bool                `json:"nat,omitempty"`
+	VhostNet      bool                `json:"vhost_net,omitempty"`
+	NATSubnet     string              `json:"nat_subnet,omitempty"`
+	NATGateway    string              `json:"nat_gateway,omitempty"`
+	NATGuestIP    string              `json:"nat_guest_ip,omitempty"`
+	SSHPrivateKey string              `json:"ssh_private_key,omitempty"`
+	SSHPublicKey  string              `json:"ssh_public_key,omitempty"`
+	SSHUser       string              `json:"ssh_user,omitempty"`
+	Block         []string            `json:"block,omitempty"`
+	HostMemBytes  uint64              `json:"host_mem_bytes,omitempty"`
+	HostCPUSec    float64             `json:"host_cpu_sec,omitempty"`
+	HostCPUPct    float64             `json:"host_cpu_pct,omitempty"`
+	LastError     string              `json:"last_error,omitempty"`
+	NICs          []VMNIC             `json:"nics,omitempty"`
+	Storage       []virtio.BlockStats `json:"storage,omitempty"`
 }
 
 // Request is a JSON request sent over the control socket.
@@ -329,11 +333,23 @@ func handleRequest(req Request, handler Handler) Response {
 		}
 		return Response{OK: true, UID: uid, State: handler.Status(uid), Message: "vm state restored"}
 
-	case "shutdown":
+	case "stop":
+		var err error
+		if h, ok := handler.(gracefulShutdownHandler); ok {
+			err = h.GracefulShutdown(uid)
+		} else {
+			err = handler.Shutdown(uid)
+		}
+		if err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		return Response{OK: true, UID: uid, State: "stopped", Message: "vm graceful shutdown requested"}
+
+	case "shutdown", "kill":
 		if err := handler.Shutdown(uid); err != nil {
 			return Response{OK: false, Error: err.Error()}
 		}
-		return Response{OK: true, UID: uid, State: "stopped", Message: "vm shutdown requested"}
+		return Response{OK: true, UID: uid, State: "stopped", Message: "vm force stop requested"}
 
 	default:
 		return Response{OK: false, Error: fmt.Sprintf("unknown action %q", req.Action)}

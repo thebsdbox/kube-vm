@@ -157,6 +157,19 @@ func CreateIRQChip(vm *VM) error {
 	return nil
 }
 
+// SetIRQLine asserts or deasserts an interrupt-controller input.
+func SetIRQLine(vm *VM, irq uint32, level uint32) error {
+	line := struct {
+		IRQ   uint32
+		Level uint32
+	}{IRQ: irq, Level: level}
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, vm.Fd(), kIRQLine, uintptr(unsafe.Pointer(&line)))
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
 // IRQFD "allows setting an eventfd to directly trigger a guest interrupt. IRQFDConfig.Fd
 // specifies the file descriptor to use as the eventfd and IRQFDConfig.GSI specifies the
 // irqchip pin toggled by this event. When an event is triggered on the eventfd, an

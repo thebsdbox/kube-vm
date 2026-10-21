@@ -108,6 +108,8 @@ type VM struct {
 	cpu           []*vcpu
 	mmio          *mmio.Bus
 	serial        *serialDevice
+	acpi          *acpiPM
+	powerOff      atomic.Bool
 	irqf          map[int]int // irq:fd
 	pciConfigMu   sync.Mutex
 	pciConfigAddr uint32
@@ -369,6 +371,7 @@ func New(cfg Config) (*VM, error) {
 		fd:             vm,
 		cpu:            cpu,
 		mem:            mem,
+		acpi:           newACPIPM(vm),
 		irqf:           make(map[int]int),
 		doneC:          make(chan struct{}),
 		snapshotConfig: cfg.SnapshotConfig,
@@ -590,6 +593,9 @@ func (m *VM) Run(ctx context.Context) error {
 				}
 				if err := m.handleIO(xd, c.mm[dataStart:dataStart+dataLen]); err != nil {
 					return fmt.Errorf("vcpu io: %w", err)
+				}
+				if m.powerOff.Load() {
+					return nil
 				}
 				pendingIO = true
 				if err := ctx.Err(); err != nil {
@@ -836,6 +842,19 @@ func (m *VM) Close() error {
 	return nil
 }
 
+// RequestPowerButton delivers a virtual ACPI power-button event to the guest.
+func (m *VM) RequestPowerButton() error {
+	if m == nil {
+		return ErrVMClosed
+	}
+	m.snapshotMu.Lock()
+	defer m.snapshotMu.Unlock()
+	if isShutdown(m.doneC) || m.acpi == nil {
+		return ErrVMClosed
+	}
+	return m.acpi.pressPowerButton()
+}
+
 func isShutdown(ch <-chan struct{}) bool {
 	select {
 	case <-ch:
@@ -905,6 +924,7 @@ type VMSnapshot struct {
 	Storage       []mmio.StorageState
 	Serial        *SerialState
 	PCIConfigAddr uint32
+	ACPI          *ACPIState
 }
 
 // ReadSnapshot decodes a snapshot file, transparently supporting both legacy

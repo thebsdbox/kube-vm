@@ -17,7 +17,7 @@ import (
 	"kube-vm/vmm/arch"
 )
 
-const SnapshotVersion = 3
+const SnapshotVersion = 4
 
 func (m *VM) memoryAt(addr uint64, size int) ([]byte, error) {
 	if isShutdown(m.doneC) {
@@ -51,7 +51,7 @@ func (s *VMSnapshot) ValidateRestore() error {
 		return errors.New("invalid VM snapshot")
 	}
 	if s.Version != SnapshotVersion {
-		return fmt.Errorf("snapshot version %d cannot be resumed safely; create a new version %d checkpoint (old snapshots omit CPU/device/disk state)", s.Version, SnapshotVersion)
+		return fmt.Errorf("snapshot version %d cannot be resumed safely; create a new version %d checkpoint (older snapshots omit hardware state required for safe restore)", s.Version, SnapshotVersion)
 	}
 	if s.Architecture != runtime.GOARCH {
 		return fmt.Errorf("snapshot architecture %q does not match %q", s.Architecture, runtime.GOARCH)
@@ -64,6 +64,9 @@ func (s *VMSnapshot) ValidateRestore() error {
 	}
 	if s.Hardware == nil {
 		return errors.New("snapshot is missing interrupt-controller/timer state")
+	}
+	if s.ACPI == nil {
+		return errors.New("snapshot is missing ACPI power-management state")
 	}
 	for i, cpu := range s.CPU {
 		if cpu.Hardware == nil {
@@ -194,6 +197,8 @@ func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
 	m.pciConfigMu.Lock()
 	state.PCIConfigAddr = m.pciConfigAddr
 	m.pciConfigMu.Unlock()
+	acpiState := m.acpi.snapshot()
+	state.ACPI = &acpiState
 	return state, state.ValidateRestore()
 }
 
@@ -309,5 +314,8 @@ func (m *VM) restoreSnapshot(state *VMSnapshot) error {
 	m.pciConfigMu.Lock()
 	m.pciConfigAddr = state.PCIConfigAddr
 	m.pciConfigMu.Unlock()
+	if err := m.acpi.restore(*state.ACPI); err != nil {
+		return fmt.Errorf("restore ACPI state: %w", err)
+	}
 	return m.resume()
 }
