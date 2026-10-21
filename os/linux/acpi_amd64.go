@@ -11,7 +11,6 @@ const (
 	acpiRSDPAddr = 0x000e0000
 	acpiRSDTAddr = 0x000e0100
 	acpiFADTAddr = 0x000e0200
-	acpiMADTAddr = 0x000e0300
 	acpiDSDTAddr = 0x000e1000
 
 	acpiPM1EventPort   = 0x0400
@@ -19,17 +18,12 @@ const (
 	acpiSCIIRQ         = 9
 )
 
-func installACPITables(mem []byte, numCPU int) error {
-	if numCPU < 1 || numCPU > 255 {
-		return fmt.Errorf("invalid CPU count for ACPI MADT: %d", numCPU)
-	}
+func installACPITables(mem []byte) error {
 	rsdp := buildRSDP(acpiRSDTAddr)
-	rsdtBody := make([]byte, 8)
+	rsdtBody := make([]byte, 4)
 	binary.LittleEndian.PutUint32(rsdtBody, acpiFADTAddr)
-	binary.LittleEndian.PutUint32(rsdtBody[4:], acpiMADTAddr)
 	rsdt := buildACPITable("RSDT", rsdtBody)
 	fadt := buildFADT(acpiDSDTAddr)
-	madt := buildMADT(numCPU)
 	dsdt := buildDSDT()
 	tables := []struct {
 		addr  int
@@ -38,7 +32,6 @@ func installACPITables(mem []byte, numCPU int) error {
 		{acpiRSDPAddr, rsdp},
 		{acpiRSDTAddr, rsdt},
 		{acpiFADTAddr, fadt},
-		{acpiMADTAddr, madt},
 		{acpiDSDTAddr, dsdt},
 	}
 	for _, table := range tables {
@@ -48,39 +41,6 @@ func installACPITables(mem []byte, numCPU int) error {
 		copy(mem[table.addr:], table.bytes)
 	}
 	return nil
-}
-
-func buildMADT(numCPU int) []byte {
-	const (
-		madtHeaderLen = 8
-		lapicLen      = 8
-		ioapicLen     = 12
-		overrideLen   = 10
-	)
-	body := make([]byte, madtHeaderLen+numCPU*lapicLen+ioapicLen+overrideLen)
-	binary.LittleEndian.PutUint32(body[0:4], defaultLAPICAddr)
-	binary.LittleEndian.PutUint32(body[4:8], 1) // PCAT_COMPAT
-	offset := madtHeaderLen
-	for cpu := 0; cpu < numCPU; cpu++ {
-		body[offset] = 0 // Processor Local APIC
-		body[offset+1] = lapicLen
-		body[offset+2] = byte(cpu)
-		body[offset+3] = byte(cpu)
-		binary.LittleEndian.PutUint32(body[offset+4:offset+8], 1)
-		offset += lapicLen
-	}
-	body[offset] = 1 // I/O APIC
-	body[offset+1] = ioapicLen
-	body[offset+2] = 0
-	binary.LittleEndian.PutUint32(body[offset+4:offset+8], defaultIOAPICAddr)
-	binary.LittleEndian.PutUint32(body[offset+8:offset+12], 0)
-	offset += ioapicLen
-	body[offset] = 2 // Interrupt Source Override
-	body[offset+1] = overrideLen
-	body[offset+2] = 0                                        // ISA bus
-	body[offset+3] = 0                                        // IRQ0
-	binary.LittleEndian.PutUint32(body[offset+4:offset+8], 2) // GSI2
-	return buildACPITable("APIC", body)
 }
 
 func buildRSDP(rsdtAddr uint32) []byte {

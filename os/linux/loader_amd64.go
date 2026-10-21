@@ -170,7 +170,7 @@ func (l *Loader) LoadMemory(info vmm.VMInfo, mem []byte) error {
 	if err := installMPTable(mem, info.NumCPU); err != nil {
 		return fmt.Errorf("install mptable: %w", err)
 	}
-	if err := installACPITables(mem, info.NumCPU); err != nil {
+	if err := installACPITables(mem); err != nil {
 		return fmt.Errorf("install ACPI tables: %w", err)
 	}
 	params.AcpiRsdpAddr = acpiRSDPAddr
