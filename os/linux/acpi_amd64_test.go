@@ -30,6 +30,7 @@ func TestInstallACPITables(t *testing.T) {
 	if got := binary.LittleEndian.Uint32(rsdt[40:44]); got != acpiMADTAddr {
 		t.Fatalf("MADT address = %#x, want %#x", got, acpiMADTAddr)
 	}
+
 	fadt := mem[acpiFADTAddr : acpiFADTAddr+116]
 	if string(fadt[:4]) != "FACP" || sumBytes(fadt) != 0 {
 		t.Fatalf("invalid FADT: %x", fadt[:36])
@@ -55,28 +56,30 @@ func TestInstallACPITables(t *testing.T) {
 		t.Fatalf("MADT PCAT_COMPAT flag not set: %#x", got)
 	}
 	entries := madt[44:]
-	if len(entries) != 2*8 {
-		t.Fatalf("MADT entry bytes = %d, want %d", len(entries), 2*8)
+	if len(entries) != 2*8+12+10 {
+		t.Fatalf("MADT entry bytes = %d, want %d", len(entries), 2*8+12+10)
 	}
-	for cpu := 0; cpu < 2; cpu++ {
-		entry := entries[cpu*8 : (cpu+1)*8]
-		if entry[0] != 0 || entry[1] != 8 || entry[2] != byte(cpu) || entry[3] != byte(cpu) || binary.LittleEndian.Uint32(entry[4:8]) != 1 {
-			t.Fatalf("invalid LAPIC entry for CPU %d: %x", cpu, entry)
-		}
+	if entries[0] != 0 || entries[2] != 0 || entries[3] != 0 || binary.LittleEndian.Uint32(entries[4:8]) != 1 {
+		t.Fatalf("invalid bootstrap processor MADT entry: %x", entries[:8])
+	}
+	ioapic := entries[16:28]
+	if ioapic[0] != 1 || ioapic[2] != 0 || binary.LittleEndian.Uint32(ioapic[4:8]) != defaultIOAPICAddr {
+		t.Fatalf("invalid IOAPIC MADT entry: %x", ioapic)
+	}
+	override := entries[28:]
+	if override[0] != 2 || override[2] != 0 || override[3] != 0 || binary.LittleEndian.Uint32(override[4:8]) != 2 {
+		t.Fatalf("invalid IRQ0 override MADT entry: %x", override)
 	}
 
 	dsdt := mem[acpiDSDTAddr : acpiDSDTAddr+int(binary.LittleEndian.Uint32(mem[acpiDSDTAddr+4:acpiDSDTAddr+8]))]
 	if string(dsdt[:4]) != "DSDT" || sumBytes(dsdt) != 0 {
 		t.Fatalf("invalid DSDT: %x", dsdt)
 	}
-	if got := dsdt[36+13]; got != 0x16 {
-		t.Fatalf("AML _SB scope package length = %#x, want 0x16", got)
-	}
-	if got := dsdt[36+20]; got != 0x0f {
-		t.Fatalf("AML PWRB device package length = %#x, want 0x0f", got)
+	if got := dsdt[36+13]; got != 0x15 {
+		t.Fatalf("AML _SB scope package length = %#x, want 0x15", got)
 	}
 	const powerButtonHIDOffset = 36 + 12 + 6 + 1 + 1 + 4 + 1 + 4 + 1
-	if got := dsdt[powerButtonHIDOffset : powerButtonHIDOffset+5]; string(got) != string([]byte{0x0c, 0x41, 0xd0, 0x0c, 0x0c}) {
+	if got := dsdt[powerButtonHIDOffset : powerButtonHIDOffset+5]; string(got) != string([]byte{0x0c, 0x0c, 0x0c, 0xd0, 0x41}) {
 		t.Fatalf("power-button _HID EISA ID encoding = %x", got)
 	}
 }

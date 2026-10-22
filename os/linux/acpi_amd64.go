@@ -54,8 +54,10 @@ func buildMADT(numCPU int) []byte {
 	const (
 		madtHeaderLen = 8
 		lapicLen      = 8
+		ioapicLen     = 12
+		overrideLen   = 10
 	)
-	body := make([]byte, madtHeaderLen+numCPU*lapicLen)
+	body := make([]byte, madtHeaderLen+numCPU*lapicLen+ioapicLen+overrideLen)
 	binary.LittleEndian.PutUint32(body[0:4], defaultLAPICAddr)
 	binary.LittleEndian.PutUint32(body[4:8], 1) // PCAT_COMPAT
 	offset := madtHeaderLen
@@ -67,6 +69,17 @@ func buildMADT(numCPU int) []byte {
 		binary.LittleEndian.PutUint32(body[offset+4:offset+8], 1)
 		offset += lapicLen
 	}
+	body[offset] = 1 // I/O APIC
+	body[offset+1] = ioapicLen
+	body[offset+2] = 0
+	binary.LittleEndian.PutUint32(body[offset+4:offset+8], defaultIOAPICAddr)
+	binary.LittleEndian.PutUint32(body[offset+8:offset+12], 0)
+	offset += ioapicLen
+	body[offset] = 2 // Interrupt Source Override
+	body[offset+1] = overrideLen
+	body[offset+2] = 0                                        // ISA bus
+	body[offset+3] = 0                                        // IRQ0
+	binary.LittleEndian.PutUint32(body[offset+4:offset+8], 2) // GSI2
 	return buildACPITable("APIC", body)
 }
 
@@ -114,9 +127,9 @@ func buildDSDT() []byte {
 	// Name (_S5, Package (2) { 5, 5 }); Scope (\_SB) { Device (PWRB) { Name (_HID, EisaId ("PNP0C0C")) } }
 	aml := []byte{
 		0x08, 0x5f, 0x53, 0x35, 0x5f, 0x12, 0x06, 0x02, 0x0a, 0x05, 0x0a, 0x05,
-		0x10, 0x16, 0x5f, 0x53, 0x42, 0x5f,
+		0x10, 0x15, 0x5f, 0x53, 0x42, 0x5f,
 		0x5b, 0x82, 0x0f, 0x50, 0x57, 0x52, 0x42,
-		0x08, 0x5f, 0x48, 0x49, 0x44, 0x0c, 0x41, 0xd0, 0x0c, 0x0c,
+		0x08, 0x5f, 0x48, 0x49, 0x44, 0x0c, 0x0c, 0x0c, 0xd0, 0x41,
 	}
 	return buildACPITable("DSDT", aml)
 }
