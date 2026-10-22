@@ -98,6 +98,8 @@ func TestFailedSnapshotDoesNotReplaceExistingFile(t *testing.T) {
 
 func TestCheckpointExtendedStateRoundTripAndGzipIntegrity(t *testing.T) {
 	s := checkpointFixture()
+	s.Config.SerialConsole = true
+	s.Serial = &SerialState{FCR: serialFCREnable}
 	s.CPU[0].Hardware.XSAVE = bytes.Repeat([]byte{0x12}, 4096)
 	s.CPU[0].Hardware.MSRs = []kvm.MSREntry{{Index: 0x174, Data: 7}}
 	var buf bytes.Buffer
@@ -117,6 +119,9 @@ func TestCheckpointExtendedStateRoundTripAndGzipIntegrity(t *testing.T) {
 	}
 	if out.CPU[0].Hardware.Regs.RAX != 42 || out.CPU[0].Hardware.MSRs[0].Data != 7 || !bytes.Equal(out.CPU[0].Hardware.XSAVE, s.CPU[0].Hardware.XSAVE) {
 		t.Fatal("extended CPU state did not round-trip")
+	}
+	if out.Serial == nil || out.Serial.FCR != serialFCREnable {
+		t.Fatal("UART FIFO state did not round-trip")
 	}
 	broken := append([]byte(nil), buf.Bytes()...)
 	broken[len(broken)-8] ^= 0xff
