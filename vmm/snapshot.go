@@ -41,7 +41,7 @@ func (m *VM) memoryAt(addr uint64, size int) ([]byte, error) {
 
 // SerialState contains UART registers, not host descriptors or connections.
 type SerialState struct {
-	IER, LCR, MCR, SCR, DLL, DLM byte
+	IER, LCR, MCR, SCR, DLL, DLM, FCR byte
 }
 
 // ValidateRestore deliberately rejects older partial snapshots. They can still
@@ -188,7 +188,10 @@ func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
 	if m.serial != nil {
 		m.serial.mu.Lock()
 		d := m.serial
-		state.Serial = &SerialState{d.ier, d.lcr, d.mcr, d.scr, d.dll, d.dlm}
+		state.Serial = &SerialState{
+			IER: d.ier, LCR: d.lcr, MCR: d.mcr, SCR: d.scr,
+			DLL: d.dll, DLM: d.dlm, FCR: d.fcr,
+		}
 		m.serial.mu.Unlock()
 	}
 	m.pciConfigMu.Lock()
@@ -304,6 +307,7 @@ func (m *VM) restoreSnapshot(state *VMSnapshot) error {
 		m.serial.mu.Lock()
 		m.serial.ier, m.serial.lcr, m.serial.mcr = s.IER, s.LCR, s.MCR
 		m.serial.scr, m.serial.dll, m.serial.dlm = s.SCR, s.DLL, s.DLM
+		m.serial.fcr = s.FCR & serialFCREnable
 		m.serial.mu.Unlock()
 	}
 	m.pciConfigMu.Lock()

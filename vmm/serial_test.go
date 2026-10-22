@@ -32,6 +32,42 @@ func TestSerialDeviceReportsTransmitReady(t *testing.T) {
 	}
 }
 
+func TestSerialDeviceFIFO(t *testing.T) {
+	var out bytes.Buffer
+	dev := newSerialDevice(nil, &out)
+	iir := []byte{0}
+	if err := dev.read(serialCOM1Base+2, 1, iir); err != nil {
+		t.Fatal(err)
+	}
+	if iir[0] != serialIIRNoPending {
+		t.Fatalf("disabled fifo IIR = %#x", iir[0])
+	}
+	if err := dev.write(serialCOM1Base+2, 1, []byte{0x07}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.read(serialCOM1Base+2, 1, iir); err != nil {
+		t.Fatal(err)
+	}
+	if want := byte(serialIIRNoPending | serialIIRFIFOReady); iir[0] != want {
+		t.Fatalf("enabled fifo IIR = %#x, want %#x", iir[0], want)
+	}
+	if err := dev.write(serialCOM1Base, 1, []byte("boot")); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "boot" {
+		t.Fatalf("fifo transmit = %q", out.String())
+	}
+	if err := dev.write(serialCOM1Base+2, 1, []byte{0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dev.read(serialCOM1Base+2, 1, iir); err != nil {
+		t.Fatal(err)
+	}
+	if iir[0] != serialIIRNoPending {
+		t.Fatalf("disabled fifo IIR = %#x", iir[0])
+	}
+}
+
 func TestSerialDeviceStoresLineControl(t *testing.T) {
 	dev := newSerialDevice(nil, nil)
 	if err := dev.write(serialCOM1Base+3, 1, []byte{0x83}); err != nil {

@@ -17,6 +17,9 @@ const (
 	serialLSRDataReady = 1 << 0
 	serialLSRTHRE      = 1 << 5
 	serialLSRTEMT      = 1 << 6
+	serialFCREnable    = 1 << 0
+	serialIIRNoPending = 1 << 0
+	serialIIRFIFOReady = 3 << 6
 )
 
 type serialDevice struct {
@@ -29,6 +32,7 @@ type serialDevice struct {
 	scr byte
 	dll byte
 	dlm byte
+	fcr byte
 }
 
 func newSerialDevice(in io.Reader, out io.Writer) *serialDevice {
@@ -85,7 +89,10 @@ func (d *serialDevice) readRegister(port uint16) (byte, error) {
 		}
 		return d.ier, nil
 	case 2:
-		return 0x01, nil
+		if d.fcr&serialFCREnable != 0 {
+			return serialIIRNoPending | serialIIRFIFOReady, nil
+		}
+		return serialIIRNoPending, nil
 	case 3:
 		return d.lcr, nil
 	case 4:
@@ -122,6 +129,9 @@ func (d *serialDevice) writeRegister(port uint16, value byte) error {
 			return nil
 		}
 		d.ier = value
+		return nil
+	case 2:
+		d.fcr = value & serialFCREnable
 		return nil
 	case 3:
 		d.lcr = value
