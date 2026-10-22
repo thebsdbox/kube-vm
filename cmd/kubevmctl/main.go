@@ -537,7 +537,7 @@ func templateSummary(payload any) string {
 func newListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List running VMs",
+		Short: "List VMs and their current state",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			resp, err := controlDial(socketPath, "list", nil)
@@ -551,7 +551,7 @@ func newListCmd() *cobra.Command {
 				return fmt.Errorf("control request failed")
 			}
 			if len(resp.VMs) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "no running VMs")
+				fmt.Fprintln(cmd.OutOrStdout(), "no VMs")
 				return nil
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
@@ -675,7 +675,7 @@ func newStatusCmd() *cobra.Command {
 				}
 				return fmt.Errorf("control request failed")
 			}
-			fmt.Printf("uid=%s\nstate=%s\n", resp.UID, resp.State)
+			fmt.Fprintf(cmd.OutOrStdout(), "uid=%s\nstate=%s\n", resp.UID, resp.State)
 			return nil
 		},
 	}

@@ -1041,6 +1041,16 @@ func (m *VM) pause() error {
 	return nil
 }
 
+// IsPaused reports the current CPU pause state, including network-triggered resumes.
+func (m *VM) IsPaused() bool {
+	if m == nil {
+		return false
+	}
+	m.pauseMu.Lock()
+	defer m.pauseMu.Unlock()
+	return m.paused
+}
+
 func (m *VM) Resume() error {
 	if m == nil {
 		return ErrVMClosed

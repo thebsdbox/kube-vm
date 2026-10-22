@@ -381,6 +381,19 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.ok(!text(card).includes('CPU seconds')); // Detailed metrics stay out of cards.
 	let buttons = rows.querySelectorAll('button');
 	assert.deepEqual(buttons.map(button => button.getAttribute('data-action')), ['console', 'statistics', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop']);
+	for (const state of ['running', 'paused', 'stopped', 'unknown']) {
+		const stateCard = createVMCard({...vm, state});
+		const badge = stateCard.children[0].children[1];
+		assert.equal(badge.textContent, state);
+		assert.equal(badge.className, 'state ' + state);
+		const stateButtons = stateCard.querySelectorAll('button');
+		assert.equal(stateButtons.find(el => el.getAttribute('data-action') === 'resume').disabled, state !== 'paused');
+		if (state === 'stopped') {
+			for (const button of stateButtons) {
+				assert.equal(button.disabled, button.getAttribute('data-action') !== 'statistics');
+			}
+		}
+	}
 	const findWake = () => rows.querySelectorAll('[data-vm]').find(el => el.getAttribute('data-action') === 'wake-on-network');
 	const clickPause = async action => {
 		await rows.querySelectorAll('button').find(el => el.getAttribute('data-action') === action).events.click();

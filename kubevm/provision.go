@@ -131,8 +131,20 @@ func withoutProvision(payload map[string]any) map[string]any {
 func (s *vmServer) reserveStart(uid string) (func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, exists := s.vms[uid]; exists || s.starting[uid] {
+	if s.starting[uid] {
 		return nil, errors.New("vm: uid already exists")
+	}
+	if vm, exists := s.vms[uid]; exists {
+		if vm == nil || !vm.isClosed() {
+			return nil, errors.New("vm: uid already exists")
+		}
+		if vm.runDone != nil {
+			select {
+			case <-vm.runDone:
+			default:
+				return nil, errors.New("vm: previous instance is still stopping")
+			}
+		}
 	}
 	if s.starting == nil {
 		s.starting = make(map[string]bool)

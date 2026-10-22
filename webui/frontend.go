@@ -103,8 +103,10 @@ const frontendHTML = `<!doctype html>
     .mono { font-family: "IBM Plex Mono", monospace; }
     .state { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; }
     .running { background: #ddf1e2; color: var(--ok); }
+    .paused { background: #fff0cc; color: #805600; }
     .stopped { background: #f8e1e1; color: var(--stop); }
 	body.dark .running { background: #183528; }
+	body.dark .paused { background: #3d3218; color: #ffd580; }
 	body.dark .stopped { background: #3d1d21; }
 	.console { width: 100%; min-height: 260px; background: #101410; border-radius: 10px; border: 1px solid #2a352a; padding: 8px; overflow: hidden; }
 	.console-shell { width: 100%; height: 300px; }
@@ -1515,7 +1517,8 @@ const frontendHTML = `<!doctype html>
 			const card = uiElement('article', 'vm-card');
 			const heading = uiElement('div', 'card-heading');
 			heading.appendChild(uiElement('h3', 'mono', vm.uid));
-			heading.appendChild(uiElement('span', 'state ' + (vm.state === 'running' ? 'running' : 'stopped'), vm.state || 'unknown'));
+			const state = ['running', 'paused', 'stopped'].includes(vm.state) ? vm.state : 'unknown';
+			heading.appendChild(uiElement('span', 'state ' + state, state));
 			card.appendChild(heading);
 			const resources = uiElement('div', 'vm-resources');
 			for (const label of [(vm.num_cpu || 0) + ' vCPU', fmtBytes(Number(vm.mem_mib || 0) * 1024 * 1024) + ' RAM', fmtUptime(vm.uptime_sec)]) {
@@ -1527,6 +1530,7 @@ const frontendHTML = `<!doctype html>
 			function button(parent, label, name, callback, className) {
 				const node = uiElement('button', className || 'ghost', label);
 				node.type = 'button';
+				node.disabled = vm.state === 'stopped' && !['statistics', 'network'].includes(name);
 				node.setAttribute('data-vm', vm.uid);
 				node.setAttribute('data-action', name);
 				node.setAttribute('aria-label', label + ' · ' + vm.uid);
@@ -1573,7 +1577,7 @@ const frontendHTML = `<!doctype html>
 			more.appendChild(wakeLabel);
 			button(extra, 'Pause', 'pause', () => pauseVM(vm.uid, false, networkWakeVMs.has(vm.uid))).title = 'Stop CPUs and retain RAM in memory';
 			button(extra, 'Pause to disk', 'pause-to-disk', () => pauseVM(vm.uid, true, networkWakeVMs.has(vm.uid))).title = 'Stop CPUs, spill RAM to a private disk file, and release resident pages';
-			button(extra, 'Resume', 'resume', () => resumeVM(vm.uid));
+			button(extra, 'Resume', 'resume', () => resumeVM(vm.uid)).disabled = vm.state !== 'paused';
 			button(extra, 'Save snapshot', 'save', () => saveVM(vm.uid));
 			button(extra, 'Restore snapshot', 'restore', () => restoreVM(vm.uid));
 			button(extra, 'Stop VM', 'stop', () => stopVM(vm.uid), 'danger');
@@ -1639,8 +1643,8 @@ const frontendHTML = `<!doctype html>
 			updateHistorySources();
       showCards(body.daemon || {});
       showRows(body.vms || []);
-			const count = dashboardVMs.filter(vm => vm.state === 'running').length;
-			document.getElementById('fleet-summary').textContent = count + ' running · ' + dashboardVMs.length + ' machines · Updated ' + new Date().toLocaleTimeString();
+			const counts = ['running', 'paused', 'stopped'].map(state => dashboardVMs.filter(vm => vm.state === state).length + ' ' + state);
+			document.getElementById('fleet-summary').textContent = counts.join(' · ') + ' · ' + dashboardVMs.length + ' machines · Updated ' + new Date().toLocaleTimeString();
 			if (document.getElementById('statistics-panel').open) renderVMStatistics();
 			renderStatsHistory();
     }

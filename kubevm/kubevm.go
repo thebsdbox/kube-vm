@@ -244,13 +244,22 @@ func (s *vmServer) Status(uid string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if uid == "" {
-		if len(s.vms) == 0 {
-			return "stopped"
+		state := "stopped"
+		for _, vm := range s.vms {
+			if vm == nil {
+				continue
+			}
+			switch vm.Status() {
+			case "running":
+				return "running"
+			case "paused":
+				state = "paused"
+			}
 		}
-		return "running"
+		return state
 	}
-	if vm, ok := s.vms[uid]; ok && vm != nil && vm.vm != nil {
-		return "running"
+	if vm := s.vms[uid]; vm != nil {
+		return vm.Status()
 	}
 	return "stopped"
 }
@@ -545,14 +554,6 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		defer close(vmc.runDone)
 		defer func() {
 			logVM(uid, "cleanup", "run goroutine cleanup begin")
-			if vmc.isClosed() {
-				s.mu.Lock()
-				if s.vms[uid] == vmc {
-					delete(s.vms, uid)
-				}
-				s.mu.Unlock()
-				logVM(uid, "cleanup", "removed from server registry")
-			}
 			_ = consoleSession.Close()
 			if err := os.Remove(consolePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 				fmt.Fprintf(os.Stderr, "kube-vm: remove console socket %s: %v\n", consolePath, err)
@@ -665,12 +666,6 @@ func (s *vmServer) Shutdown(uid string) error {
 		logVM(uid, "shutdown", "shutdown completed")
 	}
 
-	if err == nil && vm.isClosed() {
-		s.mu.Lock()
-		delete(s.vms, uid)
-		s.mu.Unlock()
-	}
-
 	return err
 }
 
@@ -734,6 +729,7 @@ type vmController struct {
 	cancel         context.CancelFunc
 	uid            string
 	startedAt      time.Time
+	stoppedAt      time.Time
 	memMiB         int
 	numCPU         int
 	firmware       string
@@ -866,8 +862,15 @@ func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 func (c *vmController) Status() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.stateLocked()
+}
+
+func (c *vmController) stateLocked() string {
 	if c.vm == nil {
 		return "stopped"
+	}
+	if c.vm.IsPaused() {
+		return "paused"
 	}
 	return "running"
 }
@@ -899,6 +902,10 @@ func (c *vmController) Shutdown() error {
 
 func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	c.mu.Lock()
+	if c.vm == nil && !c.stoppedAt.IsZero() {
+		c.mu.Unlock()
+		return nil
+	}
 	if c.shuttingDown {
 		c.mu.Unlock()
 		logVM(c.uid, "shutdown", "already shutting down")
@@ -944,6 +951,7 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	c.shuttingDown = false
 	if err == nil {
 		c.vm = nil
+		c.stoppedAt = time.Now()
 		logVM(c.uid, "shutdown", "controller shutdown complete")
 	} else {
 		c.lastError = err.Error()
@@ -974,7 +982,7 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 
 	out := vmStats{
 		UID:           c.uid,
-		State:         "stopped",
+		State:         c.stateLocked(),
 		MemMiB:        c.memMiB,
 		NumCPU:        c.numCPU,
 		Firmware:      c.firmware,
@@ -995,6 +1003,9 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 		HostCPUSec:    c.hostCPUSec,
 		HostCPUPct:    c.hostCPUPercent,
 		LastError:     c.lastError,
+	}
+	if c.vm == nil {
+		out.HostMemBytes = 0
 	}
 	if len(c.block) > 0 {
 		out.Block = append([]string(nil), c.block...)
@@ -1021,12 +1032,13 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 			})
 		}
 	}
-	if c.vm != nil {
-		out.State = "running"
-	}
 	if !c.startedAt.IsZero() {
 		out.StartedAt = c.startedAt.Format(time.RFC3339)
-		out.UptimeSec = int64(now.Sub(c.startedAt).Seconds())
+		end := now
+		if !c.stoppedAt.IsZero() {
+			end = c.stoppedAt
+		}
+		out.UptimeSec = int64(end.Sub(c.startedAt).Seconds())
 	}
 	return out
 }
