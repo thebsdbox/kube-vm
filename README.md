@@ -122,7 +122,7 @@ Examples:
   --initrd ./initrd.cpio.gz \
   --cow-block /var/lib/kube-vm/base.img=/var/lib/kube-vm/vm1.overlay
 
-# List running VMs
+# List VMs and their current state
 ./kube-vmctl list
 
 # Attach later
@@ -157,6 +157,12 @@ either positionally or through `--uid` where supported. For example,
 UIDs match, the command lists the matches and refuses to act until more
 characters are supplied. An exact UID always wins over longer prefix matches.
 New UIDs supplied to `start` or template launch commands are used literally.
+
+The CLI (`list`, `status`, and `examine`) and webUI report `running`, `paused`,
+or `stopped`. Stopped VMs remain visible until the daemon exits, including after
+guest shutdown, with their last configuration and uptime. Starting a new VM
+with the same UID replaces the stopped entry once cleanup completes; supply
+the desired start options or a saved configuration as usual.
 
 ### Provision files when starting a VM
 

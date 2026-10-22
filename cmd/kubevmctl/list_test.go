@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"kube-vm/control"
 )
 
@@ -50,6 +52,7 @@ func TestListEmptyOutput(t *testing.T) {
 	controlDial = func(_ string, _ string, _ map[string]any) (control.Response, error) {
 		return control.Response{OK: true}, nil
 	}
+
 	var out bytes.Buffer
 	cmd := newListCmd()
 	cmd.SetOut(&out)
@@ -57,7 +60,34 @@ func TestListEmptyOutput(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "no running VMs\n" {
+	if out.String() != "no VMs\n" {
 		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func TestListAndStatusDisplayLifecycleStates(t *testing.T) {
+	oldDial, oldUID := controlDial, uid
+	t.Cleanup(func() { controlDial, uid = oldDial, oldUID })
+	for _, state := range []string{"running", "paused", "stopped"} {
+		t.Run(state, func(t *testing.T) {
+			controlDial = func(_ string, action string, _ map[string]any) (control.Response, error) {
+				return control.Response{
+					OK: true, UID: "vm", State: state,
+					VMs: []control.VMSummary{{UID: "vm", State: state}},
+				}, nil
+			}
+			for _, cmd := range []*cobra.Command{newListCmd(), newStatusCmd()} {
+				var out bytes.Buffer
+				cmd.SetOut(&out)
+				cmd.SetArgs(nil)
+				uid = "vm"
+				if err := cmd.Execute(); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(out.String(), state) {
+					t.Fatalf("%s output missing %q: %s", cmd.Name(), state, out.String())
+				}
+			}
+		})
 	}
 }

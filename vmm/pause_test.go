@@ -29,6 +29,29 @@ func TestResumeClearsImmediateExit(t *testing.T) {
 	}
 }
 
+func TestIsPaused(t *testing.T) {
+	var absent *VM
+	if absent.IsPaused() {
+		t.Fatal("nil VM is paused")
+	}
+	m := &VM{}
+	if m.IsPaused() {
+		t.Fatal("new VM is paused")
+	}
+	if err := m.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if !m.IsPaused() {
+		t.Fatal("paused VM reported as running")
+	}
+	if err := m.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if m.IsPaused() {
+		t.Fatal("resumed VM reported as paused")
+	}
+}
+
 func TestRestoreRejectsLegacyStateWithoutChangingVM(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "guest.snap")
