@@ -49,7 +49,21 @@ type MemStorage struct {
 // FileStorage is read-write block storage backed by a file.
 type FileStorage struct {
 	File *os.File
+	// AuthenticatedDigest is set only for sealed, signature-verified images.
+	AuthenticatedDigest *[32]byte
+	// LegacyOverlayAllowed is set only by optional operator policy.
+	LegacyOverlayAllowed bool
 }
+
+func (fs *FileStorage) VerifiedDigest() ([32]byte, bool) {
+	if fs.AuthenticatedDigest != nil {
+		return *fs.AuthenticatedDigest, true
+	}
+
+	return [32]byte{}, false
+}
+
+func (fs *FileStorage) AllowsLegacyOverlay() bool { return fs.LegacyOverlayAllowed }
 
 // HTTP storage is read-only block storage backed by an HTTP URL.
 // The server must support HEAD requests and GET requests with a Range header.

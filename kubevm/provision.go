@@ -17,11 +17,13 @@ import (
 type provisionFunc func(string, string, []diskimage.Entry) error
 type provisionSSHFunc func(string, string, []diskimage.Entry, diskimage.SSHAccess, string) (string, error)
 
-func buildStartConfig(opts vmconfig.Options, provisioned bool, build func(vmconfig.Options) (vmm.Config, vmnet.Config, error)) (vmm.Config, vmnet.Config, func(), error) {
+func buildStartConfig(opts vmconfig.Options, _ bool, build func(vmconfig.Options) (vmm.Config, vmnet.Config, error)) (vmm.Config, vmnet.Config, func(), error) {
 	var disks []virtio.BlockStorage
-	if provisioned {
-		opts.OnBlockDevice = func(device *virtio.BlockDevice) {
-			disks = append(disks, device.Storage)
+	previous := opts.OnBlockDevice
+	opts.OnBlockDevice = func(device *virtio.BlockDevice) {
+		disks = append(disks, device.Storage)
+		if previous != nil {
+			previous(device)
 		}
 	}
 	var once sync.Once

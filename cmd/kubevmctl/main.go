@@ -97,6 +97,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newSSHCmd())
 	rootCmd.AddCommand(newSSHKeyCmd())
 	rootCmd.AddCommand(newBuildDiskCmd())
+	rootCmd.AddCommand(newImageCmd())
 	rootCmd.AddCommand(newProvisionDiskCmd())
 	rootCmd.AddCommand(newStopCmd())
 	rootCmd.AddCommand(newSaveCmd())
@@ -570,7 +571,7 @@ func newListCmd() *cobra.Command {
 					uptime = 0
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", vm.UID, vm.State, ip,
-					(time.Duration(uptime)*time.Second).String(), baseDisk)
+					(time.Duration(uptime) * time.Second).String(), baseDisk)
 			}
 			return w.Flush()
 		},
@@ -952,6 +953,7 @@ func newBuildDiskCmd() *cobra.Command {
 	var diskImage string
 	var diskSize string
 	var mountDir string
+	var signingKey string
 	cmd := &cobra.Command{
 		Use:   "build-disk --tag <image>",
 		Short: "Build an ext4 VM disk image from a Docker image filesystem",
@@ -967,6 +969,7 @@ func newBuildDiskCmd() *cobra.Command {
 				DiskImage:  diskImage,
 				DiskSize:   diskSize,
 				MountDir:   mountDir,
+				SigningKey: signingKey,
 			})
 		},
 	}
@@ -976,6 +979,7 @@ func newBuildDiskCmd() *cobra.Command {
 	cmd.Flags().StringVar(&diskImage, "disk-image", "kube-vm-disk.img", "output disk image filename")
 	cmd.Flags().StringVar(&diskSize, "disk-size", "2500M", "size of the ext4 disk image to create")
 	cmd.Flags().StringVar(&mountDir, "mount-dir", "/mnt", "temporary mount point while composing the guest filesystem")
+	cmd.Flags().StringVar(&signingKey, "signing-key", "", "Ed25519 private hex key; sign only after successful unmount and fsck")
 	return cmd
 }
 
@@ -1073,7 +1077,6 @@ func main() {
 		os.Exit(1)
 	}
 }
-
 
 func resolveSSHTarget(socketPath, target, user string) (string, error) {
 	host, _, err := resolveSSHConnection(socketPath, target)

@@ -42,6 +42,9 @@ func ListBaseDisks(dir string) ([]string, error) {
 		if entry.IsDir() {
 			continue
 		}
+		if strings.HasSuffix(entry.Name(), ".manifest") || strings.HasSuffix(entry.Name(), ".sig") {
+			continue
+		}
 		path := filepath.Join(dir, entry.Name())
 		if strings.TrimSpace(path) == "" {
 			continue

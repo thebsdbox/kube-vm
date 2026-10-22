@@ -168,7 +168,7 @@ func Run(ctx context.Context, opts Options) error {
 }
 
 func runLocalVM(ctx context.Context, opts Options) error {
-	cfg, netCfg, err := vmconfig.Build(vmconfig.Options{
+	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
 		UID:           "local",
 		SnapshotPath:  opts.SnapshotPath,
 		FirmwarePath:  opts.FirmwarePath,
@@ -187,7 +187,8 @@ func runLocalVM(ctx context.Context, opts Options) error {
 		VSOCKPort:     opts.VSOCKPort,
 		ConsoleIn:     os.Stdin,
 		ConsoleOut:    os.Stdout,
-	})
+	}, false, vmconfig.Build)
+	defer closeDisks()
 	if err != nil {
 		return err
 	}
@@ -807,15 +808,15 @@ func (s frozenNICStats) Snapshot() vmnet.NICStats {
 }
 
 type daemonStats struct {
-	State          string `json:"state"`
-	StartedAt      string `json:"started_at"`
-	UptimeSec      int64  `json:"uptime_sec"`
-	VMTotal        int    `json:"vm_total"`
+	State          string  `json:"state"`
+	StartedAt      string  `json:"started_at"`
+	UptimeSec      int64   `json:"uptime_sec"`
+	VMTotal        int     `json:"vm_total"`
 	HostCPUPct     float64 `json:"host_cpu_pct"`
-	RSSBytes       uint64 `json:"rss_bytes"`
-	GoRoutines     int    `json:"go_routines"`
-	HeapAllocBytes uint64 `json:"heap_alloc_bytes"`
-	HeapObjects    uint64 `json:"heap_objects"`
+	RSSBytes       uint64  `json:"rss_bytes"`
+	GoRoutines     int     `json:"go_routines"`
+	HeapAllocBytes uint64  `json:"heap_alloc_bytes"`
+	HeapObjects    uint64  `json:"heap_objects"`
 }
 
 func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {

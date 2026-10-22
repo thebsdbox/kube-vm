@@ -18,6 +18,7 @@ import (
 	containerpkg "github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
 	"golang.org/x/sys/unix"
+	"kube-vm/pkg/imageauth"
 )
 
 type BuildDiskOptions struct {
@@ -27,6 +28,7 @@ type BuildDiskOptions struct {
 	DiskImage  string
 	DiskSize   string
 	MountDir   string
+	SigningKey string
 }
 
 func BuildDockerDiskImage(ctx context.Context, opts BuildDiskOptions) error {
@@ -74,7 +76,6 @@ func BuildDockerDiskImage(ctx context.Context, opts BuildDiskOptions) error {
 		if cleanupMount != nil {
 			_ = cleanupMount()
 		}
-		_ = e2fsckDiskImage(diskPath)
 	}()
 
 	archiveReader, err := dockerExportFilesystem(ctx, containerID)
@@ -84,6 +85,21 @@ func BuildDockerDiskImage(ctx context.Context, opts BuildDiskOptions) error {
 	defer archiveReader.Close()
 	if err := extractTarToDir(archiveReader, opts.MountDir); err != nil {
 		return fmt.Errorf("extract exported container image: %w", err)
+	}
+	unmount := cleanupMount
+	cleanupMount = nil
+	return finalizeDiskImage(diskPath, unmount, opts.SigningKey)
+}
+
+func finalizeDiskImage(diskPath string, unmount func() error, signingKey string) error {
+	if err := unmount(); err != nil {
+		return fmt.Errorf("unmount before image finalization: %w", err)
+	}
+	if err := e2fsckDiskImage(diskPath); err != nil {
+		return err
+	}
+	if signingKey != "" {
+		return imageauth.Sign(diskPath, signingKey)
 	}
 	return nil
 }
@@ -307,7 +323,7 @@ func mountDiskImage(diskPath, mountDir string) (func() error, error) {
 
 	cleanup := func() error {
 		var firstErr error
-		if err := unix.Unmount(mountDir, 0); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+		if err := unix.Unmount(mountDir, 0); err != nil {
 			firstErr = fmt.Errorf("unmount %s: %w", mountDir, err)
 		}
 		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, loopFile.Fd(), unix.LOOP_CLR_FD, 0); errno != 0 && !errors.Is(errno, unix.EINVAL) {
@@ -328,7 +344,13 @@ func unmountDiskImage(mountDir string) error {
 }
 
 func e2fsckDiskImage(path string) error {
-	return runDiskCommand("e2fsck", "-fy", path)
+	err := runDiskCommand("e2fsck", "-fy", path)
+	var exit *exec.ExitError
+	// e2fsck's status is a bitmask: 1 means errors were corrected.
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil
+	}
+	return err
 }
 
 func runDiskCommand(name string, args ...string) error {

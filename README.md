@@ -287,6 +287,112 @@ secret stores. Credentials and previous versions of written data can remain
 recoverable in the overlay even after guest deletion or replacement. Protect
 both images and overlays, and dispose of sensitive overlays securely.
 
+### Signed base images (Linux)
+
+Create a signing key on a trusted build host, then distribute **only the public
+key independently** to the operator. Never trust a key downloaded with an image.
+
+```sh
+./kube-vmctl image keygen ./image-signing.key ./image-signing.pub
+./kube-vmctl build-disk --tag my-rootfs --disk-dir ./disks \
+  --disk-image base.ext4 --signing-key ./image-signing.key
+# Or sign an existing clean, unmounted, operator-approved image:
+./kube-vmctl image sign ./disks/base.ext4 --signing-key ./image-signing.key
+./kube-vmctl image verify ./disks/base.ext4 --trusted-key ./image-signing.pub
+```
+
+Key files contain hex Ed25519 keys (64-byte private key, 32-byte public key).
+Key generation and signing refuse existing output files. `build-disk` signs
+only after explicit successful unmount/loop cleanup and `e2fsck -fy` (status
+0 or 1; corrected errors are accepted, reboot-required/failure statuses are not).
+Standalone `image sign` does not run fsck or detect mounts: its operator must
+ensure the image is finalized and not being modified.
+
+Configure the **daemon/service environment**, not VM request payloads:
+
+```sh
+export KUBEVM_REQUIRE_IMAGE_SIGNATURES=true
+export KUBEVM_TRUSTED_IMAGE_KEYS=/etc/kube-vm/image-signing.pub
+export KUBEVM_IMAGE_MAX_BYTES=68719476736 # default: 64 GiB per image
+./kube-vm -server
+```
+
+Use these same variables for direct `kube-vm` boot and offline `provision-disk`.
+Environment policy assumes the operator controls the process environment
+(ordinary root service launches have matching real/effective identities).
+The Makefile installs setuid binaries: when real/effective UID **or** GID differ,
+all image-policy environment variables are ignored. Such execution instead
+requires `/etc/kube-vm/image-policy.json`; missing/invalid configuration fails
+closed. The file and every ancestor must be root-owned, not group/world writable,
+and not symlinks. Example (replace the placeholder with the public hex key):
+
+```json
+{
+  "required": true,
+  "trusted_keys": ["64_HEX_CHARACTERS_FROM_IMAGE_SIGNING_PUB"],
+  "max_bytes": 68719476736,
+  "allow_unsigned_snapshots": false
+}
+```
+
+`required` must be explicit; `false` is an intentional operator legacy opt-out.
+Keys are embedded public hex strings, avoiding caller-controlled key paths.
+The config is capped at 16 KiB and 32 keys; duplicate/unknown fields, nulls,
+and trailing documents are rejected. `image keygen`, `image sign`, and builder
+signing reject setuid/setgid identity mismatch: run them on a trusted build host
+without elevation or as an ordinary root process. Offline `image verify` in
+setuid/setgid mode uses only this operator config, not `--trusted-key`.
+
+`KUBEVM_TRUSTED_IMAGE_KEYS` accepts up to 32 comma-separated public-key paths
+for key rotation. Protect their files and the service environment from clients.
+Verification is enforced in the common storage opener and both ordinary/SSH
+offline provisioning, covering control-socket and web UI starts as well.
+There is no request flag to disable it or supply a trusted signer. The offline
+`image verify --trusted-key` option applies only to that invocation, not daemon
+policy. Invalid environment settings fail closed.
+
+Publish the image together with `<image>.manifest` and `<image>.sig`.
+Manifest v1 is exactly 60 binary bytes: 16-byte `kubevm-image` magic padded
+with zeroes, little-endian uint32 version `1`, little-endian uint64 logical
+length, and 32-byte SHA256. The detached signature is exactly 64 raw Ed25519
+bytes over the **exact manifest bytes**. The digest covers every logical byte,
+including zero-filled sparse holes; lengths, versions, and trailing bytes are
+strictly checked. Sidecars do not embed trusted keys.
+
+Verified bytes are copied into a private anonymous Linux memfd, sealed against
+writes, growth, shrinking, and seal removal, then hashed and used through that
+same handle. Replacing/editing the host image cannot change running base bytes.
+HTTP(S) bases under enforcement fetch complete image/manifest/signature with
+GET, verify and seal locally, and never reread using HTTP ranges. Sidecar
+suffixes are appended to the URL path, retaining any query. Remote CoW can use
+`--cow-block 'https://host/base.ext4=./vm.overlay'`.
+This requires a full download/hash before attachment, not lazy startup. Each
+image is bounded by `KUBEVM_IMAGE_MAX_BYTES`; metadata is fixed-size. Staging
+uses RAM/swap-backed anonymous storage, no named temporary disk files. Sparse
+all-zero chunks remain holes, but worst-case RAM/swap usage is the full logical
+image size per open, plus a bounded copy buffer; there is no cross-VM cache.
+Apply service/cgroup memory, swap, concurrency, and disk quotas as appropriate.
+HTTP transfers have a five-minute timeout; do not raise the byte limit beyond
+available resources. Overlays remain append-only and need separate disk quotas.
+
+Under enforcement, use writable **CoW overlays**, not mutable direct raw disks;
+read-only signed disks/ISOs work too. New overlays are format v2 and record the
+complete base digest: even same-size replacement bases are rejected. Legacy
+v1 overlays are size-only and rejected when verification is required. Without
+required verification, unsigned local images and legacy v1 overlays remain
+supported; signed local sidecars, if present, must still verify with configured
+keys. Unsigned remote range storage remains available only without enforcement.
+Do not modify an unsigned legacy base while it is in use.
+
+**Trust scope:** signatures authenticate the base bytes, not guest writes,
+overlay records, provisioned secrets, current disk state, boot kernel/initrd/
+firmware, or snapshots. Protect these independently. Snapshot restore is rejected
+by default when signatures are required (including in-memory snapshot inputs).
+An operator may set `KUBEVM_ALLOW_UNSIGNED_SNAPSHOTS=true` to explicitly trust
+unsigned snapshot memory/CPU/disk assets through the separate existing snapshot
+validation path; this does not authenticate them with a base-image signature
+and does not relax policy for ordinary boots or provisioning.
+
 Start-time flags accepted by `kube-vmctl`:
 
 - `-uid` fixed VM UID (optional)
@@ -307,6 +413,9 @@ Start-time flags accepted by `kube-vmctl`:
 Environment:
 
 - `KUBEVM_SOCKET`: default socket path for `kube-vmctl`
+- `KUBEVM_REQUIRE_IMAGE_SIGNATURES`, `KUBEVM_TRUSTED_IMAGE_KEYS`,
+  `KUBEVM_IMAGE_MAX_BYTES`, `KUBEVM_ALLOW_UNSIGNED_SNAPSHOTS`: operator image
+  policy (see Signed base images above; set in the daemon's environment).
 
 SSH:
 
@@ -458,6 +567,8 @@ ordinary launch-form and CLI boot defaults.
 - Only restore trusted checkpoints. Disk hashes detect accidental corruption,
   not authenticity; checkpoints are neither signed nor encrypted. In-memory state
   of remote services is outside the VM and cannot be rolled back with the guest.
+  Required image signatures reject restore unless the operator separately opts
+  in with `KUBEVM_ALLOW_UNSIGNED_SNAPSHOTS=true`.
 
 ## Storage and Boot Options
 

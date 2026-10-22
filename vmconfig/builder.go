@@ -12,6 +12,7 @@ import (
 
 	"kube-vm/os/firmware"
 	"kube-vm/os/linux"
+	"kube-vm/pkg/imageauth"
 	"kube-vm/virtio"
 	"kube-vm/vmm"
 	"kube-vm/vmnet"
@@ -54,6 +55,13 @@ const (
 
 // Build creates a vmm.Config and optional network metadata from a normalized options set.
 func Build(opts Options) (vmm.Config, vmnet.Config, error) {
+	policy, err := imageauth.PolicyFromEnv()
+	if err != nil {
+		return vmm.Config{}, vmnet.Config{}, err
+	}
+	if policy.Required && !policy.AllowSnapshots && (opts.Snapshot != nil || opts.SnapshotPath != "") {
+		return vmm.Config{}, vmnet.Config{}, fmt.Errorf("signature policy rejects snapshot restore; snapshots require separate operator trust")
+	}
 	state := opts.Snapshot
 	if state == nil && opts.SnapshotPath != "" {
 		var err error
@@ -176,12 +184,18 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 	// Close private disk handles if a later device/backend fails to build.
 	success := false
 	defer func() {
-		if state != nil && !success {
+		if !success {
 			for _, device := range cfg.Devices {
 				switch device := device.(type) {
 				case *virtio.BlockDevice:
 					if storage, ok := device.Storage.(*virtio.FileStorage); ok {
 						_ = storage.File.Close()
+					}
+					if storage, ok := device.Storage.(*virtio.COWStorage); ok {
+						_ = storage.Overlay.Close()
+						if base, ok := storage.Base.(*virtio.FileStorage); ok {
+							_ = base.File.Close()
+						}
 					}
 				case *virtio.NetDevice:
 					_ = device.Backend.Close()
@@ -196,7 +210,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 
 	for _, s := range opts.BlockSpecs {
 		spec, ro := strings.CutSuffix(s, ":ro")
-		bd, err := blockDeviceFromSpec(spec, ro)
+		bd, err := buildBlockDevice(spec, ro, state != nil)
 		if err != nil {
 			return vmm.Config{}, vmnet.Config{}, err
 		}
@@ -211,7 +225,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		if state != nil {
 			isoSpec = (&url.URL{Scheme: "file", Path: opts.ISOPath}).String()
 		}
-		isoDev, err := blockDeviceFromSpec(isoSpec, true)
+		isoDev, err := buildBlockDevice(isoSpec, true, state != nil)
 		if err != nil {
 			return vmm.Config{}, vmnet.Config{}, err
 		}
@@ -323,6 +337,20 @@ func ensureParentDir(path string) error {
 }
 
 func blockDeviceFromSpec(spec string, readOnly bool) (_ *virtio.BlockDevice, err error) {
+	return buildBlockDevice(spec, readOnly, false)
+}
+
+func buildBlockDevice(spec string, readOnly, trustedSnapshot bool) (_ *virtio.BlockDevice, err error) {
+	policy, err := imageauth.PolicyFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	if trustedSnapshot {
+		if policy.Required && !policy.AllowSnapshots {
+			return nil, fmt.Errorf("snapshot storage requires separate operator trust")
+		}
+		policy.Required = false
+	}
 	var cowFiles []*os.File
 	defer func() {
 		if err != nil {
@@ -355,9 +383,32 @@ func blockDeviceFromSpec(spec string, readOnly bool) (_ *virtio.BlockDevice, err
 
 	var stg virtio.BlockStorage
 	ro := readOnly
+	if policy.Required && (u.Scheme == "mem" || ((u.Scheme == "" || u.Scheme == "file") && !ro && overlayPath == "")) {
+		return nil, fmt.Errorf("signature policy requires an immutable image: use a signed read-only base with a CoW overlay")
+	}
+	openBase := func(path string, flags int) (*virtio.FileStorage, error) {
+		if flags == os.O_RDWR && !policy.Required {
+			f, err := os.OpenFile(path, flags, 0)
+			return &virtio.FileStorage{File: f}, err
+		}
+		f, digest, verified, err := imageauth.Open(path, policy)
+		if err != nil {
+			return nil, err
+		}
+		cowFiles = append(cowFiles, f)
+		base := &virtio.FileStorage{File: f}
+		if verified {
+			base.AuthenticatedDigest = &digest
+			base.LegacyOverlayAllowed = !policy.Required
+		}
+		return base, nil
+	}
 
-	if err := ensureParentDir(basePath); err != nil {
-		return nil, err
+	baseURL, parseErr := url.Parse(basePath)
+	if parseErr != nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") {
+		if err := ensureParentDir(basePath); err != nil {
+			return nil, err
+		}
 	}
 	if err := ensureParentDir(overlayPath); err != nil {
 		return nil, err
@@ -365,13 +416,11 @@ func blockDeviceFromSpec(spec string, readOnly bool) (_ *virtio.BlockDevice, err
 
 	switch u.Scheme {
 	case "cow":
-		f, err := os.OpenFile(basePath, os.O_RDONLY, 0)
+		base, err := openBase(basePath, os.O_RDONLY)
 		if err != nil {
 			return nil, fmt.Errorf("kube-vm: open COW base file %q: %w", basePath, err)
 		}
-		base := &virtio.FileStorage{File: f}
-		cowFiles = append(cowFiles, f)
-		overlayFile, err := os.OpenFile(overlayPath, os.O_CREATE|os.O_RDWR, 0o644)
+		overlayFile, err := os.OpenFile(overlayPath, os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("kube-vm: open block overlay %q: %w", overlayPath, err)
 		}
@@ -385,17 +434,18 @@ func blockDeviceFromSpec(spec string, readOnly bool) (_ *virtio.BlockDevice, err
 		if ro || overlayPath != "" {
 			flags = os.O_RDONLY
 		}
-		f, err := os.OpenFile(basePath, flags, 0)
+		base, err := openBase(basePath, flags)
 		if err != nil {
 			return nil, fmt.Errorf("kube-vm: open block file %q: %w", basePath, err)
 		}
-		base := &virtio.FileStorage{File: f}
 		if overlayPath == "" {
 			stg = base
+			if flags == os.O_RDWR {
+				cowFiles = append(cowFiles, base.File)
+			}
 			break
 		}
-		cowFiles = append(cowFiles, f)
-		overlayFile, err := os.OpenFile(overlayPath, os.O_CREATE|os.O_RDWR, 0o644)
+		overlayFile, err := os.OpenFile(overlayPath, os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("kube-vm: open block overlay %q: %w", overlayPath, err)
 		}
@@ -409,7 +459,15 @@ func blockDeviceFromSpec(spec string, readOnly bool) (_ *virtio.BlockDevice, err
 			return nil, fmt.Errorf("kube-vm: block device %q uses unsupported overlay query on remote URLs", spec)
 		}
 		ro = true
-		stg = &virtio.HTTPStorage{URL: u.String()}
+		if policy.Required {
+			base, err := openBase(u.String(), os.O_RDONLY)
+			if err != nil {
+				return nil, err
+			}
+			stg = base
+		} else {
+			stg = &virtio.HTTPStorage{URL: u.String()}
+		}
 	case "mem":
 		if overlayPath != "" {
 			return nil, fmt.Errorf("kube-vm: block device %q uses unsupported overlay query on mem storage", spec)
@@ -417,6 +475,9 @@ func blockDeviceFromSpec(spec string, readOnly bool) (_ *virtio.BlockDevice, err
 		sz, err := strconv.ParseInt(u.Opaque, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("kube-vm: parse mem block size %q: %w", u.Opaque, err)
+		}
+		if sz < 0 {
+			return nil, fmt.Errorf("negative mem block size")
 		}
 		stg = &virtio.MemStorage{Bytes: make([]byte, sz)}
 	default:

@@ -13,6 +13,7 @@ import (
 
 	"github.com/diskfs/go-diskfs/filesystem/ext4"
 
+	"kube-vm/pkg/imageauth"
 	"kube-vm/virtio"
 )
 
@@ -40,8 +41,9 @@ type ext4Layout struct {
 // a new 0600 overlay. All filesystem data and metadata writes go to the overlay.
 // Missing guest parents are created as 0700; existing parents are unchanged
 // unless explicitly listed as directory entries. On failure the overlay is removed.
-// The caller must keep the base immutable and must not attach the overlay until
-// this function succeeds. Neither the overlay nor its historical records are encrypted.
+// Signed bases are verified and sealed according to operator environment policy.
+// Unsigned legacy bases must be kept immutable by the caller. Do not attach the
+// overlay until success. Neither it nor its historical records are encrypted.
 func Provision(basePath, overlayPath string, entries []Entry) (err error) {
 	if len(entries) == 0 {
 		return fmt.Errorf("at least one entry is required")
@@ -60,7 +62,11 @@ func provision(basePath, overlayPath string, entries []Entry, prepare func(*ext4
 		}
 		seen[entry.Path] = true
 	}
-	base, err := os.Open(basePath)
+	policy, err := imageauth.PolicyFromEnv()
+	if err != nil {
+		return err
+	}
+	base, digest, verified, err := imageauth.Open(basePath, policy)
 	if err != nil {
 		return fmt.Errorf("open base: %w", err)
 	}
@@ -86,7 +92,12 @@ func provision(basePath, overlayPath string, entries []Entry, prepare func(*ext4
 			err = errors.Join(err, os.Remove(overlayPath))
 		}
 	}()
-	storage, err := virtio.OpenCOWStorage(&virtio.FileStorage{File: base}, overlay)
+	baseStorage := &virtio.FileStorage{File: base}
+	if verified {
+		baseStorage.AuthenticatedDigest = &digest
+		baseStorage.LegacyOverlayAllowed = !policy.Required
+	}
+	storage, err := virtio.OpenCOWStorage(baseStorage, overlay)
 	if err != nil {
 		return err
 	}

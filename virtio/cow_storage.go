@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"sync"
+
+	"kube-vm/pkg/imageauth"
 )
 
 const defaultCOWClusterSize int64 = 4 << 10
@@ -30,11 +32,13 @@ type COWStorage struct {
 	Base    BlockStorage
 	Overlay *os.File
 
-	mu          sync.RWMutex
-	clusterSize int64
-	size        int64
-	appendOff   int64
-	clusters    map[int64]cowClusterRef
+	mu           sync.RWMutex
+	clusterSize  int64
+	size         int64
+	appendOff    int64
+	clusters     map[int64]cowClusterRef
+	baseDigest   [32]byte
+	requireBound bool
 }
 
 // OpenCOWStorage creates or opens a persistent copy-on-write overlay for base.
@@ -69,6 +73,20 @@ func openCOWStorage(base BlockStorage, overlay *os.File, clusterSize int64) (*CO
 		clusterSize: clusterSize,
 		size:        size,
 		clusters:    make(map[int64]cowClusterRef),
+	}
+	verified := false
+	if authenticated, ok := base.(interface{ VerifiedDigest() ([32]byte, bool) }); ok {
+		cs.baseDigest, verified = authenticated.VerifiedDigest()
+	}
+	cs.requireBound = verified
+	if compatibility, ok := base.(interface{ AllowsLegacyOverlay() bool }); ok && compatibility.AllowsLegacyOverlay() {
+		cs.requireBound = false
+	}
+	if !verified {
+		cs.baseDigest, err = imageauth.Hash(base, size)
+		if err != nil {
+			return nil, fmt.Errorf("cow base digest: %w", err)
+		}
 	}
 
 	if st.Size() == 0 {
@@ -188,7 +206,7 @@ func (cs *COWStorage) Sync() error {
 func (cs *COWStorage) writeHeader() error {
 	h := cowStorageHeader{
 		Magic:       cowStorageMagic,
-		Version:     1,
+		Version:     2,
 		ClusterSize: uint32(cs.clusterSize),
 		Size:        uint64(cs.size),
 	}
@@ -196,6 +214,7 @@ func (cs *COWStorage) writeHeader() error {
 	if err := binary.Write(buf, binary.LittleEndian, h); err != nil {
 		return fmt.Errorf("cow storage encode header: %w", err)
 	}
+	buf.Write(cs.baseDigest[:])
 	if _, err := cs.Overlay.WriteAt(buf.Bytes(), 0); err != nil {
 		return fmt.Errorf("cow storage write header: %w", err)
 	}
@@ -216,11 +235,24 @@ func (cs *COWStorage) load() error {
 	if h.Magic != cowStorageMagic {
 		return fmt.Errorf("cow storage magic mismatch")
 	}
-	if h.Version != 1 {
+	if h.Version != 1 && h.Version != 2 {
 		return fmt.Errorf("cow storage version %d unsupported", h.Version)
 	}
-	if h.ClusterSize == 0 {
-		return fmt.Errorf("cow storage invalid cluster size 0")
+	if h.Version == 1 && cs.requireBound {
+		return fmt.Errorf("unsigned legacy overlay lacks a base digest")
+	}
+	if h.Version == 2 {
+		var digest [32]byte
+		if _, err := cs.Overlay.ReadAt(digest[:], size); err != nil {
+			return fmt.Errorf("cow storage read base digest: %w", err)
+		}
+		if digest != cs.baseDigest {
+			return fmt.Errorf("cow storage base digest mismatch")
+		}
+		size += int64(len(digest))
+	}
+	if h.ClusterSize == 0 || h.ClusterSize > 1<<20 || h.Size > uint64(^uint64(0)>>1) {
+		return fmt.Errorf("cow storage invalid geometry")
 	}
 
 	cs.clusterSize = int64(h.ClusterSize)
@@ -242,6 +274,9 @@ func (cs *COWStorage) load() error {
 			return fmt.Errorf("cow storage read record header: %w", err)
 		}
 		cluster := int64(binary.LittleEndian.Uint64(clusterBuf))
+		if cluster < 0 || cluster >= (cs.size+cs.clusterSize-1)/cs.clusterSize {
+			return fmt.Errorf("cow storage invalid cluster index")
+		}
 		cs.clusters[cluster] = cowClusterRef{dataOffset: cs.appendOff + 8}
 		cs.appendOff += entrySize
 	}
