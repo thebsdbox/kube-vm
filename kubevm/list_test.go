@@ -7,6 +7,7 @@ import (
 
 	"kube-vm/control"
 	"kube-vm/vmm"
+	"kube-vm/vmnet"
 )
 
 func TestBaseDiskFromBlockSpecs(t *testing.T) {
@@ -39,6 +40,8 @@ func TestLifecycleStateReporting(t *testing.T) {
 	c := &vmController{
 		uid: "vm", vm: &vmm.VM{}, startedAt: time.Now().Add(-time.Minute),
 		block: []string{"/disks/base.img"}, runDone: make(chan struct{}),
+		closeDisks: func() {},
+		nics:       []vmnet.NICStatsSource{frozenNICStats(vmnet.NICStats{Name: "eth0", RXBytes: 123})},
 	}
 	s := &vmServer{vms: map[string]*vmController{"vm": c}}
 	check := func(want string) {
@@ -74,6 +77,12 @@ func TestLifecycleStateReporting(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("stopped")
+	if c.closeDisks != nil || c.consoleSession != nil || c.ctx != nil || c.cancel != nil {
+		t.Fatal("stopped VM retained runtime resources")
+	}
+	if got := c.snapshot(time.Now()).NICs; len(got) != 1 || got[0].RXBytes != 123 {
+		t.Fatalf("stopped VM lost network counters: %+v", got)
+	}
 	before := c.snapshot(time.Now())
 	after := c.snapshot(time.Now().Add(time.Hour))
 	if after.UptimeSec != before.UptimeSec || after.Block[0] != "/disks/base.img" {

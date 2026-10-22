@@ -800,6 +800,12 @@ type nicStats struct {
 	TXBytes   uint64 `json:"tx_bytes"`
 }
 
+type frozenNICStats vmnet.NICStats
+
+func (s frozenNICStats) Snapshot() vmnet.NICStats {
+	return vmnet.NICStats(s)
+}
+
 type daemonStats struct {
 	State          string `json:"state"`
 	StartedAt      string `json:"started_at"`
@@ -952,6 +958,15 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	if err == nil {
 		c.vm = nil
 		c.stoppedAt = time.Now()
+		c.closeDisks = nil
+		c.consoleSession = nil
+		c.ctx = nil
+		c.cancel = nil
+		for i, nic := range c.nics {
+			if nic != nil {
+				c.nics[i] = frozenNICStats(nic.Snapshot())
+			}
+		}
 		logVM(c.uid, "shutdown", "controller shutdown complete")
 	} else {
 		c.lastError = err.Error()
