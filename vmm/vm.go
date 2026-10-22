@@ -136,11 +136,12 @@ type VM struct {
 }
 
 const (
-	MemSizeMin     = 1 << 20 // 1M
-	MemSizeDefault = 1 << 30 // 1G
-	MemSizeMax     = 1 << 40 // 1T
-	NumCPUMin      = 1
-	NumCPUDefault  = 1
+	MemSizeMin              = 1 << 20 // 1M
+	MemSizeDefault          = 1 << 30 // 1G
+	MemSizeMax              = 1 << 40 // 1T
+	NumCPUMin               = 1
+	NumCPUDefault           = 1
+	apResetHoldPollInterval = 5 * time.Millisecond
 )
 
 var (
@@ -615,9 +616,9 @@ func (m *VM) Run(ctx context.Context) error {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				// APs can sit in reset-hold until the BSP sends INIT/SIPI.
-				// Avoid a tight userspace spin while waiting.
-				time.Sleep(time.Millisecond)
+				// APs can sit in reset-hold until the BSP sends INIT/SIPI. Poll
+				// less often to avoid repeated KVM exits contending with the BSP.
+				time.Sleep(apResetHoldPollInterval)
 				continue
 
 			case kvm.ExitMMIO:
