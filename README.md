@@ -365,7 +365,13 @@ same handle. Replacing/editing the host image cannot change running base bytes.
 HTTP(S) bases under enforcement fetch complete image/manifest/signature with
 GET, verify and seal locally, and never reread using HTTP ranges. Sidecar
 suffixes are appended to the URL path, retaining any query. Remote CoW can use
-`--cow-block 'https://host/base.ext4=./vm.overlay'`.
+`--cow-block 'https://host/base.ext4=./vm.overlay'`. Query-bearing remote
+bases use canonical `cow:?base=<URL-encoded-complete-base-URL>&overlay=<encoded-path>`
+specs internally, preserving the original base query for all three downloads.
+`--cow-block BASE=OVERLAY` preserves the first `=` separator for local bases,
+including overlay filenames containing `=`. For HTTP(S) bases with queries it
+splits at the final `=` so base queries work; those overlay paths containing `=`
+must instead use an explicitly encoded `--block` spec.
 This requires a full download/hash before attachment, not lazy startup. Each
 image is bounded by `KUBEVM_IMAGE_MAX_BYTES`; metadata is fixed-size. Staging
 uses RAM/swap-backed anonymous storage, no named temporary disk files. Sparse
@@ -381,7 +387,9 @@ complete base digest: even same-size replacement bases are rejected. Legacy
 v1 overlays are size-only and rejected when verification is required. Without
 required verification, unsigned local images and legacy v1 overlays remain
 supported; signed local sidecars, if present, must still verify with configured
-keys. Unsigned remote range storage remains available only without enforcement.
+keys. Direct writable attachment is legacy-only: any manifest or signature
+sidecar (including an incomplete pair) requires CoW or read-only storage even
+when enforcement is optional. Unsigned remote range storage remains available only without enforcement.
 Do not modify an unsigned legacy base while it is in use.
 
 **Trust scope:** signatures authenticate the base bytes, not guest writes,

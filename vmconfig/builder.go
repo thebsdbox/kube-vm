@@ -367,6 +367,30 @@ func buildBlockDevice(spec string, readOnly, trustedSnapshot bool) (_ *virtio.Bl
 	overlayPath := u.Query().Get("overlay")
 	basePath := localBlockPath(u)
 	if u.Scheme == "cow" {
+		if encoded := u.Query().Get("base"); encoded != "" {
+			baseURL, parseErr := url.Parse(encoded)
+			if parseErr != nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Host == "" || baseURL.Fragment != "" {
+				return nil, fmt.Errorf("invalid canonical remote COW base")
+			}
+			basePath = encoded
+		} else if strings.HasPrefix(basePath, "http://") || strings.HasPrefix(basePath, "https://") {
+			// Compatibility for cow:https://host/image?query&overlay=path.
+			// Retain the exact encoded base query, removing only overlay fields.
+			var query []string
+			for _, field := range strings.Split(u.RawQuery, "&") {
+				key, _, _ := strings.Cut(field, "=")
+				key, decodeErr := url.QueryUnescape(key)
+				if decodeErr != nil {
+					return nil, fmt.Errorf("invalid remote COW query")
+				}
+				if key != "overlay" && field != "" {
+					query = append(query, field)
+				}
+			}
+			if len(query) > 0 {
+				basePath += "?" + strings.Join(query, "&")
+			}
+		}
 		if readOnly {
 			return nil, fmt.Errorf("kube-vm: block device %q cannot use copy-on-write mode in read-only mode", spec)
 		}
@@ -388,6 +412,14 @@ func buildBlockDevice(spec string, readOnly, trustedSnapshot bool) (_ *virtio.Bl
 	}
 	openBase := func(path string, flags int) (*virtio.FileStorage, error) {
 		if flags == os.O_RDWR && !policy.Required {
+			for _, suffix := range []string{imageauth.ManifestSuffix, imageauth.SignatureSuffix} {
+				if _, err := os.Lstat(path + suffix); !os.IsNotExist(err) {
+					if err != nil {
+						return nil, fmt.Errorf("inspect writable image sidecar: %w", err)
+					}
+					return nil, fmt.Errorf("signed or partially signed image cannot be attached writable; use CoW or read-only storage")
+				}
+			}
 			f, err := os.OpenFile(path, flags, 0)
 			return &virtio.FileStorage{File: f}, err
 		}

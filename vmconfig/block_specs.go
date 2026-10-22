@@ -18,6 +18,17 @@ func EncodeCOWBlockSpec(basePath, overlayPath string) (string, error) {
 	}
 	q := url.Values{}
 	q.Set("overlay", overlayPath)
+	u, err := url.Parse(basePath)
+	if err != nil {
+		return "", fmt.Errorf("invalid COW base URL")
+	}
+	if u.Scheme == "http" || u.Scheme == "https" {
+		if u.Host == "" || u.Fragment != "" {
+			return "", fmt.Errorf("remote COW base requires a host and no fragment")
+		}
+		q.Set("base", basePath)
+		return "cow:?" + q.Encode(), nil
+	}
 	return "cow:" + basePath + "?" + q.Encode(), nil
 }
 
@@ -32,10 +43,18 @@ func MergeBlockSpecs(blocks, cowBlocks []string) ([]string, error) {
 		}
 	}
 	for _, raw := range cowBlocks {
-		base, overlay, ok := strings.Cut(strings.TrimSpace(raw), "=")
-		if !ok || strings.TrimSpace(base) == "" || strings.TrimSpace(overlay) == "" {
-			return nil, fmt.Errorf("invalid COW block %q; want BASE=OVERLAY", raw)
+		raw = strings.TrimSpace(raw)
+		// Preserve local overlay names containing '='. Remote URL queries need
+		// the final separator; their overlay names cannot contain '='.
+		separator := strings.IndexByte(raw, '=')
+		remote, err := url.Parse(raw)
+		if err == nil && (remote.Scheme == "http" || remote.Scheme == "https") && remote.RawQuery != "" {
+			separator = strings.LastIndexByte(raw, '=')
 		}
+		if separator < 1 || separator == len(raw)-1 {
+			return nil, fmt.Errorf("invalid COW block; want BASE=OVERLAY")
+		}
+		base, overlay := raw[:separator], raw[separator+1:]
 		spec, err := EncodeCOWBlockSpec(base, overlay)
 		if err != nil {
 			return nil, err
