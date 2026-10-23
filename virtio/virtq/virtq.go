@@ -70,10 +70,11 @@ type Queue struct {
 
 // Chain is a descriptor chain in a packed virtqueue.
 type Chain struct {
-	q    *Queue
-	id   uint16
-	skip uint16
-	Desc []Desc
+	q        *Queue
+	id       uint16
+	skip     uint16
+	Desc     []Desc
+	indirect *Desc
 }
 
 // Desc is a packed virtqueue descriptor.
@@ -155,19 +156,41 @@ func (q *Queue) Next() (avail *Chain, err error) {
 		c.id = q.ring[i].ID
 
 	case q.ring[i].IsIndirect():
-		data, err := q.getBuf(q.ring[i])
-		if err != nil {
+		source := c.Desc[0]
+		c.indirect = &source
+		if err := c.RefreshDescriptors(); err != nil {
 			return nil, err
 		}
-
-		if len(data) == 0 || len(data)%16 != 0 {
-			return nil, errors.New("malformed indirect buffer")
-		}
-
-		c.Desc = unsafe.Slice((*Desc)(unsafe.Pointer(&data[0])), len(data)/16)
 	}
 
 	return c, nil
+}
+
+// IndirectTable returns the original packed descriptor naming an indirect table.
+// The returned descriptor is a copy; direct chains return false.
+func (c *Chain) IndirectTable() (Desc, bool) {
+	if c.indirect == nil {
+		return Desc{}, false
+	}
+	return *c.indirect, true
+}
+
+// RefreshDescriptors rereads an indirect table using its original descriptor.
+// Callers must hold queue access and finish older I/O that can alias the table.
+// Direct chains are unchanged. The returned descriptor slice aliases guest RAM.
+func (c *Chain) RefreshDescriptors() error {
+	if c.indirect == nil {
+		return nil
+	}
+	data, err := c.q.getBuf(*c.indirect)
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 || len(data)%16 != 0 {
+		return errors.New("malformed indirect buffer")
+	}
+	c.Desc = unsafe.Slice((*Desc)(unsafe.Pointer(&data[0])), len(data)/16)
+	return nil
 }
 
 func (q *Queue) getBuf(d Desc) (buf []byte, err error) {

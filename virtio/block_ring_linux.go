@@ -59,6 +59,8 @@ type linuxBlockRing struct {
 	file                  *os.File // keep the file alive; ownership stays with FileStorage
 	params                ringParams
 	sq, cq, sqes, buffers []byte
+	// Nil uses the syscall; tests can exercise rejected enter without a kernel ring.
+	enterFunc func(submit, wait uint32) (uint32, unix.Errno)
 }
 
 func newBlockRing(file *os.File, depth int) (blockRing, error) {
@@ -136,6 +138,9 @@ func ringWord(mapping []byte, offset uint32) *uint32 {
 }
 
 func (r *linuxBlockRing) enter(submit, wait uint32) (uint32, unix.Errno) {
+	if r.enterFunc != nil {
+		return r.enterFunc(submit, wait)
+	}
 	flags := uintptr(0)
 	if wait != 0 {
 		flags = 1 // IORING_ENTER_GETEVENTS
@@ -175,10 +180,11 @@ func (r *linuxBlockRing) Execute(ops []blockRingOp) []int32 {
 	atomic.StoreUint32(ringWord(r.sq, r.params.sq.tail), tail+uint32(len(ops)))
 	accepted := uint32(0)
 	for accepted < uint32(len(ops)) {
+		previous := accepted
 		_, errno := r.enter(uint32(len(ops))-accepted, 0)
 		accepted = atomic.LoadUint32(ringWord(r.sq, r.params.sq.head)) - tail
-		if errno == unix.EINTR {
-			continue
+		if errno == 0 && accepted == previous {
+			errno = unix.EAGAIN
 		}
 		if errno != 0 {
 			// The kernel may have consumed SQEs before reporting an error.
@@ -206,9 +212,10 @@ func (r *linuxBlockRing) Execute(ops []blockRingOp) []int32 {
 		atomic.StoreUint32(ringWord(r.cq, r.params.cq.head), head)
 		if completed < accepted {
 			_, errno := r.enter(0, 1)
-			if errno != 0 && errno != unix.EINTR {
+			if errno != 0 {
 				// Never release kernel-referenced buffers on a wait failure.
-				// Poll CQEs if a policy starts rejecting enter after submission.
+				// Back off even on EINTR/EAGAIN, but retry enter: task-work
+				// completions may need to run in the submitting thread.
 				time.Sleep(time.Millisecond)
 			}
 		}

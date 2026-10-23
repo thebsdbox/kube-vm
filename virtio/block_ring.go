@@ -104,17 +104,40 @@ func ringConflict(a, b *ringRequest) bool {
 	if a.io.offset < b.io.offset+int64(len(b.io.data)) && b.io.offset < a.io.offset+int64(len(a.io.data)) {
 		return true
 	}
-	// Guest data, headers, indirect tables and status bytes may alias. Serialize
-	// intersecting descriptor ranges too, so a read cannot race another payload.
+	// Guest buffers and indirect tables may alias. Preserve table ranges even
+	// after prepareRing replaces the table's live view with copied descriptors.
 	for _, x := range a.chain.Desc {
 		for _, y := range b.chain.Desc {
-			if x.Len != 0 && y.Len != 0 && (x.Addr <= y.Addr && y.Addr-x.Addr < uint64(x.Len) ||
-				y.Addr < x.Addr && x.Addr-y.Addr < uint64(y.Len)) {
+			if descriptorOverlap(x, y) {
 				return true
 			}
 		}
 	}
+	at, aIndirect := a.chain.IndirectTable()
+	bt, bIndirect := b.chain.IndirectTable()
+	if aIndirect {
+		for _, y := range b.chain.Desc {
+			if descriptorOverlap(at, y) {
+				return true
+			}
+		}
+	}
+	if bIndirect {
+		for _, x := range a.chain.Desc {
+			if descriptorOverlap(x, bt) {
+				return true
+			}
+		}
+	}
+	if aIndirect && bIndirect && descriptorOverlap(at, bt) {
+		return true
+	}
 	return false
+}
+
+func descriptorOverlap(x, y virtq.Desc) bool {
+	return x.Len != 0 && y.Len != 0 && (x.Addr <= y.Addr && y.Addr-x.Addr < uint64(x.Len) ||
+		y.Addr < x.Addr && x.Addr-y.Addr < uint64(y.Len))
 }
 
 // A finite batch lives entirely inside one WithAccess call. Snapshot writers
@@ -141,11 +164,15 @@ func (h *blockHandler) drainRing(q *virtq.Queue) (bool, error) {
 			}
 		}
 		if conflict {
-			if err := flush(); err != nil {
-				// The chain was already consumed; still publish its completion.
-				return false, errors.Join(err, h.handleRequest(c))
+			batchErr := flush()
+			if err := c.RefreshDescriptors(); err != nil {
+				return false, errors.Join(batchErr, err)
 			}
-			// Re-read after the preceding batch (guest buffers may alias).
+			if batchErr != nil {
+				// The chain was already consumed; still publish its completion.
+				return false, errors.Join(batchErr, h.handleRequest(c))
+			}
+			// Re-read both table entries and payloads after aliased older I/O.
 			r = h.prepareRing(c)
 		}
 		if r == nil {
@@ -184,7 +211,7 @@ func (h *blockHandler) executeRing(batch []*ringRequest) error {
 		// filesystem or security policy. Such negative results transfer no bytes.
 		if result == -int32(syscall.EOPNOTSUPP) || result == -int32(syscall.ENOSYS) ||
 			result == -int32(syscall.EPERM) || result == -int32(syscall.EACCES) || result == -int32(syscall.EINVAL) ||
-			result == -int32(syscall.EAGAIN) || result == -int32(syscall.EBUSY) {
+			result == -int32(syscall.EAGAIN) || result == -int32(syscall.EBUSY) || result == -int32(syscall.EINTR) {
 			var n int
 			var err error
 			switch r.io.op {

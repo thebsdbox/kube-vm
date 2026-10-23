@@ -450,3 +450,22 @@ func TestBlockRingConfigurationAndStorageFallback(t *testing.T) {
 		_ = h.Close()
 	}
 }
+
+func TestBlockRingTransientErrorsFallBackSynchronously(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.EINTR, syscall.EAGAIN, syscall.EBUSY} {
+		t.Run(errno.Error(), func(t *testing.T) {
+			h, f := fakeRingHandler(2)
+			h.cfg.Metrics = NewBlockMetrics("test", 2<<20, false)
+			f.result = func(int, blockRingOp) int32 { return -int32(errno) }
+			q, _, statuses := ringTestQueue([]ringTestRequest{{blkTOut, 0, []byte("safe")}}, virtq.Config{})
+			if err := h.handle(q); err != nil {
+				t.Fatal(err)
+			}
+			if stats := h.cfg.Metrics.Snapshot(); statuses[0][0] != blkSOK ||
+				string(f.storage.buf[:4]) != "safe" || stats.WriteBytes != 4 ||
+				stats.CompletedOps != 1 || stats.Errors != 0 || stats.InFlight != 0 {
+				t.Fatalf("fallback failed: status=%d stats=%+v", statuses[0][0], stats)
+			}
+		})
+	}
+}

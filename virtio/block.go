@@ -201,7 +201,11 @@ func (cfg BlockDevice) NewHandler() (DeviceHandler, error) {
 	if cfg.IOUring {
 		if storage, ok := cfg.Storage.(*FileStorage); ok && storage.File != nil {
 			// COW, HTTP and custom storage must retain their interface semantics.
-			h.ring, _ = newBlockRing(storage.File, cfg.IOUringQueueDepth)
+			var err error
+			h.ring, err = newBlockRing(storage.File, cfg.IOUringQueueDepth)
+			if err != nil {
+				slog.Warn("io_uring unavailable; using synchronous block I/O", "error", err)
+			}
 		}
 	}
 

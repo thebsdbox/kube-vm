@@ -4,6 +4,7 @@ package virtio
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"strconv"
 	"sync"
@@ -15,14 +16,12 @@ import (
 
 func ringTestFile(t testing.TB, size int64) *os.File {
 	t.Helper()
-	// Keep scratch files within the checkout, including on restricted runners.
-	file, err := os.CreateTemp(".", ".block-ring-test-*")
+	file, err := os.CreateTemp(t.TempDir(), "block-ring-*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		_ = file.Close()
-		_ = os.Remove(file.Name())
 	})
 	if err := file.Truncate(size); err != nil {
 		t.Fatal(err)
@@ -186,19 +185,31 @@ func TestBlockRingLinuxAppendFileFallsBack(t *testing.T) {
 	}
 }
 
-// Compare backend costs for 32 independent 4 KiB cached reads. The worker
-// baseline uses four persistent workers, not one goroutine per operation.
+// Compare cached-read backend costs across request sizes and queue depths. The
+// worker baseline uses four persistent workers, not one goroutine per operation.
 // End-to-end VM performance additionally includes descriptor parsing and copies.
 func BenchmarkBlockFileBackends(b *testing.B) {
-	const depth = 32
-	file := ringTestFile(b, depth*4096)
+	for _, depth := range []int{1, 8, 32} {
+		for _, size := range []int{4 << 10, 128 << 10} {
+			b.Run(fmt.Sprintf("depth%d/bytes%d", depth, size), func(b *testing.B) {
+				benchmarkBlockFileBackends(b, depth, size)
+			})
+		}
+	}
+}
+
+func benchmarkBlockFileBackends(b *testing.B, depth, size int) {
+	file := ringTestFile(b, int64(depth*size))
+	if _, err := file.WriteAt(make([]byte, depth*size), 0); err != nil {
+		b.Fatal(err)
+	}
 	storage := &FileStorage{File: file}
 	ops := make([]blockRingOp, depth)
 	for i := range ops {
-		ops[i] = blockRingOp{op: blkTIn, offset: int64(i * 4096), data: make([]byte, 4096)}
+		ops[i] = blockRingOp{op: blkTIn, offset: int64(i * size), data: make([]byte, size)}
 	}
 	b.Run("sync", func(b *testing.B) {
-		b.SetBytes(depth * 4096)
+		b.SetBytes(int64(depth * size))
 		b.ReportAllocs()
 		for b.Loop() {
 			for _, op := range ops {
@@ -221,7 +232,7 @@ func BenchmarkBlockFileBackends(b *testing.B) {
 			})
 		}
 		defer func() { close(jobs); workers.Wait() }()
-		b.SetBytes(depth * 4096)
+		b.SetBytes(int64(depth * size))
 		b.ReportAllocs()
 		for b.Loop() {
 			for _, op := range ops {
@@ -240,11 +251,11 @@ func BenchmarkBlockFileBackends(b *testing.B) {
 			b.Skipf("kernel io_uring unavailable/restricted: %v", err)
 		}
 		defer ring.Close()
-		b.SetBytes(depth * 4096)
+		b.SetBytes(int64(depth * size))
 		b.ReportAllocs()
 		for b.Loop() {
 			for _, result := range ring.Execute(ops) {
-				if result != 4096 {
+				if result != int32(size) {
 					b.Fatalf("read completion: %d", result)
 				}
 			}
