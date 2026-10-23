@@ -74,9 +74,45 @@ Useful direct flags:
 - `-iso` ISO path/URL (attached as read-only block)
 - `-block` repeatable block device spec (supports `:ro`)
 - `-cow-block BASE=OVERLAY` repeatable writable copy-on-write block device
+- `-io-uring-block` opt in to experimental Linux io_uring for raw file-backed block devices
+- `-io-uring-queue-depth` maximum requests per block I/O batch (default `32`, range `1`–`256`; `0` selects the default)
 - `-tap` TAP interface name
 - `-nat` auto-create TAP with host NAT (Linux only, mutually exclusive with `-tap`)
 - `-vhost-net` request vhost-net acceleration for TAP networking (currently rejected; requires `-tap` and cannot be combined with `-nat`)
+
+### Experimental asynchronous block I/O
+
+`kube-vm` and `kube-vmctl start` / `run` accept `--io-uring-block` and
+`--io-uring-queue-depth`. Acceleration is disabled by default and changes only
+the host backend; guest virtio drivers and negotiated features are unchanged.
+For example:
+
+```sh
+./kube-vmctl start --detach --kernel ./bzImage \
+  --block file:/var/lib/kube-vm/guest.img \
+  --io-uring-block --io-uring-queue-depth 32
+```
+
+The backend probes ring creation and required operations at runtime. Unsupported
+hosts, kernels, container policies, and storage backends retain synchronous I/O.
+Only raw file-backed disks (including file-backed read-only media) are candidates:
+COW overlays, memory disks, HTTP storage, TAP networking, console, and vsock keep
+their existing implementations. No additional host permissions should be granted
+solely to bypass an io_uring restriction.
+
+Requests use host-owned buffers and bounded batches, with completions published
+in submission order. Flushes and conflicting accesses preserve ordering.
+Pause, snapshots, and shutdown wait for outstanding batch I/O before proceeding;
+slow backing storage can therefore delay these operations. Acceleration is a
+host launch choice, not a saved guest feature: request it again when launching
+from a snapshot.
+
+Performance improvements are workload-dependent, not guaranteed. Compare the
+default path and the opt-in path using identical guest workloads, request sizes,
+and queue depths; measure throughput, tail latency, host CPU, memory, and syscall
+counts. Low-depth and cached workloads may regress because batching and buffer
+copies add overhead. TAP and COW acceleration remain deferred until measurement
+justifies backend-specific changes.
 
 ## Daemon Mode
 

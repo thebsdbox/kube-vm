@@ -1,0 +1,9 @@
+# import config
+packagefile context=/home/runner/.cache/go-build/42/422b5ba0576757bd6f326ca726e393a5f281ff0669a9711327b2678721ae2998-d
+packagefile errors=/home/runner/.cache/go-build/18/18a96468ad8d60890dac244b209db1282d6ee802f1644759bf20bf88c84a651d-d
+packagefile github.com/google/go-cmp/cmp=/home/runner/work/kube-vm/kube-vm/.agent-go-work/go-build818811845/b303/_pkg_.a
+packagefile io=/home/runner/.cache/go-build/d5/d527580d61c2b15c64ca7190f957aef1e29cf2a8a247c58d6fc125fac90ecef5-d
+packagefile kube-vm/vmm=/home/runner/.cache/go-build/8d/8dd3f13d3c7f54666701ff5afae099db8ca63a2770755cbd7b728e976d32d706-d
+packagefile os=/home/runner/.cache/go-build/5a/5a246b9127afff806a8e5390948a0a9e6c936ee6c728621dd483c2868abef61e-d
+packagefile testing=/home/runner/.cache/go-build/69/696593f4c962837f3c36b0754f253285057c51a491177113f17a0110d1607aa7-d
+packagefile kube-vm/os/linux=/home/runner/.cache/go-build/7e/7ee1dd3e33d1339e3e5f747e521060c672490c4dbd4d236d4ab35c6255690878-d

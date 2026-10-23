@@ -33,37 +33,40 @@ import (
 )
 
 type Options struct {
-	MemSize       int
-	NumCPU        int
-	FirmwarePath  string
-	KernelPath    string
-	InitrdPath    string
-	ISOPath       string
-	Cmdline       string
-	SerialConsole bool
-	TapName       string
-	NATMode       bool
-	VhostNet      bool
-	VSOCKCID      uint64
-	VSOCKPort     uint32
-	SocketPath    string
-	WebHost       string
-	WebPort       int
-	WebToken      string
-	ServerMode    bool
-	BlockSpecs    []string
-	SnapshotPath  string
+	MemSize           int
+	NumCPU            int
+	FirmwarePath      string
+	KernelPath        string
+	InitrdPath        string
+	ISOPath           string
+	IOUring           bool
+	IOUringQueueDepth int
+	Cmdline           string
+	SerialConsole     bool
+	TapName           string
+	NATMode           bool
+	VhostNet          bool
+	VSOCKCID          uint64
+	VSOCKPort         uint32
+	SocketPath        string
+	WebHost           string
+	WebPort           int
+	WebToken          string
+	ServerMode        bool
+	BlockSpecs        []string
+	SnapshotPath      string
 }
 
 func DefaultOptions() Options {
 	return Options{
-		MemSize:    1024,
-		NumCPU:     1,
-		KernelPath: "bzImage",
-		Cmdline:    "console=hvc0 root=/dev/vda reboot=t",
-		SocketPath: "/tmp/kube-vm/kube-vm.sock",
-		WebHost:    "127.0.0.1",
-		ServerMode: false,
+		MemSize:           1024,
+		NumCPU:            1,
+		KernelPath:        "bzImage",
+		Cmdline:           "console=hvc0 root=/dev/vda reboot=t",
+		SocketPath:        "/tmp/kube-vm/kube-vm.sock",
+		WebHost:           "127.0.0.1",
+		ServerMode:        false,
+		IOUringQueueDepth: vmconfig.DefaultIOUringQueueDepth,
 	}
 }
 
@@ -81,6 +84,9 @@ func generateVMSSHKeyPair() (string, string, error) {
 }
 
 func Run(ctx context.Context, opts Options) error {
+	if err := vmconfig.ValidateIOUringOptions(opts.IOUring, opts.IOUringQueueDepth); err != nil {
+		return err
+	}
 	if opts.NATMode && opts.TapName != "" {
 		return fmt.Errorf("-nat and -tap are mutually exclusive")
 	}
@@ -109,19 +115,21 @@ func Run(ctx context.Context, opts Options) error {
 
 	if opts.WebPort > 0 {
 		server.defaultStart = map[string]any{
-			"mem":            opts.MemSize,
-			"cpu":            opts.NumCPU,
-			"firmware":       opts.FirmwarePath,
-			"kernel":         opts.KernelPath,
-			"initrd":         opts.InitrdPath,
-			"iso":            opts.ISOPath,
-			"cmdline":        opts.Cmdline,
-			"serial_console": opts.SerialConsole,
-			"tap":            opts.TapName,
-			"nat":            opts.NATMode,
-			"vhost":          opts.VhostNet,
-			"vsock":          opts.VSOCKPort,
-			"vsock-cid":      opts.VSOCKCID,
+			"mem":                  opts.MemSize,
+			"cpu":                  opts.NumCPU,
+			"firmware":             opts.FirmwarePath,
+			"kernel":               opts.KernelPath,
+			"initrd":               opts.InitrdPath,
+			"iso":                  opts.ISOPath,
+			"cmdline":              opts.Cmdline,
+			"serial_console":       opts.SerialConsole,
+			"tap":                  opts.TapName,
+			"nat":                  opts.NATMode,
+			"vhost":                opts.VhostNet,
+			"io_uring_block":       opts.IOUring,
+			"io_uring_queue_depth": opts.IOUringQueueDepth,
+			"vsock":                opts.VSOCKPort,
+			"vsock-cid":            opts.VSOCKCID,
 		}
 		if len(opts.BlockSpecs) > 0 {
 			blocks := make([]string, len(opts.BlockSpecs))
@@ -169,24 +177,26 @@ func Run(ctx context.Context, opts Options) error {
 
 func runLocalVM(ctx context.Context, opts Options) error {
 	cfg, netCfg, err := vmconfig.Build(vmconfig.Options{
-		UID:           "local",
-		SnapshotPath:  opts.SnapshotPath,
-		FirmwarePath:  opts.FirmwarePath,
-		KernelPath:    opts.KernelPath,
-		InitrdPath:    opts.InitrdPath,
-		BlockSpecs:    append([]string(nil), opts.BlockSpecs...),
-		ISOPath:       opts.ISOPath,
-		Cmdline:       opts.Cmdline,
-		SerialConsole: opts.SerialConsole,
-		MemMiB:        opts.MemSize,
-		NumCPU:        opts.NumCPU,
-		TapName:       opts.TapName,
-		NATMode:       opts.NATMode,
-		VhostNet:      opts.VhostNet,
-		VSOCKCID:      opts.VSOCKCID,
-		VSOCKPort:     opts.VSOCKPort,
-		ConsoleIn:     os.Stdin,
-		ConsoleOut:    os.Stdout,
+		UID:               "local",
+		SnapshotPath:      opts.SnapshotPath,
+		FirmwarePath:      opts.FirmwarePath,
+		KernelPath:        opts.KernelPath,
+		InitrdPath:        opts.InitrdPath,
+		BlockSpecs:        append([]string(nil), opts.BlockSpecs...),
+		ISOPath:           opts.ISOPath,
+		IOUring:           opts.IOUring,
+		IOUringQueueDepth: opts.IOUringQueueDepth,
+		Cmdline:           opts.Cmdline,
+		SerialConsole:     opts.SerialConsole,
+		MemMiB:            opts.MemSize,
+		NumCPU:            opts.NumCPU,
+		TapName:           opts.TapName,
+		NATMode:           opts.NATMode,
+		VhostNet:          opts.VhostNet,
+		VSOCKCID:          opts.VSOCKCID,
+		VSOCKPort:         opts.VSOCKPort,
+		ConsoleIn:         os.Stdin,
+		ConsoleOut:        os.Stdout,
 	})
 	if err != nil {
 		return err
@@ -332,6 +342,10 @@ func (s *vmServer) Examine(uid string) (control.VMDetails, error) {
 }
 
 func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
+	ioUring, ioUringDepth, err := control.ParseIOUringOptions(payload)
+	if err != nil {
+		return "", err
+	}
 	if uid == "" {
 		uid = generateUID()
 	}
@@ -460,24 +474,26 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	payload["uid"] = uid
 	logVM(uid, "start", "building VM configuration")
 	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
-		UID:           uid,
-		SnapshotPath:  asString(payload, "snapshot", ""),
-		FirmwarePath:  asString(payload, "firmware", ""),
-		KernelPath:    asString(payload, "kernel", "bzImage"),
-		InitrdPath:    asString(payload, "initrd", ""),
-		BlockSpecs:    asStringSlice(payload, "block"),
-		ISOPath:       asString(payload, "iso", ""),
-		Cmdline:       asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
-		SerialConsole: asBool(payload, "serial_console", false),
-		MemMiB:        asInt(payload, "mem", 1024),
-		NumCPU:        asInt(payload, "cpu", 1),
-		TapName:       asString(payload, "tap", ""),
-		NATMode:       asBool(payload, "nat", false),
-		VhostNet:      asBool(payload, "vhost", false),
-		VSOCKCID:      uint64(asInt(payload, "vsock-cid", 0)),
-		VSOCKPort:     uint32(asInt(payload, "vsock", 0)),
-		ConsoleIn:     consoleSession,
-		ConsoleOut:    consoleSession,
+		UID:               uid,
+		SnapshotPath:      asString(payload, "snapshot", ""),
+		FirmwarePath:      asString(payload, "firmware", ""),
+		KernelPath:        asString(payload, "kernel", "bzImage"),
+		InitrdPath:        asString(payload, "initrd", ""),
+		BlockSpecs:        asStringSlice(payload, "block"),
+		ISOPath:           asString(payload, "iso", ""),
+		IOUring:           ioUring,
+		IOUringQueueDepth: ioUringDepth,
+		Cmdline:           asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
+		SerialConsole:     asBool(payload, "serial_console", false),
+		MemMiB:            asInt(payload, "mem", 1024),
+		NumCPU:            asInt(payload, "cpu", 1),
+		TapName:           asString(payload, "tap", ""),
+		NATMode:           asBool(payload, "nat", false),
+		VhostNet:          asBool(payload, "vhost", false),
+		VSOCKCID:          uint64(asInt(payload, "vsock-cid", 0)),
+		VSOCKPort:         uint32(asInt(payload, "vsock", 0)),
+		ConsoleIn:         consoleSession,
+		ConsoleOut:        consoleSession,
 	}, provisioned, vmconfig.Build)
 	defer func() {
 		if !started {

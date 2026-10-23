@@ -27,6 +27,11 @@ type BlockDevice struct {
 	// Metrics optionally collects guest request statistics.
 	Metrics *BlockMetrics
 
+	// IOUring opts file-backed storage into Linux io_uring, when available.
+	IOUring bool
+	// IOUringQueueDepth bounds outstanding requests (default 32, maximum 256).
+	IOUringQueueDepth int
+
 	// SnapshotFeatures preserves the guest-visible feature contract when a
 	// checkpoint changes the host storage implementation (for example RAM to file).
 	SnapshotFeatures *uint64
@@ -62,11 +67,16 @@ type HTTPStorage struct {
 }
 
 type blockHandler struct {
-	cfg BlockDevice
-	r   io.ReaderAt
-	w   io.WriterAt
-	s   interface{ Sync() error }
-	wg  sync.WaitGroup
+	cfg             BlockDevice
+	r               io.ReaderAt
+	w               io.WriterAt
+	s               interface{ Sync() error }
+	wg              sync.WaitGroup
+	ring            blockRing
+	ioMu            sync.Mutex
+	lifecycleMu     sync.Mutex
+	stop            chan struct{}
+	closed, started bool
 }
 
 // blkConfig has the same fields as struct virtio_blk_config.
@@ -174,11 +184,25 @@ const (
 )
 
 func (cfg BlockDevice) NewHandler() (DeviceHandler, error) {
-	h := &blockHandler{cfg: cfg, r: cfg.Storage}
+	if cfg.IOUring {
+		if cfg.IOUringQueueDepth == 0 {
+			cfg.IOUringQueueDepth = 32
+		}
+		if cfg.IOUringQueueDepth < 1 || cfg.IOUringQueueDepth > 256 {
+			return nil, fmt.Errorf("io_uring queue depth must be between 1 and 256")
+		}
+	}
+	h := &blockHandler{cfg: cfg, r: cfg.Storage, stop: make(chan struct{})}
 
 	if !cfg.ReadOnly {
 		h.w, _ = cfg.Storage.(io.WriterAt)
 		h.s, _ = cfg.Storage.(interface{ Sync() error })
+	}
+	if cfg.IOUring {
+		if storage, ok := cfg.Storage.(*FileStorage); ok && storage.File != nil {
+			// COW, HTTP and custom storage must retain their interface semantics.
+			h.ring, _ = newBlockRing(storage.File, cfg.IOUringQueueDepth)
+		}
 	}
 
 	return h, nil
@@ -212,10 +236,24 @@ func (h *blockHandler) Ready(negotiatedFeatures uint64) error {
 
 func (h *blockHandler) QueueReady(num int, q *virtq.Queue, notify <-chan struct{}) error {
 	if num == 0 {
+		h.lifecycleMu.Lock()
+		defer h.lifecycleMu.Unlock()
+		if h.closed || h.started {
+			return fmt.Errorf("block queue already started or closed")
+		}
+		h.started = true
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
-			for range notify {
+			for {
+				select {
+				case <-h.stop:
+					return
+				case _, ok := <-notify:
+					if !ok {
+						return
+					}
+				}
 				if err := h.handle(q); err != nil {
 					slog.Error("block handler", "error", err)
 				}
@@ -227,6 +265,25 @@ func (h *blockHandler) QueueReady(num int, q *virtq.Queue, notify <-chan struct{
 }
 
 func (h *blockHandler) handle(q *virtq.Queue) error {
+	h.ioMu.Lock()
+	defer h.ioMu.Unlock()
+	if h.ring != nil {
+		for {
+			select {
+			case <-h.stop:
+				return nil
+			default:
+			}
+			var more bool
+			err := q.WithAccess(func() (err error) {
+				more, err = h.drainRing(q)
+				return err
+			})
+			if err != nil || !more {
+				return err
+			}
+		}
+	}
 	return q.WithAccess(func() error { return h.drain(q) })
 }
 
@@ -385,7 +442,22 @@ func (h *blockHandler) ReadConfig(p []byte, off int) error {
 }
 
 func (h *blockHandler) Close() error {
+	h.lifecycleMu.Lock()
+	if !h.closed {
+		h.closed = true
+		if h.stop != nil {
+			close(h.stop)
+		}
+	}
+	h.lifecycleMu.Unlock()
 	h.wg.Wait()
+	h.ioMu.Lock()
+	defer h.ioMu.Unlock()
+	if h.ring != nil {
+		err := h.ring.Close()
+		h.ring = nil
+		return err
+	}
 	return nil
 }
 

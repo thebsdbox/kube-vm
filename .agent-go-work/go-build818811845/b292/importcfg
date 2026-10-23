@@ -1,0 +1,10 @@
+# import config
+packagefile testing=/home/runner/.cache/go-build/69/696593f4c962837f3c36b0754f253285057c51a491177113f17a0110d1607aa7-d
+packagefile fmt=/home/runner/.cache/go-build/c5/c5daebe09c437cabb39eeacd0221147b4918b6adcf25a5fef77617439095377b-d
+packagefile os=/home/runner/.cache/go-build/5a/5a246b9127afff806a8e5390948a0a9e6c936ee6c728621dd483c2868abef61e-d
+packagefile runtime=/home/runner/.cache/go-build/b6/b6d38a328b9ec8b05c8afdc89fce2d47dec6316cd12ab065c45aed6388eb363d-d
+packagefile strconv=/home/runner/.cache/go-build/49/49af1e54e3c5042b711e72bb93e7d7ac8b2823db605ff1a45acd4663efcf97fa-d
+packagefile strings=/home/runner/.cache/go-build/13/133da9c42ea8671832a39309f06de6beae22ca0d5591a77e251baa92bd75537a-d
+packagefile sync=/home/runner/.cache/go-build/f0/f03d55bb64809b426c270ee96e7bd9bb5f08eefeab903e1dc89939b49639f7fa-d
+packagefile time=/home/runner/.cache/go-build/25/25f038a2d9ac45691a5c6219ec32ef53ad466063322e8db648fe640024f47916-d
+packagefile kube-vm/hoststats=/home/runner/.cache/go-build/72/724ec208b7df5d84e521c376a885e2268ffd6ddc3975147ac7e29ef61ee723ff-d

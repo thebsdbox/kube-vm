@@ -1,0 +1,16 @@
+# import config
+packagefile bytes=/home/runner/.cache/go-build/9c/9c872f65c7226a951bf0620981514bd392815da968e21b2eae80d30f4110cf5c-d
+packagefile fmt=/home/runner/.cache/go-build/c5/c5daebe09c437cabb39eeacd0221147b4918b6adcf25a5fef77617439095377b-d
+packagefile github.com/google/go-cmp/cmp/internal/diff=/home/runner/work/kube-vm/kube-vm/.agent-go-work/go-build818811845/b304/_pkg_.a
+packagefile github.com/google/go-cmp/cmp/internal/flags=/home/runner/work/kube-vm/kube-vm/.agent-go-work/go-build818811845/b305/_pkg_.a
+packagefile github.com/google/go-cmp/cmp/internal/function=/home/runner/work/kube-vm/kube-vm/.agent-go-work/go-build818811845/b306/_pkg_.a
+packagefile github.com/google/go-cmp/cmp/internal/value=/home/runner/work/kube-vm/kube-vm/.agent-go-work/go-build818811845/b307/_pkg_.a
+packagefile math=/home/runner/.cache/go-build/fe/fe8c0238762a0920412b447d45eec9498349f1e1e6e5bff0bd762b77417a928f-d
+packagefile math/rand=/home/runner/.cache/go-build/6a/6a6cf521686f8632eeb321c1fc01d232b7c01030098db1843453030b1f2f2e16-d
+packagefile reflect=/home/runner/.cache/go-build/d2/d269c5ccb88872b0bda2cb31e83dce052801ed14e03c6d10b71f3a29aa8dc871-d
+packagefile regexp=/home/runner/.cache/go-build/bc/bc48a459a40e11546f80f52e1af8a50c891c4a0d8b964e3bc9aee55f56d64096-d
+packagefile strconv=/home/runner/.cache/go-build/49/49af1e54e3c5042b711e72bb93e7d7ac8b2823db605ff1a45acd4663efcf97fa-d
+packagefile strings=/home/runner/.cache/go-build/13/133da9c42ea8671832a39309f06de6beae22ca0d5591a77e251baa92bd75537a-d
+packagefile time=/home/runner/.cache/go-build/25/25f038a2d9ac45691a5c6219ec32ef53ad466063322e8db648fe640024f47916-d
+packagefile unicode=/home/runner/.cache/go-build/8c/8c363f1b86a912852d5bfa04ebb68663855f488667b7adad3964809184c2596d-d
+packagefile unicode/utf8=/home/runner/.cache/go-build/4e/4e64a73101a56c51cf904fe565f7e80f2aae81d61ba9f2493cbdc7d60bd13ebd-d
