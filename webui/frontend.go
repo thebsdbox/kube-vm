@@ -269,7 +269,13 @@ const frontendHTML = `<!doctype html>
 						<div class="field"><label for="start-cpu">Virtual CPUs</label><input id="start-cpu" name="cpu" type="number" min="1" value="1" /></div>
 						<div class="field"><label for="start-kernel">Kernel image</label><input id="start-kernel" name="kernel" value="bzImage" /></div>
 						<div class="field"><label for="start-initrd">Initial RAM disk</label><input id="start-initrd" name="initrd" value="initramfs.cpio.gz" /></div>
-			<div class="field base-disk-field"><label for="base-disk">Base disk</label><select name="base_disk" id="base-disk"><option value="">none</option></select></div>
+			<div class="field base-disk-field">
+				<label for="base-disk">Base disk</label><select name="base_disk" id="base-disk"><option value="">none</option></select>
+				<p id="image-policy" class="section-note" role="status">Loading daemon signature policy…</p>
+				<button type="button" id="verify-base-disk" disabled>Verify selected base image</button>
+				<p id="image-verification" class="section-note" role="status"></p>
+				<p class="section-note">Verification is point-in-time only. VM startup enforces daemon policy again. Signing and key generation belong on a trusted build host, not in this browser.</p>
+			</div>
             <div class="field" style="justify-content: end;">
               <label>&nbsp;</label>
               <label style="display:flex; align-items:center; gap:8px; margin:0;">
@@ -471,21 +477,82 @@ const frontendHTML = `<!doctype html>
 			}
 		}
 
+		let imageVerificationGeneration = 0;
+		let imageVerificationPending = false;
+		const imagePolicyEl = document.getElementById('image-policy');
+		const imageVerificationEl = document.getElementById('image-verification');
+		const verifyBaseDiskEl = document.getElementById('verify-base-disk');
+
+		function resetImageVerification() {
+			imageVerificationGeneration++;
+			imageVerificationEl.textContent = '';
+			verifyBaseDiskEl.disabled = imageVerificationPending || !baseDiskSelectEl.value;
+		}
+
+		async function refreshImagePolicy() {
+			try {
+				const body = await api('/api/v1/disks/policy');
+				const p = body.policy;
+				imagePolicyEl.textContent = 'Daemon signatures: ' + (p.required ? 'required' : 'optional (legacy unsigned images allowed)') +
+					'; trusted keys: ' + p.trusted_keys + '; maximum image bytes: ' + p.max_bytes +
+					'; unsigned snapshots: ' + (p.allow_unsigned_snapshots ? 'allowed' : 'not opted in') +
+					'. This verification always requires a trusted signature.';
+			} catch (err) {
+				imagePolicyEl.textContent = 'Cannot load daemon signature policy: ' + err.message;
+			}
+		}
+
+		async function verifySelectedBaseDisk() {
+			const disk = baseDiskSelectEl.value;
+			if (!disk || imageVerificationPending) return;
+			const generation = ++imageVerificationGeneration;
+			imageVerificationPending = true;
+			verifyBaseDiskEl.disabled = true;
+			imageVerificationEl.textContent = 'Verifying trusted signature and complete image bytes…';
+			try {
+				const body = await api('/api/v1/disks/base/verify', {
+					method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({disk: disk})
+				});
+				if (generation !== imageVerificationGeneration || disk !== baseDiskSelectEl.value) return;
+				if (!body.verification || body.verification.verified !== true) throw new Error('No trusted verification returned');
+				imageVerificationEl.textContent = 'Trusted signature verified. SHA256: ' + body.verification.sha256 +
+					'; length: ' + body.verification.length + ' bytes. Point-in-time result only; startup rechecks policy.';
+			} catch (err) {
+				if (generation === imageVerificationGeneration && disk === baseDiskSelectEl.value) {
+					imageVerificationEl.textContent = 'Verification failed: ' + err.message;
+				}
+			} finally {
+				imageVerificationPending = false;
+				verifyBaseDiskEl.disabled = !baseDiskSelectEl.value;
+			}
+		}
+		baseDiskSelectEl.addEventListener('change', resetImageVerification);
+		verifyBaseDiskEl.addEventListener('click', verifySelectedBaseDisk);
+
 		async function refreshBaseDiskOptions() {
 			if (!baseDiskSelectEl) return;
 			try {
 				const body = await api('/api/v1/disks/base');
 				const disks = Array.isArray(body && body.disks) ? body.disks : [];
 				const current = baseDiskSelectEl.value;
-				baseDiskSelectEl.innerHTML = '<option value="">none</option>' + disks.map(function(path) {
-					const label = String(path || '').replace(/^.*\/base-disks\//, '');
-					return '<option value="' + path + '">' + label + '</option>';
-				}).join('');
+				baseDiskSelectEl.replaceChildren();
+				const none = document.createElement('option');
+				none.value = '';
+				none.textContent = 'none';
+				baseDiskSelectEl.appendChild(none);
+				for (const path of disks) {
+					const option = document.createElement('option');
+					option.value = String(path);
+					option.textContent = String(path).replace(/^.*\/base-disks\//, '');
+					baseDiskSelectEl.appendChild(option);
+				}
 				if (disks.includes(current)) {
 					baseDiskSelectEl.value = current;
 				}
-			} catch (_) {
-				baseDiskSelectEl.innerHTML = '<option value="">none</option>';
+				resetImageVerification();
+			} catch (err) {
+				resetImageVerification();
+				imageVerificationEl.textContent = 'Cannot load base disks: ' + err.message;
 			}
 		}
 
@@ -752,6 +819,7 @@ const frontendHTML = `<!doctype html>
 				if (el && typeof el.value !== 'undefined') {
 					el.value = cfg[key] || '';
 				}
+				if (typeof resetImageVerification === 'function') resetImageVerification();
 			}
 			if (natModeEl) {
 				natModeEl.checked = !!cfg.nat;
@@ -2393,7 +2461,8 @@ const refreshBtn = document.getElementById('refresh');
 		initStatsHistory();
 		initWorkspace();
 		ensureTerminal();
-		refreshBaseDiskOptions().catch(() => {});
+		refreshBaseDiskOptions();
+		refreshImagePolicy();
 		refreshGlobalConfigs().catch(() => {});
 		renderConfigRows();
     refresh().catch(err => statusEl.textContent = err.message);

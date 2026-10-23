@@ -146,6 +146,8 @@ func Run(ctx context.Context, opts Options) error {
 				DefaultStartPayload: server.defaultStartPayload,
 				GlobalConfigs:       server.defaultConfigs,
 				BaseDisks:           server.listBaseDisks,
+				ImagePolicy:         server.imagePolicy,
+				VerifyBaseDisk:      server.verifyBaseDisk,
 				SaveConfig:          server.saveConfig,
 				DeleteConfig:        server.deleteConfig,
 				ConsoleSocket:       server.consoleSocket,
@@ -225,6 +227,7 @@ func runLocalVM(ctx context.Context, opts Options) error {
 
 type vmServer struct {
 	mu            sync.Mutex
+	imageVerifyMu sync.Mutex
 	ctx           context.Context
 	socketPath    string
 	configsPath   string
@@ -1176,7 +1179,7 @@ func (s *vmServer) storeSavedConfigs(items []map[string]any) error {
 }
 
 func (s *vmServer) listBaseDisks() []string {
-	disks, err := vmconfig.ListBaseDisks(vmconfig.DefaultBaseDiskDir)
+	disks, err := vmconfig.ListBaseDisks("")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "kube-vm: list base disks: %v\n", err)
 		return nil

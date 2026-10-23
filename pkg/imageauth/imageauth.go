@@ -241,8 +241,8 @@ func Hash(r io.ReaderAt, size int64) ([32]byte, error) {
 	return digest, nil
 }
 
-func fetch(path string, limit int64) ([]byte, error) {
-	r, err := reader(path)
+func fetchFrom(path string, limit int64, read func(string) (io.ReadCloser, error)) ([]byte, error) {
+	r, err := read(path)
 	if err != nil {
 		return nil, err
 	}
@@ -288,8 +288,30 @@ func sidecar(path, suffix string) string {
 // Open returns a sealed, authenticated file, or an ordinary read-only local
 // handle for an unsigned legacy image when policy permits it.
 func Open(path string, p Policy) (_ *os.File, digest [32]byte, verified bool, err error) {
-	m, me := fetch(sidecar(path, ManifestSuffix), manifestSize)
-	s, se := fetch(sidecar(path, SignatureSuffix), ed25519.SignatureSize)
+	return open(path, p, reader)
+}
+
+// OpenLocal verifies a local image and its sidecars within a pinned directory.
+// os.Root confines symlink resolution even if entries change during verification.
+func OpenLocal(root *os.Root, name string, p Policy) (*os.File, [32]byte, bool, error) {
+	p.Required = true
+	return open(name, p, func(name string) (io.ReadCloser, error) {
+		f, err := root.OpenFile(name, os.O_RDONLY|unix.O_NONBLOCK, 0)
+		if err != nil {
+			return nil, err
+		}
+		st, err := f.Stat()
+		if err != nil || !st.Mode().IsRegular() {
+			f.Close()
+			return nil, fmt.Errorf("image and sidecars must be regular files")
+		}
+		return f, nil
+	})
+}
+
+func open(path string, p Policy, read func(string) (io.ReadCloser, error)) (_ *os.File, digest [32]byte, verified bool, err error) {
+	m, me := fetchFrom(sidecar(path, ManifestSuffix), manifestSize, read)
+	s, se := fetchFrom(sidecar(path, SignatureSuffix), ed25519.SignatureSize, read)
 	if !p.Required && errors.Is(me, os.ErrNotExist) && errors.Is(se, os.ErrNotExist) {
 		u, e := url.Parse(path)
 		if e != nil {
@@ -324,7 +346,7 @@ func Open(path string, p Policy) (_ *os.File, digest [32]byte, verified bool, er
 	if size == 0 || size > uint64(p.MaxBytes) || size >= uint64(^uint64(0)>>1) {
 		return nil, digest, false, fmt.Errorf("signed image length exceeds policy limit")
 	}
-	r, err := reader(path)
+	r, err := read(path)
 	if err != nil {
 		return nil, digest, false, err
 	}

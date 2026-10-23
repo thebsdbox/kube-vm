@@ -351,6 +351,22 @@ There is no request flag to disable it or supply a trusted signer. The offline
 `image verify --trusted-key` option applies only to that invocation, not daemon
 policy. Invalid environment settings fail closed.
 
+In the web UI's Start panel, the base-disk selector shows the daemon's read-only
+signature policy. **Verify selected base image** checks the complete managed
+local image and its sidecars against the daemon's trusted keys, even when
+startup enforcement is optional. Success reports a trusted signature, SHA256,
+and logical byte length. Errors (including missing sidecars or untrusted keys)
+are shown explicitly. This is a point-in-time check, not permission to skip
+verification: VM startup still enforces the current operator policy.
+The authenticated `GET /api/v1/disks/policy` and
+`POST /api/v1/disks/base/verify` (`{"disk":"<listed base disk>"}`) expose no policy
+overrides, key uploads, signing, or key generation. Verification is restricted
+to currently listed managed bases; image and sidecar symlinks cannot escape
+their base directory. The daemon permits only one web verification at a time;
+concurrent requests fail as busy rather than copying multiple images in memory.
+Generate keys and sign images on a trusted build host;
+never send signing private keys to the browser or daemon.
+
 Publish the image together with `<image>.manifest` and `<image>.sig`.
 Manifest v1 is exactly 60 binary bytes: 16-byte `kubevm-image` magic padded
 with zeroes, little-endian uint32 version `1`, little-endian uint64 logical

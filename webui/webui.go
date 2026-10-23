@@ -33,6 +33,8 @@ type Service struct {
 	DefaultStartPayload func() map[string]any
 	GlobalConfigs       func() []map[string]any
 	BaseDisks           func() []string
+	ImagePolicy         func() (ImagePolicy, error)
+	VerifyBaseDisk      func(string) (ImageVerification, error)
 	SaveConfig          func(item map[string]any) (map[string]any, error)
 	DeleteConfig        func(id string) error
 	ConsoleSocket       func(uid string) (string, error)
@@ -116,6 +118,9 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "disks": disks})
 	}))
+
+	mux.HandleFunc("/api/v1/disks/policy", api(imagePolicyHandler(svc)))
+	mux.HandleFunc("/api/v1/disks/base/verify", api(verifyBaseDiskHandler(svc)))
 
 	mux.HandleFunc("/api/v1/configs/global", api(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
