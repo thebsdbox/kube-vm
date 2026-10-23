@@ -1,4 +1,0 @@
-# import config
-packagefile github.com/google/go-cmp/cmp/internal/flags=/home/runner/work/kube-vm/kube-vm/.agent-go-work/go-build818811845/b305/_pkg_.a
-packagefile math/rand=/home/runner/.cache/go-build/6a/6a6cf521686f8632eeb321c1fc01d232b7c01030098db1843453030b1f2f2e16-d
-packagefile time=/home/runner/.cache/go-build/25/25f038a2d9ac45691a5c6219ec32ef53ad466063322e8db648fe640024f47916-d

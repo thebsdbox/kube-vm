@@ -383,6 +383,55 @@ func TestBlockRingCloseWithoutQueue(t *testing.T) {
 	}
 }
 
+func TestBlockRingResetDrainsAndRestartsQueue(t *testing.T) {
+	h, f := fakeRingHandler(2)
+	f.entered, f.resume = make(chan struct{}), make(chan struct{})
+	q, _, status := ringTestQueue([]ringTestRequest{{blkTOut, 0, []byte("old")}}, virtq.Config{})
+	notify := make(chan struct{}, 1)
+	notify <- struct{}{}
+	if err := h.QueueReady(0, q, notify); err != nil {
+		t.Fatal(err)
+	}
+	<-f.entered
+	close(notify)
+	reset := make(chan error, 1)
+	go func() { reset <- h.ResetQueues() }()
+	select {
+	case <-reset:
+		t.Fatal("reset did not drain outstanding I/O")
+	case <-time.After(10 * time.Millisecond):
+	}
+	close(f.resume)
+	select {
+	case err := <-reset:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("reset did not join retired owner")
+	}
+	if status[0][0] != blkSOK || f.closed != 0 || h.ring != f {
+		t.Fatal("reset lost completion or closed reusable backend")
+	}
+	f.entered, f.resume = nil, nil
+	q, _, status = ringTestQueue([]ringTestRequest{{blkTOut, 1, []byte("new")}}, virtq.Config{})
+	notify = make(chan struct{}, 1)
+	notify <- struct{}{}
+	close(notify)
+	if err := h.QueueReady(0, q, notify); err != nil {
+		t.Fatal("queue could not restart:", err)
+	}
+	if err := h.ResetQueues(); err != nil {
+		t.Fatal(err)
+	}
+	if status[0][0] != blkSOK || string(f.storage.buf[512:515]) != "new" {
+		t.Fatal("reinitialized queue failed")
+	}
+	if err := h.Close(); err != nil || f.closed != 1 {
+		t.Fatal("close after reset failed")
+	}
+}
+
 func TestBlockRingConfigurationAndStorageFallback(t *testing.T) {
 	for _, depth := range []int{-1, 257} {
 		if _, err := (BlockDevice{Storage: &MemStorage{}, IOUring: true, IOUringQueueDepth: depth}).NewHandler(); err == nil {

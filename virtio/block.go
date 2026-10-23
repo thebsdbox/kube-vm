@@ -461,6 +461,20 @@ func (h *blockHandler) Close() error {
 	return nil
 }
 
+// ResetQueues joins retired queue owners without closing the storage backend.
+// The bus must first close their notification channels, invalidate access, and
+// drain active I/O. It must release its gate before calling this method.
+func (h *blockHandler) ResetQueues() error {
+	h.lifecycleMu.Lock()
+	defer h.lifecycleMu.Unlock()
+	h.wg.Wait()
+	if h.closed {
+		return fmt.Errorf("block device is closed")
+	}
+	h.started = false
+	return nil
+}
+
 func (h *blockHandler) getBlkConfig() (*blkConfig, error) {
 	sz, err := h.cfg.Storage.Size()
 	if err != nil {

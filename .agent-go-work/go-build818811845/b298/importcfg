@@ -1,8 +1,0 @@
-# import config
-packagefile errors=/home/runner/.cache/go-build/18/18a96468ad8d60890dac244b209db1282d6ee802f1644759bf20bf88c84a651d-d
-packagefile fmt=/home/runner/.cache/go-build/c5/c5daebe09c437cabb39eeacd0221147b4918b6adcf25a5fef77617439095377b-d
-packagefile golang.org/x/sys/unix=/home/runner/.cache/go-build/e5/e5eac558ab7384e4d7f94ebd01b9fc9978bf5316d0b4ab5ab49860dced554f83-d
-packagefile os=/home/runner/.cache/go-build/5a/5a246b9127afff806a8e5390948a0a9e6c936ee6c728621dd483c2868abef61e-d
-packagefile strings=/home/runner/.cache/go-build/13/133da9c42ea8671832a39309f06de6beae22ca0d5591a77e251baa92bd75537a-d
-packagefile testing=/home/runner/.cache/go-build/69/696593f4c962837f3c36b0754f253285057c51a491177113f17a0110d1607aa7-d
-packagefile kube-vm/kvm=/home/runner/work/kube-vm/kube-vm/.agent-go-work/go-build818811845/b296/_pkg_.a

@@ -114,6 +114,15 @@ counts. Low-depth and cached workloads may regress because batching and buffer
 copies add overhead. TAP and COW acceleration remain deferred until measurement
 justifies backend-specific changes.
 
+The backend microbenchmark compares synchronous, bounded-worker, and io_uring
+file reads (the io_uring cases skip when unavailable):
+
+```sh
+go test -run '^$' -bench BenchmarkBlockFileBackends -benchmem ./virtio
+```
+
+This measures backend overhead, not end-to-end guest performance.
+
 ## Daemon Mode
 
 Start daemon and control socket:

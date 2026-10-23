@@ -5,6 +5,7 @@ package virtio
 import (
 	"bytes"
 	"os"
+	"strconv"
 	"sync"
 	"testing"
 	"unsafe"
@@ -101,6 +102,30 @@ func TestBlockRingLinuxShortRead(t *testing.T) {
 	results := ring.Execute(ops)
 	if results[0] != 2 || results[1] != 0 || string(ops[0].data[:2]) != "ab" {
 		t.Fatalf("short reads: %v, data=%q", results, ops[0].data)
+	}
+}
+
+func TestBlockRingLinuxDepthAndWrap(t *testing.T) {
+	for _, depth := range []int{1, 3, 256} {
+		t.Run(strconv.Itoa(depth), func(t *testing.T) {
+			file := ringTestFile(t, int64(depth*512))
+			ring, err := newBlockRing(file, depth)
+			if err != nil {
+				t.Skipf("kernel io_uring unavailable/restricted: %v", err)
+			}
+			defer ring.Close()
+			ops := make([]blockRingOp, depth)
+			for i := range ops {
+				ops[i] = blockRingOp{op: blkTOut, offset: int64(i * 512), data: bytes.Repeat([]byte{byte(i)}, 512)}
+			}
+			for range 5 {
+				for i, result := range ring.Execute(ops) {
+					if result != 512 {
+						t.Fatalf("operation %d: result=%d", i, result)
+					}
+				}
+			}
+		})
 	}
 }
 
