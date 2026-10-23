@@ -85,6 +85,8 @@ Useful direct flags:
 `kube-vm` and `kube-vmctl start` / `run` accept `--io-uring-block` and
 `--io-uring-queue-depth`. Acceleration is disabled by default and changes only
 the host backend; guest virtio drivers and negotiated features are unchanged.
+The web UI exposes the same opt-in checkbox and queue depth under **Show advanced**
+in the VM launch form, including saved and recent launch configurations.
 For example:
 
 ```sh

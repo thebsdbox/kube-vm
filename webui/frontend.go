@@ -288,6 +288,8 @@ const frontendHTML = `<!doctype html>
 							<div class="field"><label for="start-iso">ISO image (optional)</label><input id="start-iso" name="iso" /></div>
 							<div class="field"><label for="start-tap">Custom TAP interface</label><input id="start-tap" name="tap" /></div>
 							<div class="field"><label for="start-vhost">vhost-net (currently unavailable)</label><input id="start-vhost" name="vhost" type="checkbox" style="width:auto;" /></div>
+							<div class="field"><label for="start-io-uring">io_uring block I/O (experimental)</label><input id="start-io-uring" name="io_uring_block" type="checkbox" style="width:auto;" /><small class="section-note">Opt in for raw file-backed disks only. Falls back to synchronous I/O when unavailable; CoW disks are not accelerated.</small></div>
+							<div class="field"><label for="start-io-uring-depth">io_uring queue depth</label><input id="start-io-uring-depth" name="io_uring_queue_depth" type="number" min="0" max="256" step="1" value="32" /><small class="section-note">1–256 requests per batch; 0 selects the default (32).</small></div>
 			  <div class="field" style="grid-column: 1 / -1;"><label>Cmdline</label><input name="cmdline" value="console=hvc0 root=/dev/vda reboot=t" /></div>
 							<div class="field"><label>Resume from checkpoint</label><input name="snapshot" placeholder="/tmp/kube-vm/vm.snap" /><small class="section-note">Uses saved CPU, memory, disks, and networking instead of the boot fields. Keep the checkpoint's sibling storage directory alongside it.</small></div>
               <div class="field"><label>CoW base</label><input name="cow_base" placeholder="/var/lib/kube-vm/base.img" /></div>
@@ -366,6 +368,8 @@ const frontendHTML = `<!doctype html>
 	const themeToggleEl = document.getElementById('theme-toggle');
 	const natModeEl = document.getElementById('start-nat');
 	const vhostNetEl = document.getElementById('start-vhost');
+	const ioUringEl = document.getElementById('start-io-uring');
+	const ioUringDepthEl = document.getElementById('start-io-uring-depth');
 	const serialConsoleEl = document.getElementById('start-serial-console');
 	const tapInputEl = document.querySelector('input[name="tap"]');
 	const cmdlineInputEl = document.querySelector('input[name="cmdline"]');
@@ -541,6 +545,8 @@ const frontendHTML = `<!doctype html>
 				tap: String(cfg.tap || '').trim(),
 				nat: !!cfg.nat,
 				vhost: !!cfg.vhost,
+				io_uring_block: !!cfg.io_uring_block,
+				io_uring_queue_depth: Number(cfg.io_uring_queue_depth || 32),
 				snapshot: String(cfg.snapshot || '').trim(),
 				cow_base: extracted.cow_base,
 				cow_overlay: extracted.cow_overlay,
@@ -718,6 +724,11 @@ const frontendHTML = `<!doctype html>
 
 		function collectFormConfig() {
 			const fd = new FormData(startFormEl);
+			const ioUring = !!(ioUringEl && ioUringEl.checked);
+			const depth = Number(fd.get('io_uring_queue_depth') || 32);
+			if (ioUring && (!Number.isInteger(depth) || depth < 0 || depth > 256)) {
+				throw new Error('io_uring queue depth must be an integer between 1 and 256 (0 uses 32)');
+			}
 			return normalizeConfigPayload({
 				uid: fd.get('uid'),
 				mem: fd.get('mem'),
@@ -731,6 +742,8 @@ const frontendHTML = `<!doctype html>
 				tap: fd.get('tap'),
 				nat: !!(natModeEl && natModeEl.checked),
 				vhost: !!(vhostNetEl && vhostNetEl.checked),
+				io_uring_block: ioUring,
+				io_uring_queue_depth: depth,
 				snapshot: fd.get('snapshot'),
 				cow_base: fd.get('cow_base'),
 				cow_overlay: fd.get('cow_overlay'),
@@ -759,6 +772,12 @@ const frontendHTML = `<!doctype html>
 			if (vhostNetEl) {
 				vhostNetEl.checked = !!cfg.vhost;
 			}
+			if (ioUringEl) {
+				ioUringEl.checked = !!cfg.io_uring_block;
+			}
+			if (ioUringDepthEl) {
+				ioUringDepthEl.value = String(cfg.io_uring_queue_depth || 32);
+			}
 			if (serialConsoleEl) {
 				serialConsoleEl.checked = !!cfg.serial_console;
 			}
@@ -769,10 +788,11 @@ const frontendHTML = `<!doctype html>
 			const network = cfg.nat ? 'nat' : (cfg.tap ? 'tap:' + cfg.tap + (cfg.vhost ? ' vhost' : '') : 'none');
 			const baseDisk = cfg.base_disk ? ', base ' + String(cfg.base_disk).replace(/^.*\/base-disks\//, '') : '';
 			const serialMode = cfg.serial_console ? ', ttyS0' : '';
+			const blockIO = cfg.io_uring_block ? ', io_uring depth ' + (cfg.io_uring_queue_depth || 32) : '';
 			const storage = cfg.cow_base && cfg.cow_overlay
 				? ', cow ' + cfg.cow_base + ' -> ' + cfg.cow_overlay
 				: (cfg.block ? ', block ' + String(cfg.block).split(/\n|,/).filter(Boolean).length : '');
-			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + serialMode;
+			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + serialMode + blockIO;
 		}
 
 		function newConfigID() {
@@ -2305,6 +2325,8 @@ const frontendHTML = `<!doctype html>
         for (const pair of fd.entries()) {
           if (typeof pair[1] === 'string' && pair[1].trim() !== '') payload[pair[0]] = pair[1];
         }
+				payload.io_uring_block = runConfig.io_uring_block;
+				payload.io_uring_queue_depth = runConfig.io_uring_queue_depth;
 				const sshAccess = collectSSHAccess(runConfig);
 				if (sshAccess) payload.ssh_access = sshAccess;
 				const provision = await collectProvisionEntries(runConfig);
