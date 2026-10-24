@@ -13,10 +13,12 @@ kube-vm is a Linux KVM-based VM runner written in Go. It supports:
 
 - Linux amd64 host
 - `/dev/kvm` available
-- Go 1.24+
+- Go 1.26+
 - for TAP networking: permissions to create/use TAP interfaces
 - for NAT networking: `ip` and `iptables` available on host
-- for `build-disk`: Docker + loop mount permissions (`sudo`)
+- for image building: a separately operated `kube-vm-builder` daemon with a
+  supported, patched Docker Engine, `mkfs.ext4`, `e2fsck`, and loop mount
+  permissions (normally run explicitly as root; never setuid or automatic sudo)
 
 ## Build
 
@@ -26,14 +28,15 @@ make build
 
 This creates:
 
-- `./kube-vm`
-- `./kube-vmctl`
+- `./bin/kube-vm`
+- `./bin/kube-vmctl` (not setuid)
 
 ## Make Targets
 
 - `make build`: build daemon and client
 - `make build-vm`: build `kube-vm`
 - `make build-client`: build `kube-vmctl`
+- `make build-builder`: build the separate `bin/kube-vm-builder` binary
 - `make clean`: remove binaries
 - `make demo`: start demo screen session from `kube-vm-screen.rc`
 - `make exit-demo`: stop demo screen session
@@ -44,13 +47,130 @@ This creates:
 - `DOCKER_TAG` required
 - `DOCKERFILE` optional (if set, image is built first)
 - `DISK_IMG` default `kube-vm-disk.img`
-- `MOUNT_DIR` default `/mnt`
+- `DISK_DIR` default `disks` (a **client-local download directory**)
+- `DISK_SIZE` default `2500M`
+- `BUILDER_SOCKET` default `/run/kube-vm-builder.sock`
+- `MOUNT_DIR` / `--mount-dir` are now rejected: mounts belong to the builder,
+  not to the client. No client-controlled host path is sent to the builder.
 
 Example:
 
 ```sh
 make build-disk DOCKER_TAG=my-rootfs DOCKERFILE=./Dockerfile DISK_IMG=guest.img
 ```
+
+### Standalone image builder and signer
+
+`kube-vm-builder/` is an independent Go module staged here for extraction into
+the separate **kube-vm-builder** repository. It has no imports from kube-vm.
+The root module uses a local `replace` only to share its socket client/protocol;
+the VM runner and `kube-vmctl` no longer import Docker or image-build code.
+`make build` does not build or launch the builder.
+
+Build it with `make build-builder`, or independently:
+
+```sh
+cd kube-vm-builder
+go build -o ../bin/kube-vm-builder ./cmd/kube-vm-builder
+```
+
+Operator setup (use an owner-only directory whose parents are not
+group/world-writable):
+
+```sh
+# Offline operator operation; creates new files only, never overwrites keys.
+bin/kube-vm-builder local-image keygen \
+  --private-key /secure/image.key --public-key /secure/image.key.pub
+
+# Run explicitly with Docker + loop-mount privileges. Never install setuid.
+# Supply a secret, randomly generated token of at least 32 characters through
+# the environment; don't put tokens in URLs, Dockerfiles, or shell history.
+export KUBEVM_BUILDER_TOKEN
+bin/kube-vm-builder serve --signing-key /secure/image.key \
+  --work-dir /var/lib/kube-vm-builder --socket /run/kube-vm-builder.sock
+```
+
+The UI is at **http://127.0.0.1:9091**. Paste the token into its password field,
+edit/paste a Dockerfile, select a tag, artifact name and disk size, and optionally
+sign the completed image. Docker and ext4 command output streams live, with
+explicit terminal success/error events. Download the disk and detached sidecars
+using the result buttons. The browser keeps no persistent token/key storage;
+private signing keys never enter API requests, responses, or the browser.
+Use the CLI for large image downloads (the browser assembles a download Blob
+in memory). No relative `COPY`/`ADD` files or build-context directory are uploaded:
+only Dockerfile contents are sent. Such Dockerfiles must be context-free;
+network `ADD` sources and `RUN` commands remain Docker operations. An empty
+Dockerfile exports an existing daemon-local image. Base images must already
+be available to Docker, or be resolved during a Dockerfile build.
+
+```sh
+bin/kube-vm-builder --builder-socket /run/kube-vm-builder.sock build-disk \
+  --tag guest:latest --dockerfile ./Dockerfile --disk-image guest.img --sign
+
+# kube-vmctl is a handoff client, not a local privileged builder.
+bin/kube-vmctl --builder-socket /run/kube-vm-builder.sock build-disk \
+  --tag guest:latest --dockerfile - --disk-image second.img < Dockerfile
+bin/kube-vmctl --builder-socket /run/kube-vm-builder.sock image sign second.img
+bin/kube-vmctl image download second.img.manifest
+bin/kube-vmctl image download second.img.sig
+
+# Optional: generate the single operator-configured daemon key if absent.
+# No key paths are accepted from clients; only its public hex value is returned.
+bin/kube-vmctl image keygen
+
+# Explicit offline signing / verification, without any VM policy change:
+bin/kube-vm-builder local-image sign ./guest.img --key /secure/image.key
+bin/kube-vm-builder local-image verify ./guest.img \
+  --public-key /secure/image.key.pub
+```
+
+`--socket` remains the **VM** socket in `kube-vmctl`; `--builder-socket` is
+independent. Builder commands refuse elevated setuid/setgid clients; rebuild old
+setuid `kube-vmctl` installations before using them. Client Dockerfile paths are
+read locally; `--disk-dir` is used locally only. Existing downloads, artifacts,
+keys, and sidecars are never overwritten.
+
+The service is privileged host access, not a multi-tenant sandbox. Treat token
+holders and Unix-socket users as trusted host administrators; Dockerfiles can
+execute arbitrary build commands and contact networks. HTTP binds loopback only
+and **refuses startup without a token**, even on localhost. Disable TCP with
+`serve --http=''` for socket-only operation. The Unix socket is `0600`, and a
+pre-existing socket/path is never blindly unlinked. Use a trusted TLS proxy or
+SSH tunnel for remote administration; don't expose the plaintext HTTP port.
+All API routes (including downloads) require bearer auth on TCP and reject
+cross-origin requests. Use a supported patched Docker **Engine**: the retained
+v24 SDK dependency is client-only, not an embedded Docker daemon; old Engine
+authorization/archive vulnerabilities are not fixed by this extraction.
+
+The same API is available over HTTP and the Unix socket:
+`POST /api/operate` accepts `{"action":"build","name":"guest.img","tag":"guest:latest","size":"2500M","dockerfile":"FROM ubuntu:24.04\n","sign":true}`.
+Actions `sign` (with `name`) and `keygen` use only the preconfigured daemon key.
+Responses stream NDJSON `log` events followed by exactly one `result` or `error`;
+clients must check the terminal event, not just HTTP status.
+`GET /api/artifacts/NAME` downloads an owned disk or sidecar. On TCP, use the
+standard HTTP bearer-token authentication header. Socket access
+is authorized by filesystem permissions.
+
+The daemon owns a `0700` workspace and per-job subdirectories, serializes
+build/sign/keygen operations, limits requests to 1 MiB and streamed logs to
+4 MiB, and caps disk sizes at `--max-size` (default `64G`, minimum `16M`).
+At most 32 workspace entries are accepted (signed sidecars also consume
+entries). Operations time out after 30 minutes; cancellation kills disk
+commands and cancels Docker requests. Unmount/fsck failures prevent signing;
+`e2fsck` exit status 1 is corrected success, while status 2 fails.
+Failed workspaces are deliberately retained, because recursively deleting a
+still-mounted rootfs is unsafe. An operator must inspect/unmount them before
+cleanup. Completed artifacts persist but API download/sign ownership is limited
+to artifacts built during the **current server session**; after restart, archive
+or remove old outputs offline before reusing names. No remote deletion, arbitrary
+path signing, or VM runtime verification policy is exposed.
+
+Signing reuses **PR #9's exact format**: hex Ed25519 key files (64-byte private,
+32-byte public), a 60-byte `.manifest` (16-byte magic, little-endian version 1
+and logical image length, then SHA-256), and a raw 64-byte detached `.sig`.
+The digest covers the entire logical disk, including sparse zero regions.
+**Runtime verification/enforcement remains in unmerged PR #9**; building or
+signing here does not make the current kube-vm runtime enforce signatures.
 
 ## Running kube-vm Directly
 

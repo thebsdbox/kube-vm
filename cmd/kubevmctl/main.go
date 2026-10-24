@@ -21,8 +21,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
+	builderclient "kube-vm-builder/pkg/client"
+	"kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
-	"kube-vm/pkg/builder"
 	"kube-vm/pkg/identity"
 	"kube-vm/vmconfig"
 	"kube-vm/vmm"
@@ -51,6 +52,7 @@ type sshInvocation struct {
 
 var (
 	socketPath    string
+	builderSocket string
 	uid           string
 	detach        bool
 	firmware      string
@@ -85,6 +87,7 @@ func newRootCmd() *cobra.Command {
 	}
 
 	rootCmd.PersistentFlags().StringVarP(&socketPath, "socket", "s", defaultSocketPath(), "path to the kube-vm control socket")
+	rootCmd.PersistentFlags().StringVar(&builderSocket, "builder-socket", protocol.DefaultSocket, "path to the separate kube-vm-builder socket")
 	rootCmd.PersistentFlags().StringVarP(&uid, "uid", "u", "", "VM UID or unique prefix to target (start uses the literal UID)")
 
 	rootCmd.AddCommand(newListCmd())
@@ -97,6 +100,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newSSHCmd())
 	rootCmd.AddCommand(newSSHKeyCmd())
 	rootCmd.AddCommand(newBuildDiskCmd())
+	rootCmd.AddCommand(builderclient.NewImageCommand(func() string { return builderSocket }))
 	rootCmd.AddCommand(newProvisionDiskCmd())
 	rootCmd.AddCommand(newStopCmd())
 	rootCmd.AddCommand(newSaveCmd())
@@ -946,37 +950,7 @@ func newSSHKeyCmd() *cobra.Command {
 }
 
 func newBuildDiskCmd() *cobra.Command {
-	var tag string
-	var dockerfile string
-	var diskDir string
-	var diskImage string
-	var diskSize string
-	var mountDir string
-	cmd := &cobra.Command{
-		Use:   "build-disk --tag <image>",
-		Short: "Build an ext4 VM disk image from a Docker image filesystem",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(tag) == "" {
-				return fmt.Errorf("--tag is required")
-			}
-			return builder.BuildDockerDiskImage(cmd.Context(), builder.BuildDiskOptions{
-				Tag:        tag,
-				Dockerfile: dockerfile,
-				DiskDir:    diskDir,
-				DiskImage:  diskImage,
-				DiskSize:   diskSize,
-				MountDir:   mountDir,
-			})
-		},
-	}
-	cmd.Flags().StringVarP(&tag, "tag", "t", "", "Docker image tag to export into the disk image")
-	cmd.Flags().StringVarP(&dockerfile, "dockerfile", "f", "", "optional Dockerfile to build before exporting the image")
-	cmd.Flags().StringVar(&diskDir, "disk-dir", "disks", "directory for storing the generated disk image")
-	cmd.Flags().StringVar(&diskImage, "disk-image", "kube-vm-disk.img", "output disk image filename")
-	cmd.Flags().StringVar(&diskSize, "disk-size", "2500M", "size of the ext4 disk image to create")
-	cmd.Flags().StringVar(&mountDir, "mount-dir", "/mnt", "temporary mount point while composing the guest filesystem")
-	return cmd
+	return builderclient.NewBuildCommand(func() string { return builderSocket })
 }
 
 func newStopCmd() *cobra.Command {

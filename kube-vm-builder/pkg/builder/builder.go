@@ -2,17 +2,21 @@ package builder
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/docker/docker/api/types"
 	containerpkg "github.com/docker/docker/api/types/container"
@@ -27,9 +31,16 @@ type BuildDiskOptions struct {
 	DiskImage  string
 	DiskSize   string
 	MountDir   string
+	Log        io.Writer
 }
 
-func BuildDockerDiskImage(ctx context.Context, opts BuildDiskOptions) error {
+func BuildDockerDiskImage(ctx context.Context, opts BuildDiskOptions) (result error) {
+	if os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() {
+		return fmt.Errorf("setuid/setgid execution is not supported")
+	}
+	if opts.Log == nil {
+		opts.Log = io.Discard
+	}
 	if strings.TrimSpace(opts.Tag) == "" {
 		return fmt.Errorf("--tag is required")
 	}
@@ -46,10 +57,12 @@ func BuildDockerDiskImage(ctx context.Context, opts BuildDiskOptions) error {
 		opts.MountDir = "/mnt"
 	}
 	if strings.TrimSpace(opts.Dockerfile) != "" {
-		if err := dockerBuildImage(ctx, opts.Tag, opts.Dockerfile); err != nil {
+		fmt.Fprintln(opts.Log, "Docker: building image")
+		if err := dockerBuildImage(ctx, opts.Tag, opts.Dockerfile, opts.Log); err != nil {
 			return err
 		}
 	}
+	fmt.Fprintln(opts.Log, "Docker: creating export container")
 	containerID, cleanup, err := dockerCreateExportContainer(ctx, opts.Tag)
 	if err != nil {
 		return err
@@ -63,18 +76,19 @@ func BuildDockerDiskImage(ctx context.Context, opts BuildDiskOptions) error {
 	if err := createSparseDiskImage(diskPath, opts.DiskSize); err != nil {
 		return err
 	}
-	if err := formatDiskImage(diskPath); err != nil {
+	fmt.Fprintln(opts.Log, "ext4: formatting sparse image")
+	if err := runDiskCommand(ctx, opts.Log, "mkfs.ext4", "-F", "-E", "lazy_itable_init=0,lazy_journal_init=0", diskPath); err != nil {
 		return err
 	}
+	fmt.Fprintln(opts.Log, "ext4: mounting image")
 	cleanupMount, err := mountDiskImage(diskPath, opts.MountDir)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if cleanupMount != nil {
-			_ = cleanupMount()
+			result = errors.Join(result, cleanupMount())
 		}
-		_ = e2fsckDiskImage(diskPath)
 	}()
 
 	archiveReader, err := dockerExportFilesystem(ctx, containerID)
@@ -82,10 +96,20 @@ func BuildDockerDiskImage(ctx context.Context, opts BuildDiskOptions) error {
 		return err
 	}
 	defer archiveReader.Close()
+	fmt.Fprintln(opts.Log, "ext4: extracting Docker filesystem (numeric ownership and modes)")
 	if err := extractTarToDir(archiveReader, opts.MountDir); err != nil {
 		return fmt.Errorf("extract exported container image: %w", err)
 	}
-	return nil
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fmt.Fprintln(opts.Log, "ext4: unmounting and checking filesystem")
+	err = cleanupMount()
+	cleanupMount = nil
+	if err != nil {
+		return err
+	}
+	return runDiskCommand(ctx, opts.Log, "e2fsck", "-fy", diskPath)
 }
 
 func newDockerClient() (*client.Client, error) {
@@ -96,7 +120,7 @@ func newDockerClient() (*client.Client, error) {
 	return cli, nil
 }
 
-func dockerBuildImage(ctx context.Context, tag, dockerfile string) error {
+func dockerBuildImage(ctx context.Context, tag, dockerfile string, log io.Writer) error {
 	cli, err := newDockerClient()
 	if err != nil {
 		return err
@@ -109,7 +133,7 @@ func dockerBuildImage(ctx context.Context, tag, dockerfile string) error {
 	}
 	buildOpts := types.ImageBuildOptions{
 		Tags:       []string{tag},
-		Dockerfile: filepath.ToSlash(dockerfile),
+		Dockerfile: "Dockerfile",
 		Remove:     true,
 	}
 	resp, err := cli.ImageBuild(ctx, contextReader, buildOpts)
@@ -117,7 +141,7 @@ func dockerBuildImage(ctx context.Context, tag, dockerfile string) error {
 		return fmt.Errorf("docker build %s: %w", tag, err)
 	}
 	defer resp.Body.Close()
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+	if err := consumeDockerLogs(resp.Body, log); err != nil {
 		return fmt.Errorf("docker build %s: %w", tag, err)
 	}
 	return nil
@@ -129,52 +153,16 @@ func tarContextForDockerfile(dockerfile string) (io.Reader, error) {
 	}
 	ctx := &bytes.Buffer{}
 	tw := tar.NewWriter(ctx)
-	if err := archiveDirToTar(tw, ".", filepath.Clean(dockerfile)); err != nil {
+	if err := tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0600, Size: int64(len(dockerfile))}); err != nil {
+		return nil, err
+	}
+	if _, err := tw.Write([]byte(dockerfile)); err != nil {
 		return nil, err
 	}
 	if err := tw.Close(); err != nil {
 		return nil, err
 	}
 	return bytes.NewReader(ctx.Bytes()), nil
-}
-
-func archiveDirToTar(tw *tar.Writer, rootDir, dockerfile string) error {
-	return filepath.Walk(rootDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		relPath, err := filepath.Rel(rootDir, path)
-		if err != nil {
-			return err
-		}
-		if relPath == "." {
-			relPath = ""
-		}
-		if relPath == dockerfile {
-			relPath = filepath.Base(dockerfile)
-		}
-		if relPath == "" {
-			return nil
-		}
-		header, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		header.Name = filepath.ToSlash(relPath)
-		if err := tw.WriteHeader(header); err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		_, err = io.Copy(tw, file)
-		return err
-	})
 }
 
 func dockerCreateExportContainer(ctx context.Context, tag string) (string, func(), error) {
@@ -188,7 +176,9 @@ func dockerCreateExportContainer(ctx context.Context, tag string) (string, func(
 		return "", nil, fmt.Errorf("docker create %s: %w", tag, err)
 	}
 	cleanup := func() {
-		_ = cli.ContainerRemove(context.Background(), resp.ID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = cli.ContainerRemove(cleanupCtx, resp.ID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 		_ = cli.Close()
 	}
 	return resp.ID, cleanup, nil
@@ -204,19 +194,26 @@ func dockerExportFilesystem(ctx context.Context, containerID string) (io.ReadClo
 		_ = cli.Close()
 		return nil, fmt.Errorf("docker export %s: %w", containerID, err)
 	}
-	return reader, nil
+	return &exportReader{ReadCloser: reader, client: cli}, nil
 }
 
+type exportReader struct {
+	io.ReadCloser
+	client *client.Client
+}
+
+func (r *exportReader) Close() error { return errors.Join(r.ReadCloser.Close(), r.client.Close()) }
+
 func createSparseDiskImage(path, size string) error {
-	file, err := os.Create(path)
+	bytesNeeded, err := ParseDiskSize(size)
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return fmt.Errorf("create disk image %q: %w", path, err)
 	}
 	defer file.Close()
-	bytesNeeded, err := parseDiskSize(size)
-	if err != nil {
-		return err
-	}
 	if _, err := file.Seek(bytesNeeded-1, io.SeekStart); err != nil {
 		return fmt.Errorf("seek disk image %q: %w", path, err)
 	}
@@ -226,7 +223,7 @@ func createSparseDiskImage(path, size string) error {
 	return nil
 }
 
-func parseDiskSize(size string) (int64, error) {
+func ParseDiskSize(size string) (int64, error) {
 	size = strings.TrimSpace(strings.ToUpper(size))
 	if size == "" {
 		return 0, fmt.Errorf("disk size is required")
@@ -250,14 +247,10 @@ func parseDiskSize(size string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("parse disk size %q: %w", size, err)
 	}
-	if value <= 0 {
-		return 0, fmt.Errorf("disk size must be positive")
+	if value <= 0 || value > math.MaxInt64/multiplier {
+		return 0, fmt.Errorf("disk size must be positive and not overflow")
 	}
 	return value * multiplier, nil
-}
-
-func formatDiskImage(path string) error {
-	return runDiskCommand("mkfs.ext4", "-F", "-E", "lazy_itable_init=0,lazy_journal_init=0", path)
 }
 
 func mountDiskImage(diskPath, mountDir string) (func() error, error) {
@@ -269,21 +262,13 @@ func mountDiskImage(diskPath, mountDir string) (func() error, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open disk image %q: %w", diskPath, err)
 	}
-	defer func() {
-		if err != nil {
-			_ = diskFile.Close()
-		}
-	}()
+	defer diskFile.Close()
 
 	ctrl, err := os.OpenFile("/dev/loop-control", os.O_RDWR, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open loop-control: %w", err)
 	}
-	defer func() {
-		if err != nil {
-			_ = ctrl.Close()
-		}
-	}()
+	defer ctrl.Close()
 
 	loopNum, _, errno := unix.Syscall(unix.SYS_IOCTL, ctrl.Fd(), unix.LOOP_CTL_GET_FREE, 0)
 	if errno != 0 {
@@ -299,7 +284,12 @@ func mountDiskImage(diskPath, mountDir string) (func() error, error) {
 		_ = loopFile.Close()
 		return nil, fmt.Errorf("attach %q to %s: %w", diskPath, loopPath, errno)
 	}
-	if err = unix.Mount(loopPath, mountDir, "ext4", 0, ""); err != nil {
+	if err := unix.IoctlLoopSetStatus64(int(loopFile.Fd()), &unix.LoopInfo64{Flags: unix.LO_FLAGS_AUTOCLEAR}); err != nil {
+		_, _, _ = unix.Syscall(unix.SYS_IOCTL, loopFile.Fd(), unix.LOOP_CLR_FD, 0)
+		_ = loopFile.Close()
+		return nil, fmt.Errorf("configure loop autoclear: %w", err)
+	}
+	if err = unix.Mount(loopPath, mountDir, "ext4", unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, ""); err != nil {
 		_, _, _ = unix.Syscall(unix.SYS_IOCTL, loopFile.Fd(), unix.LOOP_CLR_FD, 0)
 		_ = loopFile.Close()
 		return nil, fmt.Errorf("mount %s on %s: %w", loopPath, mountDir, err)
@@ -308,7 +298,8 @@ func mountDiskImage(diskPath, mountDir string) (func() error, error) {
 	cleanup := func() error {
 		var firstErr error
 		if err := unix.Unmount(mountDir, 0); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
-			firstErr = fmt.Errorf("unmount %s: %w", mountDir, err)
+			_ = loopFile.Close()
+			return fmt.Errorf("unmount %s: %w", mountDir, err)
 		}
 		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, loopFile.Fd(), unix.LOOP_CLR_FD, 0); errno != 0 && !errors.Is(errno, unix.EINVAL) {
 			if firstErr == nil {
@@ -316,32 +307,61 @@ func mountDiskImage(diskPath, mountDir string) (func() error, error) {
 			}
 		}
 		_ = loopFile.Close()
-		_ = diskFile.Close()
-		_ = ctrl.Close()
 		return firstErr
 	}
 	return cleanup, nil
 }
 
-func unmountDiskImage(mountDir string) error {
-	return unix.Unmount(mountDir, 0)
-}
-
-func e2fsckDiskImage(path string) error {
-	return runDiskCommand("e2fsck", "-fy", path)
-}
-
-func runDiskCommand(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	if os.Geteuid() != 0 {
-		cmd = exec.Command("sudo", append([]string{name}, args...)...)
-	}
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+func runDiskCommand(ctx context.Context, log io.Writer, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout = log
+	cmd.Stderr = log
 	if err := cmd.Run(); err != nil {
+		if correctedFilesystem(name, err) {
+			return nil
+		}
 		return fmt.Errorf("%s %v: %w", name, args, err)
 	}
+
 	return nil
+}
+
+func correctedFilesystem(name string, err error) bool {
+	var exit *exec.ExitError
+	return name == "e2fsck" && errors.As(err, &exit) && exit.ExitCode() == 1
+}
+
+func consumeDockerLogs(r io.Reader, log io.Writer) error {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	for scanner.Scan() {
+		var message struct {
+			Stream      string `json:"stream"`
+			Status      string `json:"status"`
+			Progress    string `json:"progress"`
+			Error       string `json:"error"`
+			ErrorDetail struct {
+				Message string `json:"message"`
+			} `json:"errorDetail"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &message); err != nil {
+			return err
+		}
+		if message.Error != "" {
+			return errors.New(message.Error)
+		}
+		if message.ErrorDetail.Message != "" {
+			return errors.New(message.ErrorDetail.Message)
+		}
+		text := message.Stream
+		if text == "" && message.Status != "" {
+			text = message.Status + " " + message.Progress + "\n"
+		}
+		if _, err := io.WriteString(log, text); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
 }
 
 func extractTarToDir(r io.Reader, dest string) error {

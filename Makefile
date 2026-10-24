@@ -1,6 +1,8 @@
 GO ?= go
 BIN ?= kube-vm
 CLIENT ?= kube-vmctl
+BUILDER ?= kube-vm-builder
+BUILDER_SOCKET ?= /run/kube-vm-builder.sock
 OUTDIR ?= bin
 LDFLAGS ?=
 DOCKER_TAG ?=
@@ -8,9 +10,8 @@ DOCKERFILE ?=
 DISK_DIR ?= disks
 DISK_IMG ?= kube-vm-disk.img
 DISK_SIZE ?= 2500M
-MOUNT_DIR ?= /mnt
 
-.PHONY: all build build-vm build-client clean demo exit-demo build-disk
+.PHONY: all build build-vm build-client build-builder clean demo exit-demo build-disk
 
 all: build
 
@@ -23,11 +24,12 @@ build-vm:
 
 build-client:
 	$(GO) build -ldflags "$(LDFLAGS)" -o $(OUTDIR)/$(CLIENT) ./cmd/kubevmctl
-	sudo chown root:root $(OUTDIR)/$(CLIENT)
-	sudo chmod u+s $(OUTDIR)/$(CLIENT)
+
+build-builder:
+	cd kube-vm-builder && $(GO) build -ldflags "$(LDFLAGS)" -o ../$(OUTDIR)/$(BUILDER) ./cmd/kube-vm-builder
 
 clean:
-	rm -f $(OUTDIR)/$(BIN) $(OUTDIR)/$(CLIENT)
+	rm -f $(OUTDIR)/$(BIN) $(OUTDIR)/$(CLIENT) $(OUTDIR)/$(BUILDER)
 
 demo: build
 	screen -c ./kube-vm-screen.rc
@@ -35,22 +37,16 @@ demo: build
 exit-demo:
 	screen -XS kube-vm-test quit
 
-build-disk:
+build-disk: build-client
 	@if [ -z "$(DOCKER_TAG)" ]; then \
 		echo "DOCKER_TAG is required (example: make build-disk DOCKER_TAG=my-image)"; \
 		exit 1; \
 	fi
-	@if [ -n "$(DOCKERFILE)" ]; then \
-		docker build -t "$(DOCKER_TAG)" -f "$(DOCKERFILE)" .; \
+	@if [ -n "$(MOUNT_DIR)" ]; then \
+		echo "MOUNT_DIR is no longer supported; kube-vm-builder owns its mount workspace"; \
+		exit 1; \
 	fi
-	@set -eu; \
-	uuid="$$(cat /proc/sys/kernel/random/uuid | cut -c1-8)"; \
-	docker create --name="$$uuid" "$(DOCKER_TAG)" >/dev/null; \
-	sudo dd if=/dev/zero of="$(DISK_DIR)/$(DISK_IMG)" bs=1 count=0 seek=$(DISK_SIZE); \
-	sudo mkfs.ext4 -F -E lazy_itable_init=0,lazy_journal_init=0 "$(DISK_DIR)/$(DISK_IMG)"; \
-	sudo mount -o loop "$(DISK_DIR)/$(DISK_IMG)" "$(MOUNT_DIR)"; \
-	docker export "$$uuid" | sudo tar x -C "$(MOUNT_DIR)"; \
-	sync; \
-	sudo umount "$(MOUNT_DIR)"; \
-	sudo e2fsck -fy "$(DISK_DIR)/$(DISK_IMG)"; \
-	docker rm "$$uuid" >/dev/null
+	$(OUTDIR)/$(CLIENT) --builder-socket "$(BUILDER_SOCKET)" build-disk \
+		--tag "$(DOCKER_TAG)" --disk-dir "$(DISK_DIR)" \
+		--disk-image "$(DISK_IMG)" --disk-size "$(DISK_SIZE)" \
+		$(if $(DOCKERFILE),--dockerfile "$(DOCKERFILE)")
