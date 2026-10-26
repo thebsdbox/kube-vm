@@ -10,6 +10,8 @@ import (
 	"os/signal"
 	"path/filepath"
 
+	sharedconfig "kube-vm-builder/pkg/config"
+	"kube-vm-builder/pkg/protocol"
 	kubevm "kube-vm/kubevm"
 	"kube-vm/vmconfig"
 
@@ -22,6 +24,8 @@ func main() {
 	var blkdev flagStrings
 	var cowblk flagStrings
 	vsockPort := uint(opts.VSOCKPort)
+	var configPath string
+	flag.StringVar(&configPath, "config", sharedconfig.DefaultPath, "protected shared JSON configuration")
 
 	flag.IntVar(&opts.MemSize, "mem", opts.MemSize, "set the VM's memory size in MiB")
 	flag.IntVar(&opts.NumCPU, "cpu", opts.NumCPU, "set the number of VCPUs")
@@ -49,6 +53,10 @@ func main() {
 		os.Exit(2)
 	}
 	opts.VSOCKPort = uint32(vsockPort)
+	if err := configureOptions(flag.CommandLine, configPath, &opts); err != nil {
+		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
+		os.Exit(2)
+	}
 	blockSpecs, err := vmconfig.MergeBlockSpecs([]string(blkdev), []string(cowblk))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
@@ -70,6 +78,20 @@ func main() {
 		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func configureOptions(flags *flag.FlagSet, path string, opts *kubevm.Options) error {
+	explicit := make(map[string]bool)
+	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	cfg, err := sharedconfig.Load(path, explicit["config"], false)
+	if err != nil {
+		return err
+	}
+	if err := sharedconfig.Apply(func(name string) bool { return explicit[name] }, flags.Set, cfg.KubeVM.Flags()); err != nil {
+		return err
+	}
+	opts.BuilderSocket = cfg.Builder.ProxySocket(protocol.DefaultSocket)
+	return nil
 }
 
 type flagStrings []string

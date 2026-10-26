@@ -22,6 +22,7 @@ import (
 	"golang.org/x/term"
 
 	builderclient "kube-vm-builder/pkg/client"
+	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	"kube-vm/pkg/identity"
@@ -73,6 +74,7 @@ var (
 )
 
 func newRootCmd() *cobra.Command {
+	var configPath string
 	rootCmd := &cobra.Command{
 		Use:   "kubevmctl",
 		Short: "Control kube-vm VMs over the control socket",
@@ -87,6 +89,16 @@ func newRootCmd() *cobra.Command {
 	}
 
 	rootCmd.PersistentFlags().StringVarP(&socketPath, "socket", "s", defaultSocketPath(), "path to the kube-vm control socket")
+	rootCmd.PersistentFlags().StringVar(&configPath, "config", sharedconfig.DefaultPath, "protected shared JSON configuration")
+	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		cfg, err := sharedconfig.Load(configPath, cmd.Flags().Changed("config"), true)
+		if err != nil {
+			return err
+		}
+		return sharedconfig.Apply(cmd.Flags().Changed, cmd.Flags().Set, map[string]any{
+			"socket": cfg.KubeVM.Socket, "builder-socket": cfg.Builder.Socket,
+		})
+	}
 	rootCmd.PersistentFlags().StringVar(&builderSocket, "builder-socket", protocol.DefaultSocket, "path to the separate kube-vm-builder socket")
 	rootCmd.PersistentFlags().StringVarP(&uid, "uid", "u", "", "VM UID or unique prefix to target (start uses the literal UID)")
 

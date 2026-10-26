@@ -1,0 +1,158 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+func privateDir(t *testing.T) string {
+	t.Helper()
+	base, _ := os.Getwd()
+	for {
+		if _, err := Load(filepath.Join(base, ".missing-config-test"), false, false); err == nil {
+			break
+		}
+		if filepath.Dir(base) == base {
+			t.Fatal("no secure test directory")
+		}
+		base = filepath.Dir(base)
+	}
+	dir, err := os.MkdirTemp(base, ".config-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoadStrictAndOptional(t *testing.T) {
+	dir := privateDir(t)
+	path := filepath.Join(dir, "config.json")
+	if _, err := Load(path, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path, true, false); err == nil {
+		t.Fatal("explicit missing accepted")
+	}
+	for _, data := range []string{
+		`null`, `[]`, ``, `{"builder":{"unknown":"secret-value"}}`,
+		`{"kube_vm":{"web_port":"secret-value"}}`, `{} {}`, `{} trailing`,
+		strings.Repeat(" ", MaxBytes+1),
+	} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path, true, false)
+		if err == nil || strings.Contains(err.Error(), "secret-value") {
+			t.Fatalf("unsafe parse result: %v", err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(`{"kube_vm":{"server":false,"web_port":0,"web_token":""},"builder":{"enabled":false,"http":""}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.KubeVM.Server == nil || *cfg.KubeVM.Server || cfg.KubeVM.WebPort == nil || *cfg.KubeVM.WebPort != 0 || cfg.KubeVM.WebToken == nil || *cfg.KubeVM.WebToken != "" || cfg.Builder.HTTP == nil {
+		t.Fatal("lost explicit zero fields")
+	}
+}
+
+func TestProtectedFileAndParents(t *testing.T) {
+	dir := privateDir(t)
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []os.FileMode{0644, 0660, 0400} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path, true, false); err == nil {
+			t.Fatalf("accepted %o", mode)
+		}
+	}
+	os.Chmod(path, 0600)
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(link, true, false); err == nil {
+		t.Fatal("accepted symlink file")
+	}
+	parentLink := filepath.Join(dir, "parent")
+	if err := os.Symlink(dir, parentLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(filepath.Join(parentLink, "config.json"), true, false); err == nil {
+		t.Fatal("accepted symlink directory")
+	}
+	fifo := filepath.Join(dir, "fifo")
+	if err := unix.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(fifo, true, false); err == nil {
+		t.Fatal("accepted FIFO")
+	}
+	if err := os.Chmod(dir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	if _, err := Load(path, true, false); err == nil {
+		t.Fatal("accepted writable ancestor")
+	}
+}
+
+func TestApplyAndProxyEnablement(t *testing.T) {
+	s, zero, no := "", 0, false
+	got := map[string]string{}
+	if err := Apply(func(name string) bool { return name == "explicit" }, func(k, v string) error { got[k] = v; return nil }, map[string]any{
+		"empty": &s, "zero": &zero, "false": &no, "explicit": &s, "absent": (*string)(nil),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got) != 3 || got["zero"] != "0" || got["false"] != "false" {
+		t.Fatalf("%v", got)
+	}
+	socket, yes := "/run/builder.sock", true
+	for _, tc := range []struct {
+		b    Builder
+		want string
+	}{
+		{Builder{}, ""}, {Builder{Socket: &socket}, socket},
+		{Builder{Enabled: &yes}, "/default"}, {Builder{Enabled: &no, Socket: &socket}, ""},
+	} {
+		if got := tc.b.ProxySocket("/default"); got != tc.want {
+			t.Fatalf("%q want %q", got, tc.want)
+		}
+	}
+}
+
+func TestOwnerAndFileTypePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		mode uint32
+		uid  uint32
+		want bool
+	}{
+		{unix.S_IFREG | 0600, uint32(os.Geteuid()), true},
+		{unix.S_IFREG | 0600, 0, true},
+		{unix.S_IFREG | 0600, ^uint32(0), false},
+		{unix.S_IFREG | 0600 | unix.S_ISUID, uint32(os.Geteuid()), false},
+		{unix.S_IFLNK | 0600, uint32(os.Geteuid()), false},
+		{unix.S_IFIFO | 0600, uint32(os.Geteuid()), false},
+	} {
+		if got := safeFile(unix.Stat_t{Mode: tc.mode, Uid: tc.uid}); got != tc.want {
+			t.Errorf("mode=%o uid=%d safe=%t", tc.mode, tc.uid, got)
+		}
+	}
+}

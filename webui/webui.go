@@ -20,6 +20,7 @@ import (
 
 // Service provides the VM operations used by the web UI.
 type Service struct {
+	BuilderSocket       string
 	Start               func(uid string, payload map[string]any) (string, error)
 	Stop                func(uid string) error
 	Pause               func(uid string) error
@@ -60,6 +61,7 @@ func Serve(ctx context.Context, addr string, svc Service, token string) error {
 
 func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("/api/v1/builder/", builderHandler(svc.BuilderSocket, token))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -194,7 +196,7 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 		uid, payload, err := parseStartRequest(r)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kube-vm: webui: start parse failed remote=%s auth=%q content-type=%q err=%v\n", r.RemoteAddr, r.Header.Get("Authorization"), r.Header.Get("Content-Type"), err)
+			fmt.Fprintf(os.Stderr, "kube-vm: webui: start parse failed remote=%s content-type=%q err=%v\n", r.RemoteAddr, r.Header.Get("Content-Type"), err)
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}

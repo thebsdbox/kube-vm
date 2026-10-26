@@ -31,7 +31,7 @@ build-builder:
 clean:
 	rm -f $(OUTDIR)/$(BIN) $(OUTDIR)/$(CLIENT) $(OUTDIR)/$(BUILDER)
 
-demo: build
+demo: build build-builder
 	screen -c ./kube-vm-screen.rc
 
 exit-demo:

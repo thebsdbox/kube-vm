@@ -59,6 +59,93 @@ Example:
 make build-disk DOCKER_TAG=my-rootfs DOCKERFILE=./Dockerfile DISK_IMG=guest.img
 ```
 
+### Shared configuration and coordinated startup
+
+All three binaries accept `--config /etc/kube-vm/config.json` (also after
+`kube-vm start`, `run`, or `boot`). An absent default file preserves the old
+defaults; an explicit file must exist. Configuration is bounded to 64 KiB and
+rejects unknown fields, trailing JSON, symlinks, and nonregular files. It must
+be mode `0600`, owned by the effective user or root, with nonsymlink,
+operator/root-owned ancestors that are not group/world writable. Shared
+temporary directories are intentionally unsupported. Setuid/setgid execution
+permits only the fixed system path, with root ownership throughout.
+
+Example (replace the token placeholders with independent random tokens of at
+least 32 characters; these are not usable credentials):
+
+```json
+{
+  "kube_vm": {
+    "server": true,
+    "socket": "/run/kube-vm/control.sock",
+    "web_host": "127.0.0.1",
+    "web_port": 9090,
+    "web_token": "<random VM API token>"
+  },
+  "builder": {
+    "enabled": true,
+    "socket": "/run/kube-vm-builder/builder.sock",
+    "http": "127.0.0.1:9091",
+    "token": "<independent random builder API token>",
+    "work_dir": "/var/lib/kube-vm-builder",
+    "signing_key": "/var/lib/kube-vm-builder/image.key",
+    "max_size": "64G"
+  }
+}
+```
+
+All fields are optional; explicit empty strings, `false`, and `0` are retained.
+CLI flags override configuration. For builder HTTP authentication the order is
+`--token`, `KUBEVM_BUILDER_TOKEN` (including an explicitly empty value), config,
+then the empty default. Disable builder TCP with `"http": ""`. Only loopback
+TCP is supported. Keys are **file paths**, never private-key contents. Provision
+an Ed25519 key with `local-image keygen` as described below, or use the builder
+key-generation API once `signing_key` is configured.
+
+`kubevmctl` and builder socket commands discover sockets from the shared file;
+explicit `--socket` / `--builder-socket` take precedence. An unprivileged client
+may skip an inaccessible, verified root-only default file; it must then use
+the default socket, an explicit socket flag, or an explicit user-owned `0600`
+configuration containing just socket settings. Malformed or unsafe files are
+not silently ignored. Clients never send configured tokens or private keys
+over the Unix socket.
+
+With `builder.enabled: true` (or an explicitly configured builder socket),
+the VM server proxies `POST /api/v1/builder/api/operate` and
+`GET /api/v1/builder/api/artifacts/NAME` to that fixed Unix socket. Use the
+**VM** web token for these requests. NDJSON build logs stream unchanged;
+downloads preserve the builder response. The builder's TCP token is neither
+needed nor forwarded over the private socket. All proxy endpoints require
+VM authentication and same-origin requests; with an empty VM token or
+`builder.enabled: false`, the proxy is disabled. Without any builder settings,
+integration remains disabled. The separate builder UI stays at port 9091.
+The proxy does not enforce VM image signature verification.
+
+Install and start both services together:
+
+```sh
+make build build-builder
+sudo install -m 0755 bin/kube-vm bin/kube-vmctl bin/kube-vm-builder /usr/local/bin/
+sudo install -d -m 0700 /etc/kube-vm
+# Create /etc/kube-vm/config.json using the schema above.
+sudo chown root:root /etc/kube-vm/config.json
+sudo chmod 0600 /etc/kube-vm/config.json
+sudo install -m 0644 deploy/systemd/kube-vm.* deploy/systemd/kube-vm-builder.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kube-vm.target
+```
+
+The units create private runtime directories and the builder's persistent
+workspace. Use the example paths when installing these units; for custom paths,
+provision equally protected directories yourself. Each service also runs
+independently (`systemctl start kube-vm-builder.service` or `kube-vm.service`);
+stopping/restarting the VM does not stop/restart the builder. Stopping the target
+stops both. Docker and host image tools must already be installed/running.
+No privileged subprocess launcher is added to the VM. Changes require a service
+restart. `make demo` builds both binaries and launches both under screen using
+the same configuration, with no embedded password; provision its directories
+first and do not run it alongside the services.
+
 ### Standalone image builder and signer
 
 `kube-vm-builder/` is an independent Go module staged here for extraction into

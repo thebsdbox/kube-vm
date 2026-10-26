@@ -446,7 +446,7 @@ func ValidateTCP(address, token string) error {
 		return fmt.Errorf("HTTP must bind a literal loopback address; use a trusted authenticated TLS proxy for remote access")
 	}
 	if len(token) < 32 {
-		return fmt.Errorf("set KUBEVM_BUILDER_TOKEN to at least 32 random characters, or disable HTTP with --http=''")
+		return fmt.Errorf("configure a bearer token of at least 32 random characters using config, KUBEVM_BUILDER_TOKEN, or --token; or disable HTTP with --http=''")
 	}
 	return nil
 }

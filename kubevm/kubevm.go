@@ -50,6 +50,7 @@ type Options struct {
 	WebHost       string
 	WebPort       int
 	WebToken      string
+	BuilderSocket string
 	ServerMode    bool
 	BlockSpecs    []string
 	SnapshotPath  string
@@ -133,6 +134,7 @@ func Run(ctx context.Context, opts Options) error {
 		go func() {
 			fmt.Fprintf(os.Stderr, "kube-vm: web frontend listening on http://%s\n", addr)
 			svc := webui.Service{
+				BuilderSocket:       opts.BuilderSocket,
 				Start:               server.Start,
 				Stop:                server.Shutdown,
 				Pause:               server.Pause,
