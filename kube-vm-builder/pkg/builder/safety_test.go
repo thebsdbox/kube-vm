@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -74,6 +75,47 @@ func TestDockerfileContextContainsOnlySuppliedContents(t *testing.T) {
 	}
 	if _, err := tr.Next(); err != io.EOF {
 		t.Fatal("unexpected host files in context")
+	}
+}
+
+func TestDockerBuildHeredocs(t *testing.T) {
+	if err := exec.Command("docker", "info").Run(); err != nil {
+		t.Skipf("Docker daemon unavailable: %v", err)
+	}
+	if err := exec.Command("docker", "image", "inspect", "busybox:latest").Run(); err != nil {
+		t.Skipf("busybox:latest not cached: %v", err)
+	}
+
+	tag := fmt.Sprintf("kube-vm-heredoc-test:%d", os.Getpid())
+	t.Cleanup(func() { exec.Command("docker", "image", "rm", tag).Run() })
+	dockerfile := `FROM busybox:latest
+ARG UP_NAME=progress
+RUN <<EOF cat >> /tmp/php.ini
+session.upload_progress.name = "${UP_NAME}"
+EOF
+RUN true
+RUN <<EOF cat >> /tmp/nginx.conf
+server {
+    location / {
+        try_files \$uri \$uri/ =404;
+    }
+}
+EOF
+`
+	var log bytes.Buffer
+	if err := dockerBuildImage(context.Background(), tag, dockerfile, &log); err != nil {
+		t.Fatalf("build heredoc Dockerfile: %v\n%s", err, log.String())
+	}
+	for _, tc := range []struct {
+		path, want string
+	}{
+		{"/tmp/php.ini", "session.upload_progress.name = \"progress\"\n"},
+		{"/tmp/nginx.conf", "server {\n    location / {\n        try_files $uri $uri/ =404;\n    }\n}\n"},
+	} {
+		out, err := exec.Command("docker", "run", "--rm", "--network", "none", tag, "cat", tc.path).CombinedOutput()
+		if err != nil || string(out) != tc.want {
+			t.Errorf("%s: output %q, error %v; want %q", tc.path, out, err, tc.want)
+		}
 	}
 }
 

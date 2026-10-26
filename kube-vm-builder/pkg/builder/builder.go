@@ -121,27 +121,16 @@ func newDockerClient() (*client.Client, error) {
 }
 
 func dockerBuildImage(ctx context.Context, tag, dockerfile string, log io.Writer) error {
-	cli, err := newDockerClient()
-	if err != nil {
-		return err
-	}
-	defer cli.Close()
-
 	contextReader, err := tarContextForDockerfile(dockerfile)
 	if err != nil {
 		return err
 	}
-	buildOpts := types.ImageBuildOptions{
-		Tags:       []string{tag},
-		Dockerfile: "Dockerfile",
-		Remove:     true,
-	}
-	resp, err := cli.ImageBuild(ctx, contextReader, buildOpts)
-	if err != nil {
-		return fmt.Errorf("docker build %s: %w", tag, err)
-	}
-	defer resp.Body.Close()
-	if err := consumeDockerLogs(resp.Body, log); err != nil {
+	cmd := exec.CommandContext(ctx, "docker", "build", "--progress=plain", "--load", "-t", tag, "-")
+	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
+	cmd.Stdin = contextReader
+	cmd.Stdout = log
+	cmd.Stderr = log
+	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("docker build %s: %w", tag, err)
 	}
 	return nil

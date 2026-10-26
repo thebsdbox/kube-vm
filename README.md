@@ -306,7 +306,10 @@ in memory). No relative `COPY`/`ADD` files or build-context directory are upload
 only Dockerfile contents are sent. Such Dockerfiles must be context-free;
 network `ADD` sources and `RUN` commands remain Docker operations. An empty
 Dockerfile exports an existing daemon-local image. Base images must already
-be available to Docker, or be resolved during a Dockerfile build.
+be available to Docker, or be resolved during a Dockerfile build. Building from
+a Dockerfile requires the Docker CLI with the Buildx plugin (BuildKit); the
+builder streams the Dockerfile-only context to `docker build` and loads the
+result into the daemon for export.
 
 ```sh
 bin/kube-vm-builder --builder-socket /run/kube-vm-builder.sock build-disk \
