@@ -8,7 +8,7 @@ import (
 
 func TestStandaloneUI(t *testing.T) {
 	s := newTestServer(t)
-	for _, path := range []string{"/", "/app.js", "/style.css"} {
+	for _, path := range []string{"/", "/app.js", "/style.css", "/dockerfiles.json"} {
 		w := httptest.NewRecorder()
 		s.Handler(true).ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 200 {

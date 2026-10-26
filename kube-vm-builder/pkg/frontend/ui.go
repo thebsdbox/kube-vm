@@ -2,10 +2,45 @@
 package frontend
 
 import (
+	"embed"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 )
+
+// Keep these copies byte-identical to the repository's /Dockerfiles examples.
+// They live in this module so standalone builder builds remain self-contained.
+//
+//go:embed Dockerfiles/Dockerfile_*
+var dockerfiles embed.FS
+
+type dockerfilePreset struct {
+	Name    string `json:"name"`
+	Content string `json:"content"`
+}
+
+func presetJSON() string {
+	presets := make([]dockerfilePreset, 0, 2)
+	entries, err := dockerfiles.ReadDir("Dockerfiles")
+	if err != nil {
+		panic(err)
+	}
+	for _, entry := range entries {
+		content, err := dockerfiles.ReadFile("Dockerfiles/" + entry.Name())
+		if err != nil {
+			panic(err)
+		}
+		presets = append(presets, dockerfilePreset{Name: entry.Name(), Content: string(content)})
+	}
+	data, err := json.Marshal(presets)
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
+
+var presets = presetJSON()
 
 // ServeAsset serves a public page or static asset, returning false for other routes.
 // Integrated pages use the VM's same-origin API and existing browser credential.
@@ -24,6 +59,8 @@ func ServeAsset(w http.ResponseWriter, r *http.Request, integrated bool) bool {
 		content, contentType = script, "text/javascript; charset=utf-8"
 	case "/style.css":
 		content, contentType = style, "text/css; charset=utf-8"
+	case "/dockerfiles.json":
+		content, contentType = presets, "application/json; charset=utf-8"
 	default:
 		return false
 	}
@@ -44,6 +81,9 @@ const page = `<!doctype html>
 <label>Docker image tag <input id="tag" required placeholder="ubuntu:24.04"></label>
 <label>Artifact name <input id="name" required value="guest.img" pattern="[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}"></label>
 <label>Disk size <input id="size" required value="2500M"></label>
+<label>Dockerfile preset <select id="dockerfile-preset" aria-describedby="preset-status"><option value="">Custom / Existing Docker image</option></select></label>
+<p id="preset-status" role="status">Loading Dockerfile presets…</p>
+<p>Ubuntu presets include the demo login ubuntu/ubuntu and passwordless sudo: change these before deployment. The Kubernetes preset requires the Ubuntu base image built with tag ubuntu:systemd first.</p>
 <label>Dockerfile (optional; paste or edit)<textarea id="dockerfile" rows="12" spellcheck="false" placeholder="FROM ubuntu:24.04&#10;RUN apt-get update"></textarea></label>
 <p>Only this Dockerfile is uploaded. Relative COPY / ADD files are unavailable; no host directory is sent. Leave empty to export an existing daemon-local image.</p>
 <label><input id="sign" type="checkbox"> Sign with the daemon's configured key</label><button>Build disk</button></form></section>
@@ -56,7 +96,7 @@ body.dark{color-scheme:dark;--bg:#10161c;--panel:#17202a;--ink:#e8eef5;--muted:#
 *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;min-height:100vh;padding:32px;font:15px/1.6 "Sora",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
 .wrap{width:100%;max-width:1440px;margin:auto;display:grid;gap:24px}.masthead,.brand,.toolbar{display:flex;align-items:center;gap:14px}.masthead{justify-content:space-between;flex-wrap:wrap;padding:8px 0 16px}.toolbar{flex-wrap:wrap}.brand-mark{display:grid;place-items:center;width:46px;height:46px;border-radius:14px;background:var(--accent);color:var(--panel);font-weight:700;font-size:1.4rem;letter-spacing:-2px}.eyebrow{color:var(--muted);text-transform:uppercase;letter-spacing:.12em;font-size:.7rem;font-weight:700}
 h1{margin:0;font-size:1.65rem;letter-spacing:-.04em}header p{margin:6px 0 0}section{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:26px;box-shadow:var(--shadow)}h2{margin:0 0 20px;font-size:1rem}form{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}label{display:block;font-size:.82rem;font-weight:600;color:var(--muted)}label:has(textarea),form>p{grid-column:1/-1}input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:7px;padding:11px 13px;min-height:44px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;font:inherit}input[type=checkbox]{accent-color:var(--accent)}textarea{resize:vertical}textarea,pre{font:13px/1.6 "IBM Plex Mono",ui-monospace,monospace}
-button{background:#4361d8;color:#fff;border:0;border-radius:10px;padding:10px 16px;min-height:42px;font:600 .85rem "Sora",system-ui,sans-serif;cursor:pointer;align-self:end}button:disabled{opacity:.55;cursor:not-allowed}.ghost{background:var(--bg);color:var(--ink);border:1px solid var(--line)}button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--accent);outline-offset:3px}p{color:var(--muted);font-size:.85rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:450px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px;min-height:100px}a{color:var(--accent)}#downloads{display:flex;flex-wrap:wrap;gap:10px}@media(max-width:600px){body{padding:16px}.wrap{gap:18px}section{padding:20px}.toolbar{width:100%}form{grid-template-columns:1fr}}`
+button{background:#4361d8;color:#fff;border:0;border-radius:10px;padding:10px 16px;min-height:42px;font:600 .85rem "Sora",system-ui,sans-serif;cursor:pointer;align-self:end}button:disabled{opacity:.55;cursor:not-allowed}.ghost{background:var(--bg);color:var(--ink);border:1px solid var(--line)}button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:3px}p{color:var(--muted);font-size:.85rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:450px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px;min-height:100px}a{color:var(--accent)}#downloads{display:flex;flex-wrap:wrap;gap:10px}select{display:block;width:100%;margin-top:7px;padding:11px 13px;min-height:44px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;font:inherit}@media(max-width:600px){body{padding:16px}.wrap{gap:18px}section{padding:20px}.toolbar{width:100%}form{grid-template-columns:1fr}}`
 
 const script = `"use strict";
 const el=id=>document.getElementById(id);let active;
@@ -70,6 +110,11 @@ let theme=stored("kubevm_web_theme");if(theme!=="dark"&&theme!=="light")theme=wi
 el("theme-toggle").onclick=()=>{const next=document.body.classList.contains("dark")?"light":"dark";try{localStorage.setItem("kubevm_web_theme",next)}catch{}applyTheme(next)};
 function authState(){if(!integrated)return;el("connection").hidden=true;el("back").hidden=false;el("vm-auth").hidden=false;const missing=!credential();el("vm-auth").textContent=missing?"No VM token saved. Return to VMs and open Connection settings to authenticate.":"Using your VM connection token. Signing keys never enter the browser.";for(const button of document.querySelectorAll("form button"))button.disabled=missing}
 authState();window.addEventListener("storage",authState);
+const dockerfilePresets=new Map();
+el("dockerfile-preset").onchange=()=>{const content=dockerfilePresets.get(el("dockerfile-preset").value);if(content!==undefined)el("dockerfile").value=content};
+el("dockerfile").oninput=()=>{el("dockerfile-preset").value=""};
+async function loadPresets(){try{const response=await fetch("./dockerfiles.json");if(!response.ok)throw Error("Presets unavailable");const presets=await response.json();for(const preset of presets){dockerfilePresets.set(preset.name,preset.content);const option=document.createElement("option");option.value=preset.name;option.textContent=preset.name;el("dockerfile-preset").append(option)}el("preset-status").textContent="Select a preset to populate the editor, then edit as needed."}catch{el("preset-status").textContent="Could not load Dockerfile presets. You can still paste a Dockerfile or use an existing image."}}
+loadPresets();
 function append(text){const p=el("logs");const limit=4*1024*1024;p.textContent=(p.textContent+text).slice(-limit);p.scrollTop=p.scrollHeight}
 async function download(name){try{const r=await fetch(api+"artifacts/"+encodeURIComponent(name),{headers:headers()});if(!r.ok)throw Error(await r.text());const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){append("\nDownload failed: "+e.message+"\n")}}
 function links(event){el("downloads").replaceChildren();for(const suffix of event.signed?["",".manifest",".sig"]:[""]){const b=document.createElement("button");b.textContent="Download "+event.name+suffix;b.onclick=()=>download(event.name+suffix);el("downloads").append(b)}}

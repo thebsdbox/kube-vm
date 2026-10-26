@@ -3,6 +3,7 @@ package webui
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -39,7 +40,7 @@ func TestBuilderUIRoutes(t *testing.T) {
 			} else if w.Code != http.StatusNotFound {
 				t.Fatal("disabled builder route redirected")
 			}
-			for _, path := range []string{"/builder/", "/builder/app.js", "/builder/style.css"} {
+			for _, path := range []string{"/builder/", "/builder/app.js", "/builder/style.css", "/builder/dockerfiles.json"} {
 				w = httptest.NewRecorder()
 				h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 				want := http.StatusNotFound
@@ -82,6 +83,37 @@ func TestBuilderUIRoutes(t *testing.T) {
 				t.Fatal("incorrect VM navigation capability")
 			}
 		})
+	}
+}
+
+func TestBuilderDockerfilePresetsMatchExamples(t *testing.T) {
+	w := httptest.NewRecorder()
+	newHandler(Service{BuilderSocket: "/operator/private.sock"}, proxyTestToken, newConsoleManager()).ServeHTTP(w, httptest.NewRequest("GET", "/builder/dockerfiles.json", nil))
+	var presets []struct {
+		Name    string `json:"name"`
+		Content string `json:"content"`
+	}
+	if w.Code != http.StatusOK {
+		t.Fatalf("presets status %d", w.Code)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &presets); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob("../Dockerfiles/Dockerfile_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != len(presets) || len(presets) != 2 {
+		t.Fatalf("expected two example presets, got %d files and %d presets", len(files), len(presets))
+	}
+	for i, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if presets[i].Name != filepath.Base(file) || presets[i].Content != string(content) {
+			t.Fatalf("embedded %s differs from root example; update the embedded copy", file)
+		}
 	}
 }
 

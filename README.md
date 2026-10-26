@@ -228,6 +228,15 @@ VM authentication. The builder daemon must be running and its Unix socket
 accessible to the VM service; an unavailable daemon returns an error.
 The separate standalone builder UI stays at port 9091 and still requires its
 independent builder token.
+Both builder UIs include selectable Dockerfile presets from `/Dockerfiles`,
+embedded at compile time with no runtime file dependency. Selecting a preset
+populates the Dockerfile editor; edits are submitted with the build. Choose
+**Custom / Existing Docker image** to keep editing, or clear the editor to export
+an existing image. Embedded copies in `kube-vm-builder/pkg/frontend/Dockerfiles`
+must remain byte-identical to the root examples (checked by tests).
+The Ubuntu example includes the demo login **ubuntu/ubuntu** and passwordless
+sudo; change these before deployment. Build it with tag **ubuntu:systemd**
+before using the Kubernetes preset, which depends on that base image.
 The proxy does not enforce VM image signature verification.
 
 Install and start both services together:
