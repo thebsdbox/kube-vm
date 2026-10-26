@@ -113,7 +113,7 @@ server {
 EOF
 `
 	var log bytes.Buffer
-	if err := dockerBuildImage(ctx, tag, dockerfile, &log); err != nil {
+	if err := dockerBuildImage(ctx, tag, dockerfile, false, &log); err != nil {
 		t.Fatalf("build heredoc Dockerfile: %v\n%s", err, log.String())
 	}
 	c, err := cli.ContainerCreate(ctx, &containerpkg.Config{

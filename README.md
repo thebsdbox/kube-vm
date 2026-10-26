@@ -46,6 +46,7 @@ This creates:
 
 - `DOCKER_TAG` required
 - `DOCKERFILE` optional (if set, image is built first)
+- `NO_CACHE` default `false` (set `true` to rebuild Dockerfile layers without cache)
 - `DISK_IMG` default `kube-vm-disk.img`
 - `DISK_DIR` default `disks` (a **client-local download directory**)
 - `DISK_SIZE` default `2500M`
@@ -309,6 +310,13 @@ Dockerfile exports an existing daemon-local image. Base images must already
 be available to Docker, or be resolved during a Dockerfile build. Dockerfile
 builds use the daemon's BuildKit builder through the Docker Engine API, so
 multiline `RUN` heredocs are supported without a local Docker CLI.
+BuildKit step progress, cache hits, and stdout/stderr stream live to both CLI
+clients and the web UI. To bypass Docker's layer cache, pass `--no-cache` to
+either client's `build-disk` command, select **Build Dockerfile without cache**
+in either web UI, or set `NO_CACHE=true` with `make build-disk`.
+The API equivalent is `"no_cache": true` on a build request. Caching remains
+enabled by default; this option has no effect when exporting an existing image
+without a Dockerfile and does not force pulling newer base images.
 
 ```sh
 bin/kube-vm-builder --builder-socket /run/kube-vm-builder.sock build-disk \

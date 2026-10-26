@@ -21,12 +21,15 @@ import (
 	"github.com/docker/docker/api/types"
 	containerpkg "github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
+	controlapi "github.com/moby/buildkit/api/services/control"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 )
 
 type BuildDiskOptions struct {
 	Tag        string
 	Dockerfile string
+	NoCache    bool
 	DiskDir    string
 	DiskImage  string
 	DiskSize   string
@@ -58,7 +61,7 @@ func BuildDockerDiskImage(ctx context.Context, opts BuildDiskOptions) (result er
 	}
 	if strings.TrimSpace(opts.Dockerfile) != "" {
 		fmt.Fprintln(opts.Log, "Docker: building image")
-		if err := dockerBuildImage(ctx, opts.Tag, opts.Dockerfile, opts.Log); err != nil {
+		if err := dockerBuildImage(ctx, opts.Tag, opts.Dockerfile, opts.NoCache, opts.Log); err != nil {
 			return err
 		}
 	}
@@ -120,7 +123,7 @@ func newDockerClient() (*client.Client, error) {
 	return cli, nil
 }
 
-func dockerBuildImage(ctx context.Context, tag, dockerfile string, log io.Writer) error {
+func dockerBuildImage(ctx context.Context, tag, dockerfile string, noCache bool, log io.Writer) error {
 	cli, err := newDockerClient()
 	if err != nil {
 		return err
@@ -136,6 +139,7 @@ func dockerBuildImage(ctx context.Context, tag, dockerfile string, log io.Writer
 		Dockerfile: "Dockerfile",
 		Remove:     true,
 		Version:    types.BuilderBuildKit,
+		NoCache:    noCache,
 	})
 	if err != nil {
 		return fmt.Errorf("docker build %s: %w", tag, err)
@@ -336,10 +340,12 @@ func consumeDockerLogs(r io.Reader, log io.Writer) error {
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	for scanner.Scan() {
 		var message struct {
-			Stream      string `json:"stream"`
-			Status      string `json:"status"`
-			Progress    string `json:"progress"`
-			Error       string `json:"error"`
+			ID          string          `json:"id"`
+			Aux         json.RawMessage `json:"aux"`
+			Stream      string          `json:"stream"`
+			Status      string          `json:"status"`
+			Progress    string          `json:"progress"`
+			Error       string          `json:"error"`
 			ErrorDetail struct {
 				Message string `json:"message"`
 			} `json:"errorDetail"`
@@ -353,6 +359,11 @@ func consumeDockerLogs(r io.Reader, log io.Writer) error {
 		if message.ErrorDetail.Message != "" {
 			return errors.New(message.ErrorDetail.Message)
 		}
+		if message.ID == "moby.buildkit.trace" {
+			if err := consumeBuildKitTrace(message.Aux, log); err != nil {
+				return fmt.Errorf("BuildKit progress: %w", err)
+			}
+		}
 		text := message.Stream
 		if text == "" && message.Status != "" {
 			text = message.Status + " " + message.Progress + "\n"
@@ -362,6 +373,49 @@ func consumeDockerLogs(r io.Reader, log io.Writer) error {
 		}
 	}
 	return scanner.Err()
+}
+
+func consumeBuildKitTrace(aux json.RawMessage, log io.Writer) error {
+	var data []byte
+	if err := json.Unmarshal(aux, &data); err != nil {
+		return err
+	}
+	var status controlapi.StatusResponse
+	if err := proto.Unmarshal(data, &status); err != nil {
+		return err
+	}
+	for _, vertex := range status.Vertexes {
+		state := "RUNNING"
+		switch {
+		case vertex.GetError() != "":
+			state = "ERROR: " + vertex.GetError()
+		case vertex.GetCached():
+			state = "CACHED"
+		case vertex.GetCompleted() != nil:
+			state = "DONE"
+		case vertex.GetStarted() == nil:
+			continue
+		}
+		if _, err := fmt.Fprintf(log, "%s: %s\n", vertex.GetName(), state); err != nil {
+			return err
+		}
+	}
+	for _, progress := range status.Statuses {
+		if _, err := fmt.Fprintf(log, "%s: %d/%d\n", progress.GetID(), progress.GetCurrent(), progress.GetTotal()); err != nil {
+			return err
+		}
+	}
+	for _, entry := range status.Logs {
+		if _, err := log.Write(entry.GetMsg()); err != nil {
+			return err
+		}
+	}
+	for _, warning := range status.Warnings {
+		if _, err := fmt.Fprintf(log, "WARNING: %s\n", warning.GetShort()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func extractTarToDir(r io.Reader, dest string) error {

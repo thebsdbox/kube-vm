@@ -88,6 +88,25 @@ func operation(t *testing.T, s *Server, r protocol.Request) *httptest.ResponseRe
 	return rec
 }
 
+func TestBuildNoCacheForwarding(t *testing.T) {
+	for _, noCache := range []bool{false, true} {
+		s := newTestServer(t)
+		build := s.build
+		called := false
+		s.build = func(ctx context.Context, opts builder.BuildDiskOptions) error {
+			called = true
+			if opts.NoCache != noCache {
+				t.Errorf("NoCache = %t, want %t", opts.NoCache, noCache)
+			}
+			return build(ctx, opts)
+		}
+		rec := operation(t, s, protocol.Request{Action: "build", Name: "disk.img", Tag: "image", Size: "32M", Dockerfile: "FROM scratch", NoCache: noCache})
+		if !called || !strings.Contains(rec.Body.String(), `"type":"result"`) {
+			t.Fatalf("build failed: %s", rec.Body.String())
+		}
+	}
+}
+
 func TestAuthenticationOriginAndRequestLimits(t *testing.T) {
 	s := newTestServer(t)
 	for _, path := range []string{"/api/operate", "/api/artifacts/disk.img"} {

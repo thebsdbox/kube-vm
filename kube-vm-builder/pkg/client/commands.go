@@ -82,6 +82,7 @@ func NewBuildCommand(socket func() string) *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&request.Tag, "tag", "t", "", "Docker image tag available on the builder daemon")
 	cmd.Flags().StringVarP(&dockerfile, "dockerfile", "f", "", "client Dockerfile path, or - for stdin; only its contents are sent (no COPY context)")
+	cmd.Flags().BoolVar(&request.NoCache, "no-cache", false, "build the Dockerfile without using the Docker layer cache")
 	cmd.Flags().StringVar(&directory, "disk-dir", "disks", "client-local download directory (not sent to daemon)")
 	cmd.Flags().StringVar(&request.Name, "disk-image", "kube-vm-disk.img", "artifact filename (no paths)")
 	cmd.Flags().StringVar(&request.Size, "disk-size", "2500M", "ext4 disk size, subject to daemon size cap")

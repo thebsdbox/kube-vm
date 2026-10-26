@@ -281,7 +281,7 @@ func (s *Server) operate(ctx context.Context, r protocol.Request, log io.Writer)
 		}
 		// A failed unmount must never be followed by RemoveAll of a mounted rootfs.
 		// Keep failed workspaces quarantined for explicit operator inspection.
-		if err := s.build(ctx, builder.BuildDiskOptions{Tag: r.Tag, Dockerfile: r.Dockerfile, DiskDir: work, DiskImage: r.Name, DiskSize: r.Size, MountDir: filepath.Join(work, "mount"), Log: log}); err != nil {
+		if err := s.build(ctx, builder.BuildDiskOptions{Tag: r.Tag, Dockerfile: r.Dockerfile, NoCache: r.NoCache, DiskDir: work, DiskImage: r.Name, DiskSize: r.Size, MountDir: filepath.Join(work, "mount"), Log: log}); err != nil {
 			fmt.Fprintln(log, "Failed workspace retained for operator inspection; never recursively delete a mounted workspace.")
 			return result, err
 		}

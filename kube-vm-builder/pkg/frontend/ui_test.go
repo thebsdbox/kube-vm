@@ -127,11 +127,13 @@ async function check(integrated,presetFailure=false){
  for(const r of requests)assert.ok(!/[?#]/.test(r.path));
  assert.equal(storage.has("builder_token"),false);
  const edited=element("dockerfile").value;
+ element("no-cache").checked=true;
  element("tag").value="custom:tag";element("name").value="edited.img";element("size").value="2500M";
  element("build").onsubmit({preventDefault(){}});
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(JSON.parse(requests[2].options.body).dockerfile,edited);
  assert.equal(JSON.parse(requests[2].options.body).tag,"custom:tag");
+ assert.equal(JSON.parse(requests[2].options.body).no_cache,true);
  element("dockerfile").value="";element("dockerfile").oninput();
  assert.equal(element("dockerfile-preset").value,"");
  fail=true;await vm.runInContext('operate({action:"sign",name:"guest.img"})',context);

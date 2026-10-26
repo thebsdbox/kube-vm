@@ -28,6 +28,7 @@ type Request struct {
 	Name       string `json:"name,omitempty"`
 	Tag        string `json:"tag,omitempty"`
 	Dockerfile string `json:"dockerfile,omitempty"` // content, never a host path
+	NoCache    bool   `json:"no_cache,omitempty"`
 	Size       string `json:"size,omitempty"`
 	Sign       bool   `json:"sign,omitempty"`
 }
