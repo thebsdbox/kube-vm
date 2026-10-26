@@ -121,16 +121,27 @@ func newDockerClient() (*client.Client, error) {
 }
 
 func dockerBuildImage(ctx context.Context, tag, dockerfile string, log io.Writer) error {
+	cli, err := newDockerClient()
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
 	contextReader, err := tarContextForDockerfile(dockerfile)
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "docker", "build", "--progress=plain", "--load", "-t", tag, "-")
-	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
-	cmd.Stdin = contextReader
-	cmd.Stdout = log
-	cmd.Stderr = log
-	if err := cmd.Run(); err != nil {
+	resp, err := cli.ImageBuild(ctx, contextReader, types.ImageBuildOptions{
+		Tags:       []string{tag},
+		Dockerfile: "Dockerfile",
+		Remove:     true,
+		Version:    types.BuilderBuildKit,
+	})
+	if err != nil {
+		return fmt.Errorf("docker build %s: %w", tag, err)
+	}
+	defer resp.Body.Close()
+	if err := consumeDockerLogs(resp.Body, log); err != nil {
 		return fmt.Errorf("docker build %s: %w", tag, err)
 	}
 	return nil
@@ -167,7 +178,7 @@ func dockerCreateExportContainer(ctx context.Context, tag string) (string, func(
 	cleanup := func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_ = cli.ContainerRemove(cleanupCtx, resp.ID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+		_ = cli.ContainerRemove(cleanupCtx, resp.ID, containerpkg.RemoveOptions{Force: true, RemoveVolumes: true})
 		_ = cli.Close()
 	}
 	return resp.ID, cleanup, nil

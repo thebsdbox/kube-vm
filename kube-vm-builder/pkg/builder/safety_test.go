@@ -11,6 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	containerpkg "github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/pkg/stdcopy"
 )
 
 func TestDiskSizeAndExclusiveOutput(t *testing.T) {
@@ -79,15 +83,21 @@ func TestDockerfileContextContainsOnlySuppliedContents(t *testing.T) {
 }
 
 func TestDockerBuildHeredocs(t *testing.T) {
-	if err := exec.Command("docker", "info").Run(); err != nil {
+	ctx := context.Background()
+	cli, err := newDockerClient()
+	if err != nil {
 		t.Skipf("Docker daemon unavailable: %v", err)
 	}
-	if err := exec.Command("docker", "image", "inspect", "busybox:latest").Run(); err != nil {
+	defer cli.Close()
+	if _, err := cli.Ping(ctx); err != nil {
+		t.Skipf("Docker daemon unavailable: %v", err)
+	}
+	if _, _, err := cli.ImageInspectWithRaw(ctx, "busybox:latest"); err != nil {
 		t.Skipf("busybox:latest not cached: %v", err)
 	}
 
 	tag := fmt.Sprintf("kube-vm-heredoc-test:%d", os.Getpid())
-	t.Cleanup(func() { exec.Command("docker", "image", "rm", tag).Run() })
+	t.Cleanup(func() { _, _ = cli.ImageRemove(ctx, tag, image.RemoveOptions{}) })
 	dockerfile := `FROM busybox:latest
 ARG UP_NAME=progress
 RUN <<EOF cat >> /tmp/php.ini
@@ -103,19 +113,39 @@ server {
 EOF
 `
 	var log bytes.Buffer
-	if err := dockerBuildImage(context.Background(), tag, dockerfile, &log); err != nil {
+	if err := dockerBuildImage(ctx, tag, dockerfile, &log); err != nil {
 		t.Fatalf("build heredoc Dockerfile: %v\n%s", err, log.String())
 	}
-	for _, tc := range []struct {
-		path, want string
-	}{
-		{"/tmp/php.ini", "session.upload_progress.name = \"progress\"\n"},
-		{"/tmp/nginx.conf", "server {\n    location / {\n        try_files $uri $uri/ =404;\n    }\n}\n"},
-	} {
-		out, err := exec.Command("docker", "run", "--rm", "--network", "none", tag, "cat", tc.path).CombinedOutput()
-		if err != nil || string(out) != tc.want {
-			t.Errorf("%s: output %q, error %v; want %q", tc.path, out, err, tc.want)
+	c, err := cli.ContainerCreate(ctx, &containerpkg.Config{
+		Image: tag,
+		Cmd:   []string{"cat", "/tmp/php.ini", "/tmp/nginx.conf"},
+	}, &containerpkg.HostConfig{NetworkMode: "none"}, nil, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.ContainerRemove(ctx, c.ID, containerpkg.RemoveOptions{Force: true})
+	if err := cli.ContainerStart(ctx, c.ID, containerpkg.StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	done, waitErr := cli.ContainerWait(ctx, c.ID, containerpkg.WaitConditionNotRunning)
+	select {
+	case err := <-waitErr:
+		t.Fatal(err)
+	case result := <-done:
+		if result.StatusCode != 0 {
+			t.Fatalf("read built files: exit status %d", result.StatusCode)
 		}
+	}
+	logs, err := cli.ContainerLogs(ctx, c.ID, containerpkg.LogsOptions{ShowStdout: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logs.Close()
+	var out bytes.Buffer
+	_, err = stdcopy.StdCopy(&out, io.Discard, logs)
+	want := "session.upload_progress.name = \"progress\"\nserver {\n    location / {\n        try_files $uri $uri/ =404;\n    }\n}\n"
+	if err != nil || out.String() != want {
+		t.Errorf("built files: output %q, error %v; want %q", out.String(), err, want)
 	}
 }
 
