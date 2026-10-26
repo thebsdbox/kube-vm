@@ -72,13 +72,16 @@ func Serve(ctx context.Context, addr string, svc Service, token string) error {
 func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/builder/", builderHandler(svc.BuilderSocket, token))
+	builderUI := builderUIHandler(svc.BuilderSocket, token)
+	mux.Handle("/builder", builderUI)
+	mux.Handle("/builder/", builderUI)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, frontendHTML)
+		_, _ = io.WriteString(w, strings.Replace(frontendHTML, "__BUILDER_ENABLED__", strconv.FormatBool(builderEnabled(svc.BuilderSocket, token)), 1))
 	})
 	mux.HandleFunc("/console", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/console" {

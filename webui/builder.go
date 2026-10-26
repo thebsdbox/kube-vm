@@ -10,8 +10,32 @@ import (
 	"strings"
 	"time"
 
+	"kube-vm-builder/pkg/frontend"
 	"kube-vm-builder/pkg/protocol"
 )
+
+func builderEnabled(socket, token string) bool {
+	return strings.TrimSpace(token) != "" && socket != "" && filepath.IsAbs(socket)
+}
+
+func builderUIHandler(socket, token string) http.Handler {
+	assets := http.StripPrefix("/builder", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !frontend.ServeAsset(w, r, true) {
+			http.NotFound(w, r)
+		}
+	}))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !builderEnabled(socket, token) {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/builder" {
+			http.Redirect(w, r, "/builder/", http.StatusMovedPermanently)
+			return
+		}
+		assets.ServeHTTP(w, r)
+	})
+}
 
 // Only the operator-selected Unix socket is reachable; neither request headers
 // nor request paths can select a host, credential, or local file.
@@ -47,7 +71,7 @@ func builderHandler(socket, token string) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if strings.TrimSpace(token) == "" || socket == "" || !filepath.IsAbs(socket) {
+		if !builderEnabled(socket, token) {
 			http.NotFound(w, r)
 			return
 		}

@@ -194,7 +194,17 @@ downloads preserve the builder response. The builder's TCP token is neither
 needed nor forwarded over the private socket. All proxy endpoints require
 VM authentication and same-origin requests; with an empty VM token or
 `builder.enabled: false`, the proxy is disabled. Without any builder settings,
-integration remains disabled. The separate builder UI stays at port 9091.
+integration remains disabled. In the VM web UI, enter your VM token in
+**Connection**, then choose **Image builder** to open `/builder/` on the same
+origin. No second token entry is needed: build, sign, streaming logs, cancellation,
+and downloads use the existing VM token, never a token in a URL. The navigation
+is disabled until integration is configured and a VM token is entered.
+Both workspaces share the light/dark appearance preference. The public page and
+assets contain no credentials; all builder API operations still require explicit
+VM authentication. The builder daemon must be running and its Unix socket
+accessible to the VM service; an unavailable daemon returns an error.
+The separate standalone builder UI stays at port 9091 and still requires its
+independent builder token.
 The proxy does not enforce VM image signature verification.
 
 Install and start both services together:
@@ -254,7 +264,9 @@ The UI is at **http://127.0.0.1:9091**. Paste the token into its password field,
 edit/paste a Dockerfile, select a tag, artifact name and disk size, and optionally
 sign the completed image. Docker and ext4 command output streams live, with
 explicit terminal success/error events. Download the disk and detached sidecars
-using the result buttons. The browser keeps no persistent token/key storage;
+using the result buttons. The standalone page keeps its builder token only in
+memory; the integrated page reuses the VM UI's existing origin-local token storage.
+Neither page stores signing keys;
 private signing keys never enter API requests, responses, or the browser.
 Use the CLI for large image downloads (the browser assembles a download Blob
 in memory). No relative `COPY`/`ADD` files or build-context directory are uploaded:

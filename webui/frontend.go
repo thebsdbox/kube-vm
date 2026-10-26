@@ -186,6 +186,7 @@ const frontendHTML = `<!doctype html>
 				<div class="toolbar">
 					<button class="ghost" type="button" data-reveal="statistics-panel">Statistics</button>
 					<button class="ghost" type="button" data-reveal="connection-settings">Connection</button>
+					<button class="ghost" id="open-builder" type="button" disabled title="Configure the builder integration and enter your VM token in Connection settings.">Image builder</button>
 					<button class="ghost" id="theme-toggle" type="button">Appearance</button>
 					<button class="primary" type="button" data-reveal="launch-panel">+ New VM</button>
 				</div>
@@ -405,6 +406,19 @@ const frontendHTML = `<!doctype html>
 
     tokenEl.value = localStorage.getItem('kubevm_web_token') || '';
     tokenEl.addEventListener('change', () => localStorage.setItem('kubevm_web_token', tokenEl.value.trim()));
+		const builderEnabled = __BUILDER_ENABLED__;
+		const builderButton = document.getElementById('open-builder');
+		function updateBuilderNavigation() {
+			builderButton.disabled = !builderEnabled || !tokenEl.value.trim();
+			builderButton.title = !builderEnabled ? 'Builder integration is not configured (requires a builder socket and VM web token).' : !tokenEl.value.trim() ? 'Enter your VM token in Connection settings.' : 'Build and sign images using your VM connection.';
+		}
+		tokenEl.addEventListener('input', updateBuilderNavigation);
+		builderButton.addEventListener('click', function() {
+			if (!builderEnabled || !tokenEl.value.trim()) return;
+			localStorage.setItem('kubevm_web_token', tokenEl.value.trim());
+			window.location.assign('/builder/');
+		});
+		updateBuilderNavigation();
 		if (startConnectEl) {
 			const savedAutoConnect = localStorage.getItem('kubevm_web_autoconnect');
 			if (savedAutoConnect !== null) {

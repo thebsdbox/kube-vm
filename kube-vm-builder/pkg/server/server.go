@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"kube-vm-builder/pkg/builder"
+	"kube-vm-builder/pkg/frontend"
 	"kube-vm-builder/pkg/imageauth"
 	"kube-vm-builder/pkg/protocol"
 )
@@ -89,21 +90,8 @@ func (s *Server) Handler(tcp bool) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		if r.Method == http.MethodGet {
-			switch r.URL.Path {
-			case "/":
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				io.WriteString(w, page)
-				return
-			case "/app.js":
-				w.Header().Set("Content-Type", "text/javascript")
-				io.WriteString(w, script)
-				return
-			case "/style.css":
-				w.Header().Set("Content-Type", "text/css")
-				io.WriteString(w, style)
-				return
-			}
+		if frontend.ServeAsset(w, r, false) {
+			return
 		}
 		if !strings.HasPrefix(r.URL.Path, "/api/") {
 			http.NotFound(w, r)

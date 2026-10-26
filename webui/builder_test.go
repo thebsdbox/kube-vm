@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,106 @@ import (
 )
 
 const proxyTestToken = "vm-test-token"
+
+func TestBuilderUIRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		name, socket, token string
+		enabled             bool
+	}{
+		{"enabled", "/operator/private.sock", proxyTestToken, true},
+		{"no socket", "", proxyTestToken, false},
+		{"no token", "/operator/private.sock", "", false},
+		{"blank token", "/operator/private.sock", " ", false},
+		{"relative socket", "private.sock", proxyTestToken, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHandler(Service{BuilderSocket: tc.socket}, tc.token, newConsoleManager())
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/builder", nil))
+			if tc.enabled {
+				if w.Code != http.StatusMovedPermanently || w.Header().Get("Location") != "/builder/" {
+					t.Fatal("missing canonical builder redirect")
+				}
+			} else if w.Code != http.StatusNotFound {
+				t.Fatal("disabled builder route redirected")
+			}
+			for _, path := range []string{"/builder/", "/builder/app.js", "/builder/style.css"} {
+				w = httptest.NewRecorder()
+				h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+				want := http.StatusNotFound
+				if tc.enabled {
+					want = http.StatusOK
+				}
+				if w.Code != want {
+					t.Fatalf("%s: status %d want %d", path, w.Code, want)
+				}
+				body := w.Body.String()
+				if strings.Contains(body, proxyTestToken) || strings.Contains(body, "operator/private.sock") {
+					t.Fatal("operator credentials/configuration leaked")
+				}
+				if tc.enabled {
+					if w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'self'") {
+						t.Fatal("missing asset security headers")
+					}
+					if path == "/builder/" && (!strings.Contains(body, `data-integrated="true"`) || !strings.Contains(body, `href="./style.css"`)) {
+						t.Fatal("page not configured for integrated assets")
+					}
+					if path == "/builder/app.js" {
+						for _, text := range []string{`integrated?"/api/v1/builder/api/":"/api/"`, `stored("kubevm_web_token").trim()`, `"Authorization":"Bearer "+token`, `el("connection").hidden=true`} {
+							if !strings.Contains(body, text) {
+								t.Fatalf("missing integrated auth behavior %s", text)
+							}
+						}
+					}
+					if path == "/builder/style.css" {
+						for _, text := range []string{"#f4f6fa", "#17243b", "#4361d8", "#10161c", "#17202a", "#91a5ff", `"Sora"`, `"IBM Plex Mono"`, "border-radius:14px"} {
+							if !strings.Contains(body, text) || !strings.Contains(strings.ReplaceAll(frontendHTML, " ", ""), strings.ReplaceAll(text, " ", "")) {
+								t.Fatalf("shared VM style missing %s", text)
+							}
+						}
+					}
+				}
+			}
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+			if !strings.Contains(w.Body.String(), "const builderEnabled = "+map[bool]string{true: "true", false: "false"}[tc.enabled]) || strings.Contains(w.Body.String(), "__BUILDER_ENABLED__") {
+				t.Fatal("incorrect VM navigation capability")
+			}
+		})
+	}
+}
+
+func TestBuilderNavigationSavesCurrentToken(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	start := strings.Index(frontendHTML, "const builderEnabled =")
+	if start < 0 {
+		t.Fatal("missing builder navigation")
+	}
+	end := strings.Index(frontendHTML[start:], "updateBuilderNavigation();") + start + len("updateBuilderNavigation();")
+	if start < 0 || end <= start {
+		t.Fatal("missing builder navigation")
+	}
+	section := strings.Replace(frontendHTML[start:end], "__BUILDER_ENABLED__", "true", 1)
+	source := `
+const assert=require("node:assert/strict"),handlers={},saved={};
+const tokenEl={value:"",addEventListener:(event,fn)=>handlers[event]=fn};
+const button={addEventListener:(event,fn)=>handlers[event]=fn};
+const document={getElementById:()=>button},localStorage={setItem:(k,v)=>saved[k]=v};
+let destination;const window={location:{assign:path=>destination=path}};
+` + section + `
+assert.equal(button.disabled,true);
+tokenEl.value="  current-vm-token  ";handlers.input();assert.equal(button.disabled,false);
+handlers.click();assert.equal(saved.kubevm_web_token,"current-vm-token");assert.equal(destination,"/builder/");
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(source)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("navigation: %v\n%s", err, output)
+	}
+}
 
 func TestBuilderProxyAccessAndPaths(t *testing.T) {
 	for _, tc := range []struct {
@@ -79,7 +180,7 @@ func TestBuilderProxyStreamingAndDownload(t *testing.T) {
 	}
 	release := make(chan struct{})
 	defer close(release)
-	seen := make(chan string, 2)
+	seen := make(chan string, 3)
 	backend := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Auth-Token") != "" || r.Header.Get("Proxy-Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Origin") != "" || r.Host != "builder" {
 			t.Error("client credentials or host forwarded")
@@ -95,6 +196,8 @@ func TestBuilderProxyStreamingAndDownload(t *testing.T) {
 				return
 			}
 			io.WriteString(w, "{\"type\":\"result\"}\n")
+		} else if r.URL.Path == "/api/artifacts/missing.img" {
+			http.Error(w, "artifact not found", http.StatusNotFound)
 		} else {
 			w.Header().Set("Content-Disposition", `attachment; filename="disk.img"`)
 			io.WriteString(w, "disk-data")
@@ -139,5 +242,16 @@ func TestBuilderProxyStreamingAndDownload(t *testing.T) {
 	}
 	if path := <-seen; path != "/api/artifacts/disk.img" {
 		t.Fatal(path)
+	}
+	req, _ = http.NewRequest("GET", front.URL+"/api/v1/builder/api/artifacts/missing.img", nil)
+	req.Header.Set("Authorization", "Bearer "+proxyTestToken)
+	res, err = front.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ = io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusNotFound || !strings.Contains(string(body), "artifact not found") {
+		t.Fatalf("builder error not preserved: %d %q", res.StatusCode, body)
 	}
 }
