@@ -282,19 +282,40 @@ func TestSocketAndTCPConfigurationSafety(t *testing.T) {
 		t.Fatal("unsafe parent accepted")
 	}
 	os.Chmod(dir, 0700)
-	for _, address := range []string{"0.0.0.0:9091", ":9091", "localhost:9091", "192.0.2.1:9091"} {
-		if ValidateTCP(address, testToken) == nil {
-			t.Errorf("accepted bind %s", address)
-		}
-	}
-	if ValidateTCP("127.0.0.1:9091", "") == nil {
-		t.Fatal("missing HTTP token accepted")
-	}
-	if err := ValidateTCP("[::1]:9091", testToken); err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidateTCP("", ""); err != nil {
-		t.Fatal(err)
+}
+
+func TestValidateTCP(t *testing.T) {
+	for _, tlsEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("TLS=%t", tlsEnabled), func(t *testing.T) {
+			for _, address := range []string{"127.0.0.1:9091", "[::1]:9091"} {
+				if err := ValidateTCP(address, testToken, tlsEnabled); err != nil {
+					t.Errorf("loopback %s: %v", address, err)
+				}
+			}
+			for _, address := range []string{"0.0.0.0:9091", "192.168.1.10:9091", "10.0.0.1:9091", "192.0.2.1:9091", "[::]:9091", "[fd00::1]:9091"} {
+				err := ValidateTCP(address, testToken, tlsEnabled)
+				if tlsEnabled && err != nil {
+					t.Errorf("TLS bind %s: %v", address, err)
+				} else if !tlsEnabled && (err == nil || !strings.Contains(err.Error(), "requires HTTPS")) {
+					t.Errorf("plaintext bind %s must require HTTPS: %v", address, err)
+				}
+			}
+			for _, address := range []string{":9091", "localhost:9091", "builder.example:9091", "999.0.0.1:9091", "127.0.0.1", "::1:9091", "[invalid]:9091"} {
+				if err := ValidateTCP(address, testToken, tlsEnabled); err == nil {
+					t.Errorf("accepted invalid address %q", address)
+				}
+			}
+			for _, address := range []string{"127.0.0.1:9091", "[::1]:9091", "0.0.0.0:9091", "[::]:9091", "192.168.1.10:9091"} {
+				for _, token := range []string{"", strings.Repeat("x", 31)} {
+					if err := ValidateTCP(address, token, tlsEnabled); err == nil {
+						t.Errorf("accepted missing/short token on %s", address)
+					}
+				}
+			}
+			if err := ValidateTCP("", "", tlsEnabled); err != nil {
+				t.Errorf("socket-only configuration: %v", err)
+			}
+		})
 	}
 }
 

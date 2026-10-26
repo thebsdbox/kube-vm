@@ -40,11 +40,15 @@ func TestServeGeneratedTLS(t *testing.T) {
 	}
 	addr := reserve.Addr().String()
 	reserve.Close()
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	root := newRoot()
 	root.SetOut(io.Discard)
 	root.SetErr(io.Discard)
-	root.SetArgs([]string{"serve", "--config", o.ConfigPath, "--http", addr})
+	root.SetArgs([]string{"serve", "--config", o.ConfigPath, "--http", net.JoinHostPort("0.0.0.0", port)})
 	done := make(chan error, 1)
 	go func() { done <- root.ExecuteContext(ctx) }()
 	defer func() {

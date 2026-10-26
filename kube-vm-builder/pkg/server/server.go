@@ -433,7 +433,7 @@ func secureParents(path string) error {
 	}
 }
 
-func ValidateTCP(address, token string) error {
+func ValidateTCP(address, token string, tlsEnabled bool) error {
 	if address == "" {
 		return nil
 	}
@@ -442,8 +442,11 @@ func ValidateTCP(address, token string) error {
 		return err
 	}
 	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("HTTP must bind a literal loopback address; use a trusted authenticated TLS proxy for remote access")
+	if ip == nil {
+		return fmt.Errorf("HTTP must bind a literal IP address; use explicit 0.0.0.0 or [::] for a wildcard listener")
+	}
+	if !ip.IsLoopback() && !tlsEnabled {
+		return fmt.Errorf("non-loopback HTTP binding requires HTTPS; configure --tls-cert and --tls-key or run kube-vm config init")
 	}
 	if len(token) < 32 {
 		return fmt.Errorf("configure a bearer token of at least 32 random characters using config, KUBEVM_BUILDER_TOKEN, or --token; or disable HTTP with --http=''")

@@ -81,7 +81,7 @@ func newServe() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := server.ValidateTCP(address, config.Token); err != nil {
+			if err := server.ValidateTCP(address, config.Token, tlsConfig != nil); err != nil {
 				return err
 			}
 			config.MaxBytes, err = builder.ParseDiskSize(maxSize)
@@ -152,7 +152,7 @@ func newServe() *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&address, "http", "127.0.0.1:9091", "loopback web listener; empty disables TCP")
+	cmd.Flags().StringVar(&address, "http", "127.0.0.1:9091", "literal IP web listener (non-loopback requires HTTPS); empty disables TCP")
 	cmd.Flags().StringVar(&socket, "socket", protocol.DefaultSocket, "0600 Unix socket in an owner-controlled directory")
 	cmd.Flags().StringVar(&config.WorkDir, "work-dir", "/var/lib/kube-vm-builder", "absolute daemon-owned 0700 workspace (parent must exist)")
 	cmd.Flags().StringVar(&config.KeyPath, "signing-key", "", "operator-configured private key path; never accepted from API clients")
