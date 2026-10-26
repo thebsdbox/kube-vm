@@ -21,6 +21,10 @@ func TestAssets(t *testing.T) {
 			if path == "/" && strings.Contains(w.Body.String(), `data-integrated="true"`) != integrated {
 				t.Fatal("incorrect page mode")
 			}
+			if path == "/" && (!strings.Contains(w.Body.String(), `id="replace" type="checkbox"`) ||
+				!strings.Contains(w.Body.String(), "Dockerfile builds update the selected Docker tag automatically")) {
+				t.Fatal("missing replacement control or Docker tag guidance")
+			}
 		}
 	}
 	for _, path := range []string{"/api/operate", "/secrets", "/nested/app.js"} {
@@ -128,12 +132,15 @@ async function check(integrated,presetFailure=false){
  assert.equal(storage.has("builder_token"),false);
  const edited=element("dockerfile").value;
  element("no-cache").checked=true;
+ assert.equal(element("replace").checked,false);
+ element("replace").checked=true;
  element("tag").value="custom:tag";element("name").value="edited.img";element("size").value="2500M";
  element("build").onsubmit({preventDefault(){}});
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(JSON.parse(requests[2].options.body).dockerfile,edited);
  assert.equal(JSON.parse(requests[2].options.body).tag,"custom:tag");
  assert.equal(JSON.parse(requests[2].options.body).no_cache,true);
+ assert.equal(JSON.parse(requests[2].options.body).replace,true);
  element("dockerfile").value="";element("dockerfile").oninput();
  assert.equal(element("dockerfile-preset").value,"");
  fail=true;await vm.runInContext('operate({action:"sign",name:"guest.img"})',context);
@@ -141,6 +148,9 @@ async function check(integrated,presetFailure=false){
  assert.ok(element("logs").textContent.includes("builder failed"));
  fail=false;abort=true;const pending=vm.runInContext('operate({action:"build"})',context);element("cancel").onclick();await pending;
  assert.ok(element("logs").textContent.includes("Cancelled"));
+ abort=false;element("replace").checked=false;element("build").onsubmit({preventDefault(){}});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(JSON.parse(requests.at(-1).options.body).replace,false);
  if(integrated){storage.delete("kubevm_web_token");listeners.storage();assert.ok(buttons.every(b=>b.disabled));const count=requests.length;await vm.runInContext('operate({action:"sign"})',context);assert.equal(requests.length,count);assert.ok(element("logs").textContent.includes("VM token"))}
 }
 (async()=>{await check(false);await check(true);await check(false,true);await check(true,true)})().catch(e=>{console.error(e);process.exitCode=1});

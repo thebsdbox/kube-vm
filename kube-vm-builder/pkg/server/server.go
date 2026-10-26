@@ -267,12 +267,27 @@ func (s *Server) operate(ctx context.Context, r protocol.Request, log io.Writer)
 		if r.Sign {
 			needed = 3
 		}
+		if r.Replace {
+			s.mu.RLock()
+			signed, exists := s.artifacts[r.Name]
+			s.mu.RUnlock()
+			if exists {
+				needed--
+				if signed {
+					needed -= 2
+				}
+			}
+		}
 		if len(entries)+s.artifactCount()+needed > protocol.MaxArtifacts {
 			return result, fmt.Errorf("workspace capacity reached; operator cleanup required")
 		}
 		for _, suffix := range []string{"", ".manifest", ".sig"} {
-			if _, err := s.outputRoot.Lstat(r.Name + suffix); !errors.Is(err, os.ErrNotExist) {
-				return result, fmt.Errorf("artifact already exists or cannot be inspected")
+			st, err := s.outputRoot.Lstat(r.Name + suffix)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil || !r.Replace || !st.Mode().IsRegular() {
+				return result, fmt.Errorf("artifact already exists or cannot be replaced; enable replacement for regular disk images")
 			}
 		}
 		work, err := os.MkdirTemp(filepath.Join(s.config.WorkDir, "jobs"), "job-")
@@ -292,12 +307,19 @@ func (s *Server) operate(ctx context.Context, r protocol.Request, log io.Writer)
 				return result, err
 			}
 		}
-		if err := s.publish(ctx, path, r.Name, r.Sign); err != nil {
+		if r.Replace {
+			err = s.publishReplacement(ctx, path, r.Name, r.Sign)
+		} else {
+			err = s.publish(ctx, path, r.Name, r.Sign)
+			if err == nil {
+				s.mu.Lock()
+				s.artifacts[r.Name] = r.Sign
+				s.mu.Unlock()
+			}
+		}
+		if err != nil {
 			return result, err
 		}
-		s.mu.Lock()
-		s.artifacts[r.Name] = r.Sign
-		s.mu.Unlock()
 		_ = os.Remove(filepath.Join(work, "mount"))
 		_ = os.Remove(work)
 		result.Signed = r.Sign
@@ -316,12 +338,13 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.RLock()
 	signed, exists := s.artifacts[base]
-	s.mu.RUnlock()
 	if !exists || (base != name && !signed) {
+		s.mu.RUnlock()
 		http.NotFound(w, r)
 		return
 	}
 	f, err := s.outputRoot.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	s.mu.RUnlock()
 	if err != nil {
 		http.NotFound(w, r)
 		return

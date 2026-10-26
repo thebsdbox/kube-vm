@@ -318,6 +318,16 @@ The API equivalent is `"no_cache": true` on a build request. Caching remains
 enabled by default; this option has no effect when exporting an existing image
 without a Dockerfile and does not force pulling newer base images.
 
+Dockerfile builds automatically update the selected Docker tag, so tags can be
+reused. In either builder UI, select **Replace existing disk image and its signing
+sidecars** to rebuild an existing artifact name (API: `"replace": true`).
+Without this opt-in, existing disk images and sidecars remain protected.
+Replacement also works for disks from a previous builder session. The new image
+is built and, if requested, signed before publication; failed builds leave the
+previous disk intact. Unsigned replacements remove stale signing sidecars.
+Stop VMs using the base disk before replacing it. Updating a Docker tag happens
+during the Dockerfile build and is not rolled back if later disk creation fails.
+
 ```sh
 bin/kube-vm-builder --builder-socket /run/kube-vm-builder.sock build-disk \
   --tag guest:latest --dockerfile ./Dockerfile --disk-image guest.img --sign
