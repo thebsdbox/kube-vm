@@ -15,11 +15,14 @@ import (
 	"strings"
 	"time"
 
+	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm/control"
 )
 
 // Service provides the VM operations used by the web UI.
 type Service struct {
+	TLSCert, TLSKey     string
+	BuilderSocket       string
 	Start               func(uid string, payload map[string]any) (string, error)
 	Stop                func(uid string) error
 	Pause               func(uid string) error
@@ -33,6 +36,7 @@ type Service struct {
 	DefaultStartPayload func() map[string]any
 	GlobalConfigs       func() []map[string]any
 	BaseDisks           func() []string
+	BaseDisksWithError  func() ([]string, error)
 	SaveConfig          func(item map[string]any) (map[string]any, error)
 	DeleteConfig        func(id string) error
 	ConsoleSocket       func(uid string) (string, error)
@@ -41,8 +45,12 @@ type Service struct {
 // Serve runs the web frontend and API on addr.
 // If token is non-empty, API and console endpoints require bearer auth.
 func Serve(ctx context.Context, addr string, svc Service, token string) error {
+	tlsConfig, err := sharedconfig.ServerTLS(svc.TLSCert, svc.TLSKey)
+	if err != nil {
+		return err
+	}
 	mgr := newConsoleManager()
-	httpServer := &http.Server{Addr: addr, Handler: newHandler(svc, token, mgr)}
+	httpServer := &http.Server{Addr: addr, Handler: newHandler(svc, token, mgr), TLSConfig: tlsConfig, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		mgr.closeAll()
@@ -51,7 +59,11 @@ func Serve(ctx context.Context, addr string, svc Service, token string) error {
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
 
-	err := httpServer.ListenAndServe()
+	if tlsConfig != nil {
+		err = httpServer.ListenAndServeTLS("", "")
+	} else {
+		err = httpServer.ListenAndServe()
+	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -60,13 +72,17 @@ func Serve(ctx context.Context, addr string, svc Service, token string) error {
 
 func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("/api/v1/builder/", builderHandler(svc.BuilderSocket, token))
+	builderUI := builderUIHandler(svc.BuilderSocket, token)
+	mux.Handle("/builder", builderUI)
+	mux.Handle("/builder/", builderUI)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, frontendHTML)
+		_, _ = io.WriteString(w, strings.Replace(frontendHTML, "__BUILDER_ENABLED__", strconv.FormatBool(builderEnabled(svc.BuilderSocket, token)), 1))
 	})
 	mux.HandleFunc("/console", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/console" {
@@ -106,13 +122,24 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	}))
 
 	mux.HandleFunc("/api/v1/disks/base", api(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
 			return
 		}
 		disks := []string{}
-		if svc.BaseDisks != nil {
+		if svc.BaseDisksWithError != nil {
+			var err error
+			disks, err = svc.BaseDisksWithError()
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": fmt.Sprintf("list base disks: %v", err)})
+				return
+			}
+		} else if svc.BaseDisks != nil {
 			disks = svc.BaseDisks()
+		}
+		if disks == nil {
+			disks = []string{}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "disks": disks})
 	}))
@@ -194,7 +221,7 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 		uid, payload, err := parseStartRequest(r)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kube-vm: webui: start parse failed remote=%s auth=%q content-type=%q err=%v\n", r.RemoteAddr, r.Header.Get("Authorization"), r.Header.Get("Content-Type"), err)
+			fmt.Fprintf(os.Stderr, "kube-vm: webui: start parse failed remote=%s content-type=%q err=%v\n", r.RemoteAddr, r.Header.Get("Content-Type"), err)
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}

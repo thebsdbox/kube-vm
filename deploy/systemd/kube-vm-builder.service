@@ -1,0 +1,21 @@
+[Unit]
+Description=kube-vm independent image builder and signer
+After=network.target docker.service
+PartOf=kube-vm.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+RuntimeDirectory=kube-vm-builder
+RuntimeDirectoryMode=0700
+StateDirectory=kube-vm/builder
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/kube-vm-builder serve --config /etc/kube-vm/config.json
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=60
+
+[Install]
+WantedBy=kube-vm.target

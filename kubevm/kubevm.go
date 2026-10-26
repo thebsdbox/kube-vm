@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm/control"
 	"kube-vm/hoststats"
 	"kube-vm/pkg/diskimage"
@@ -33,26 +35,33 @@ import (
 )
 
 type Options struct {
-	MemSize       int
-	NumCPU        int
-	FirmwarePath  string
-	KernelPath    string
-	InitrdPath    string
-	ISOPath       string
-	Cmdline       string
-	SerialConsole bool
-	TapName       string
-	NATMode       bool
-	VhostNet      bool
-	VSOCKCID      uint64
-	VSOCKPort     uint32
-	SocketPath    string
-	WebHost       string
-	WebPort       int
-	WebToken      string
-	ServerMode    bool
-	BlockSpecs    []string
-	SnapshotPath  string
+	MemSize        int
+	NumCPU         int
+	FirmwarePath   string
+	KernelPath     string
+	InitrdPath     string
+	ISOPath        string
+	Cmdline        string
+	SerialConsole  bool
+	TapName        string
+	NATMode        bool
+	VhostNet       bool
+	VSOCKCID       uint64
+	VSOCKPort      uint32
+	SocketPath     string
+	WebHost        string
+	WebPort        int
+	WebToken       string
+	BuilderSocket  string
+	ServerMode     bool
+	BlockSpecs     []string
+	SnapshotPath   string
+	TLSCert        string
+	TLSKey         string
+	VMDir          string
+	ImageDir       string
+	LegacyImageDir string
+	SnapshotDir    string
 }
 
 func DefaultOptions() Options {
@@ -65,6 +74,13 @@ func DefaultOptions() Options {
 		WebHost:    "127.0.0.1",
 		ServerMode: false,
 	}
+}
+
+func savedConfigsPath(opts Options) string {
+	if opts.VMDir != "" {
+		return filepath.Join(opts.VMDir, "saved-configs.json")
+	}
+	return filepath.Join(filepath.Dir(opts.SocketPath), "saved-configs.json")
 }
 
 func generateVMSSHKeyPair() (string, string, error) {
@@ -81,6 +97,12 @@ func generateVMSSHKeyPair() (string, string, error) {
 }
 
 func Run(ctx context.Context, opts Options) error {
+	if _, err := sharedconfig.ServerTLS(opts.TLSCert, opts.TLSKey); err != nil {
+		return err
+	}
+	if err := vmconfig.ConfigureStorage(opts.VMDir, opts.ImageDir, opts.SnapshotDir, opts.LegacyImageDir); err != nil {
+		return err
+	}
 	if opts.NATMode && opts.TapName != "" {
 		return fmt.Errorf("-nat and -tap are mutually exclusive")
 	}
@@ -98,7 +120,7 @@ func Run(ctx context.Context, opts Options) error {
 	server := &vmServer{
 		ctx:         ctx,
 		socketPath:  opts.SocketPath,
-		configsPath: filepath.Join(filepath.Dir(opts.SocketPath), "saved-configs.json"),
+		configsPath: savedConfigsPath(opts),
 		startedAt:   time.Now(),
 	}
 	go func() {
@@ -129,10 +151,16 @@ func Run(ctx context.Context, opts Options) error {
 			server.defaultStart["block"] = blocks
 		}
 
-		addr := fmt.Sprintf("%s:%d", opts.WebHost, opts.WebPort)
+		addr := net.JoinHostPort(opts.WebHost, strconv.Itoa(opts.WebPort))
 		go func() {
-			fmt.Fprintf(os.Stderr, "kube-vm: web frontend listening on http://%s\n", addr)
+			scheme := "http"
+			if opts.TLSCert != "" {
+				scheme = "https"
+			}
+			fmt.Fprintf(os.Stderr, "kube-vm: web frontend listening on %s://%s\n", scheme, addr)
 			svc := webui.Service{
+				TLSCert: opts.TLSCert, TLSKey: opts.TLSKey,
+				BuilderSocket:       opts.BuilderSocket,
 				Start:               server.Start,
 				Stop:                server.Shutdown,
 				Pause:               server.Pause,
@@ -145,7 +173,7 @@ func Run(ctx context.Context, opts Options) error {
 				DaemonStats:         func() any { return server.daemonStats() },
 				DefaultStartPayload: server.defaultStartPayload,
 				GlobalConfigs:       server.defaultConfigs,
-				BaseDisks:           server.listBaseDisks,
+				BaseDisksWithError:  server.listBaseDisks,
 				SaveConfig:          server.saveConfig,
 				DeleteConfig:        server.deleteConfig,
 				ConsoleSocket:       server.consoleSocket,
@@ -604,6 +632,11 @@ func (s *vmServer) Resume(uid string) error {
 }
 
 func (s *vmServer) Save(uid, path string) error {
+	var err error
+	path, err = vmconfig.ResolveSnapshotPath(path)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	vm, ok := s.vms[uid]
 	s.mu.Unlock()
@@ -614,6 +647,11 @@ func (s *vmServer) Save(uid, path string) error {
 }
 
 func (s *vmServer) Restore(uid, path string) error {
+	var err error
+	path, err = vmconfig.ResolveSnapshotPath(path)
+	if err != nil {
+		return err
+	}
 	state, err := vmm.ReadSnapshot(path)
 	if err != nil {
 		return err
@@ -807,15 +845,15 @@ func (s frozenNICStats) Snapshot() vmnet.NICStats {
 }
 
 type daemonStats struct {
-	State          string `json:"state"`
-	StartedAt      string `json:"started_at"`
-	UptimeSec      int64  `json:"uptime_sec"`
-	VMTotal        int    `json:"vm_total"`
+	State          string  `json:"state"`
+	StartedAt      string  `json:"started_at"`
+	UptimeSec      int64   `json:"uptime_sec"`
+	VMTotal        int     `json:"vm_total"`
 	HostCPUPct     float64 `json:"host_cpu_pct"`
-	RSSBytes       uint64 `json:"rss_bytes"`
-	GoRoutines     int    `json:"go_routines"`
-	HeapAllocBytes uint64 `json:"heap_alloc_bytes"`
-	HeapObjects    uint64 `json:"heap_objects"`
+	RSSBytes       uint64  `json:"rss_bytes"`
+	GoRoutines     int     `json:"go_routines"`
+	HeapAllocBytes uint64  `json:"heap_alloc_bytes"`
+	HeapObjects    uint64  `json:"heap_objects"`
 }
 
 func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
@@ -1174,13 +1212,8 @@ func (s *vmServer) storeSavedConfigs(items []map[string]any) error {
 	return nil
 }
 
-func (s *vmServer) listBaseDisks() []string {
-	disks, err := vmconfig.ListBaseDisks(vmconfig.DefaultBaseDiskDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "kube-vm: list base disks: %v\n", err)
-		return nil
-	}
-	return disks
+func (s *vmServer) listBaseDisks() ([]string, error) {
+	return vmconfig.ListBaseDisks("")
 }
 
 func normalizeBaseDiskPayload(uid string, payload map[string]any) error {

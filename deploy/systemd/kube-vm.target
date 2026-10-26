@@ -1,0 +1,7 @@
+[Unit]
+Description=kube-vm server and independent builder
+Wants=kube-vm.service kube-vm-builder.service
+After=kube-vm.service kube-vm-builder.service
+
+[Install]
+WantedBy=multi-user.target
