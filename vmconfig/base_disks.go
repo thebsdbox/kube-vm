@@ -12,7 +12,35 @@ const DefaultBaseDiskDir = "/var/lib/kube-vm/base-disks"
 
 const defaultVMDiskDir = "/var/lib/kube-vm/vms"
 
+var configuredStorage struct{ vm, images, snapshots string }
+
+// ConfigureStorage is called once at daemon startup, before any VM operations.
+// Empty fields retain the legacy environment and directory behavior.
+func ConfigureStorage(vms, images, snapshots string) error {
+	for _, p := range []string{vms, images, snapshots} {
+		if p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p) {
+			return fmt.Errorf("storage directories must be clean absolute paths")
+		}
+	}
+	configuredStorage.vm, configuredStorage.images, configuredStorage.snapshots = vms, images, snapshots
+	return nil
+}
+
+func ResolveSnapshotPath(path string) (string, error) {
+	if path == "" || filepath.IsAbs(path) || configuredStorage.snapshots == "" {
+		return path, nil
+	}
+	clean := filepath.Clean(path)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("relative snapshot path escapes configured directory")
+	}
+	return filepath.Join(configuredStorage.snapshots, clean), nil
+}
+
 func effectiveBaseDiskDir() string {
+	if configuredStorage.images != "" {
+		return configuredStorage.images
+	}
 	if dir := strings.TrimSpace(os.Getenv("KUBE_VM_BASE_DISK_DIR")); dir != "" {
 		return dir
 	}
@@ -20,6 +48,9 @@ func effectiveBaseDiskDir() string {
 }
 
 func effectiveVMDiskDir() string {
+	if configuredStorage.vm != "" {
+		return configuredStorage.vm
+	}
 	if dir := strings.TrimSpace(os.Getenv("KUBE_VM_VM_DIR")); dir != "" {
 		return dir
 	}

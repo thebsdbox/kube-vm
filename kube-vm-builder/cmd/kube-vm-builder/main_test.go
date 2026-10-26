@@ -26,7 +26,7 @@ func TestServeConfigurationPrecedence(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	path, _ := filepath.Abs(filepath.Join(dir, "config.json"))
-	if err := os.WriteFile(path, []byte(`{"builder":{"http":"","token":"configured","socket":"/configured.sock","max_size":"32M","signing_key":"/key"}}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"builder":{"http":"","token":"configured","socket":"/configured.sock","max_size":"32M","signing_key":"/key","tls_cert":"/cert.pem","tls_key":"/key.pem"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -56,7 +56,11 @@ func TestServeConfigurationPrecedence(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd.RunE = func(cmd *cobra.Command, _ []string) error {
-				for key, want := range map[string]string{"token": tc.token, "socket": tc.socket, "http": "", "max-size": "32M", "signing-key": "/key"} {
+				cert, keyPath := "/cert.pem", "/key.pem"
+				if tc.flag {
+					cert, keyPath = "", ""
+				}
+				for key, want := range map[string]string{"token": tc.token, "socket": tc.socket, "http": "", "max-size": "32M", "signing-key": "/key", "tls-cert": cert, "tls-key": keyPath} {
 					got, _ := cmd.Flags().GetString(key)
 					if got != want {
 						t.Errorf("%s=%q want %q", key, got, want)
@@ -66,7 +70,7 @@ func TestServeConfigurationPrecedence(t *testing.T) {
 			}
 			args := []string{"serve", "--config", path}
 			if tc.flag {
-				args = append(args, "--token", "explicit", "--socket", "/explicit.sock")
+				args = append(args, "--token", "explicit", "--socket", "/explicit.sock", "--tls-cert=", "--tls-key=")
 			}
 			root.SetArgs(args)
 			if err := root.Execute(); err != nil {

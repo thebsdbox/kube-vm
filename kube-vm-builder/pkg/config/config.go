@@ -22,14 +22,25 @@ const MaxBytes = 64 << 10
 type Config struct {
 	KubeVM  VM      `json:"kube_vm"`
 	Builder Builder `json:"builder"`
+	Layout  *Layout `json:"layout,omitempty"`
+}
+
+type Layout struct {
+	DataDir    string `json:"data_dir"`
+	RuntimeDir string `json:"runtime_dir"`
 }
 
 type VM struct {
-	Server   *bool   `json:"server"`
-	Socket   *string `json:"socket"`
-	WebHost  *string `json:"web_host"`
-	WebPort  *int    `json:"web_port"`
-	WebToken *string `json:"web_token"`
+	Server      *bool   `json:"server"`
+	Socket      *string `json:"socket"`
+	WebHost     *string `json:"web_host"`
+	WebPort     *int    `json:"web_port"`
+	WebToken    *string `json:"web_token"`
+	TLSCert     *string `json:"tls_cert"`
+	TLSKey      *string `json:"tls_key"`
+	VMDir       *string `json:"vm_dir"`
+	ImageDir    *string `json:"image_dir"`
+	SnapshotDir *string `json:"snapshot_dir"`
 }
 
 type Builder struct {
@@ -40,9 +51,15 @@ type Builder struct {
 	WorkDir    *string `json:"work_dir"`
 	SigningKey *string `json:"signing_key"`
 	MaxSize    *string `json:"max_size"`
+	TLSCert    *string `json:"tls_cert"`
+	TLSKey     *string `json:"tls_key"`
 }
 
-func Elevated() bool { return os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() }
+func Elevated() bool {
+	return elevatedIdentity(os.Getuid(), os.Geteuid(), os.Getgid(), os.Getegid())
+}
+
+func elevatedIdentity(uid, euid, gid, egid int) bool { return uid != euid || gid != egid }
 
 // Load treats only an absent default as optional. Socket clients may also skip
 // a verified, inaccessible default; explicit configurations always fail closed.
@@ -160,11 +177,11 @@ func Apply(changed func(string) bool, set func(string, string) error, values map
 }
 
 func (v VM) Flags() map[string]any {
-	return map[string]any{"server": v.Server, "socket": v.Socket, "web-host": v.WebHost, "web-port": v.WebPort, "web-token": v.WebToken}
+	return map[string]any{"server": v.Server, "socket": v.Socket, "web-host": v.WebHost, "web-port": v.WebPort, "web-token": v.WebToken, "tls-cert": v.TLSCert, "tls-key": v.TLSKey, "vm-dir": v.VMDir, "image-dir": v.ImageDir, "snapshot-dir": v.SnapshotDir}
 }
 
 func (b Builder) Flags() map[string]any {
-	return map[string]any{"socket": b.Socket, "http": b.HTTP, "work-dir": b.WorkDir, "signing-key": b.SigningKey, "max-size": b.MaxSize}
+	return map[string]any{"socket": b.Socket, "http": b.HTTP, "work-dir": b.WorkDir, "signing-key": b.SigningKey, "max-size": b.MaxSize, "tls-cert": b.TLSCert, "tls-key": b.TLSKey}
 }
 
 // ProxySocket enables integration on an explicit socket or enabled=true.

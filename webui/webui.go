@@ -15,11 +15,13 @@ import (
 	"strings"
 	"time"
 
+	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm/control"
 )
 
 // Service provides the VM operations used by the web UI.
 type Service struct {
+	TLSCert, TLSKey     string
 	BuilderSocket       string
 	Start               func(uid string, payload map[string]any) (string, error)
 	Stop                func(uid string) error
@@ -42,8 +44,12 @@ type Service struct {
 // Serve runs the web frontend and API on addr.
 // If token is non-empty, API and console endpoints require bearer auth.
 func Serve(ctx context.Context, addr string, svc Service, token string) error {
+	tlsConfig, err := sharedconfig.ServerTLS(svc.TLSCert, svc.TLSKey)
+	if err != nil {
+		return err
+	}
 	mgr := newConsoleManager()
-	httpServer := &http.Server{Addr: addr, Handler: newHandler(svc, token, mgr)}
+	httpServer := &http.Server{Addr: addr, Handler: newHandler(svc, token, mgr), TLSConfig: tlsConfig, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		mgr.closeAll()
@@ -52,7 +58,11 @@ func Serve(ctx context.Context, addr string, svc Service, token string) error {
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
 
-	err := httpServer.ListenAndServe()
+	if tlsConfig != nil {
+		err = httpServer.ListenAndServeTLS("", "")
+	} else {
+		err = httpServer.ListenAndServe()
+	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

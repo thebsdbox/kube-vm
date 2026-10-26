@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"os"
 	"path/filepath"
@@ -10,6 +11,85 @@ import (
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm/kubevm"
 )
+
+func TestConfigSubcommandsAndTLSStorageFlags(t *testing.T) {
+	base, _ := os.Getwd()
+	for {
+		if _, err := sharedconfig.Load(filepath.Join(base, ".missing-config-test"), false, false); err == nil {
+			break
+		}
+		if filepath.Dir(base) == base {
+			t.Fatal("no secure test directory")
+		}
+		base = filepath.Dir(base)
+	}
+	dir, err := os.MkdirTemp(base, ".bootstrap-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "etc", "config.json")
+	args := []string{"init", "--config", path, "--data-dir", filepath.Join(dir, "data"), "--runtime-dir", filepath.Join(dir, "run")}
+	var out bytes.Buffer
+	if err := runConfig(args, &out); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := sharedconfig.Load(path, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out.Bytes(), []byte(*cfg.KubeVM.WebToken)) || bytes.Contains(out.Bytes(), []byte(*cfg.Builder.Token)) {
+		t.Fatal("credentials logged")
+	}
+	for _, explicit := range []bool{false, true} {
+		opts := kubevm.DefaultOptions()
+		flags := flag.NewFlagSet("test", flag.ContinueOnError)
+		flags.String("config", "", "")
+		flags.BoolVar(&opts.ServerMode, "server", false, "")
+		flags.StringVar(&opts.SocketPath, "socket", "", "")
+		flags.StringVar(&opts.WebHost, "web-host", "", "")
+		flags.IntVar(&opts.WebPort, "web-port", 0, "")
+		flags.StringVar(&opts.WebToken, "web-token", "", "")
+		flags.StringVar(&opts.TLSCert, "tls-cert", "", "")
+		flags.StringVar(&opts.TLSKey, "tls-key", "", "")
+		flags.StringVar(&opts.VMDir, "vm-dir", "", "")
+		flags.StringVar(&opts.ImageDir, "image-dir", "", "")
+		flags.StringVar(&opts.SnapshotDir, "snapshot-dir", "", "")
+		args := []string{"--config", path}
+		if explicit {
+			args = append(args, "--tls-cert=", "--tls-key=", "--vm-dir=/override/vms", "--image-dir=/override/images", "--snapshot-dir=/override/snapshots")
+		}
+		if err := flags.Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		if err := configureOptions(flags, path, &opts); err != nil {
+			t.Fatal(err)
+		}
+		if explicit {
+			if opts.TLSCert != "" || opts.TLSKey != "" || opts.VMDir != "/override/vms" || opts.ImageDir != "/override/images" || opts.SnapshotDir != "/override/snapshots" {
+				t.Fatal("explicit flags lost")
+			}
+		} else if opts.TLSCert != *cfg.KubeVM.TLSCert || opts.TLSKey != *cfg.KubeVM.TLSKey || opts.VMDir != *cfg.KubeVM.VMDir || opts.ImageDir != *cfg.KubeVM.ImageDir || opts.SnapshotDir != *cfg.KubeVM.SnapshotDir {
+			t.Fatal("configuration paths lost")
+		}
+	}
+	if err := runConfig([]string{"reset", "--config", path}, &out); err == nil {
+		t.Fatal("reset missing confirmation accepted")
+	}
+	if err := runConfig([]string{"reset", "--config", path, "--force"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "--help"}, {"reset", "--help"}, {"--help"}} {
+		if err := runConfig(args, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"delete"}, {"init", "unexpected"}, {"reset", "--bad-flag"}} {
+		if err := runConfig(args, &out); err == nil {
+			t.Fatal("invalid arguments accepted")
+		}
+	}
+}
 
 func TestStandaloneArgsIgnoresLeadingStartVerb(t *testing.T) {
 	got := standaloneArgs([]string{"start", "--mem", "2048", "--cpu", "4"})

@@ -112,6 +112,36 @@ func TestDefaultOptionsStartInLocalMode(t *testing.T) {
 	}
 }
 
+func TestSavedConfigsPath(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		opts Options
+		want string
+	}{
+		{
+			name: "persistent directory",
+			opts: Options{VMDir: "/var/lib/kube-vm/vms", SocketPath: "/run/kube-vm/control.sock"},
+			want: "/var/lib/kube-vm/vms/saved-configs.json",
+		},
+		{
+			name: "persistent directory with different socket",
+			opts: Options{VMDir: "/var/lib/kube-vm/vms", SocketPath: "/other/runtime/control.sock"},
+			want: "/var/lib/kube-vm/vms/saved-configs.json",
+		},
+		{
+			name: "legacy socket directory",
+			opts: Options{SocketPath: "/run/kube-vm/control.sock"},
+			want: "/run/kube-vm/saved-configs.json",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := savedConfigsPath(tt.opts); got != tt.want {
+				t.Fatalf("savedConfigsPath() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestServeConsoleStopsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	socketPath := filepath.Join(t.TempDir(), "console.sock")

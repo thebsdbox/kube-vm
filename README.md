@@ -61,6 +61,67 @@ make build-disk DOCKER_TAG=my-rootfs DOCKERFILE=./Dockerfile DISK_IMG=guest.img
 
 ### Shared configuration and coordinated startup
 
+Initialize a protected installation without manually creating credentials:
+
+```sh
+sudo kube-vm config init
+# Stop both services before replacing their configuration and credentials:
+sudo systemctl stop kube-vm.target
+sudo kube-vm config reset --force
+sudo systemctl start kube-vm.target
+```
+
+`init` refuses existing configuration or signing keys. It creates mode `0700`
+directories, a mode `0600` configuration, independent 256-bit VM/builder API
+tokens, an Ed25519 image signing identity in `/etc/kube-vm/keys/image.key`
+and `image.pub`, and a one-year self-signed localhost TLS certificate/key.
+The configuration contains key **paths**, not private-key material. Both services
+use the generated certificate for HTTPS on `https://127.0.0.1:9090` and
+`https://127.0.0.1:9091`; SANs include `localhost`, `127.0.0.1`, and `::1`.
+Trust that certificate explicitly in your browser or use `curl --cacert PATH`
+(the `kube_vm.tls_cert` path); do not disable certificate verification. Obtain
+the relevant API token locally from the protected configuration, not logs.
+Replace the pair with operator-issued certificates to serve other hostnames.
+Both `tls_cert` and `tls_key` must be configured together; omitting both retains
+legacy HTTP. CLI `--tls-cert` / `--tls-key` override the respective fields.
+
+The generated layout uses `/var/lib/kube-vm/{vms,snapshots,images,builder}`,
+`/run/kube-vm/control.sock`, and `/run/kube-vm-builder/builder.sock`. VM disks
+and `saved-configs.json` use `kube_vm.vm_dir` (saved configs remain beside the
+control socket when no VM directory is configured); base-image discovery and selection use
+`kube_vm.image_dir`; relative snapshot save/restore/boot paths are resolved
+under `kube_vm.snapshot_dir` (parent traversal is rejected). Absolute snapshot
+paths remain explicit overrides. These optional fields also have `--vm-dir`,
+`--image-dir`, and `--snapshot-dir` overrides; absent fields retain the old
+defaults and `KUBE_VM_VM_DIR` / `KUBE_VM_BASE_DISK_DIR` behavior. Builder artifacts
+remain in its configured workspace; copy verified images into `images` for VM
+base-image selection. Initialization does not enforce image-signature policy.
+
+For an unprivileged, separate layout, use clean absolute paths under directories
+you own (never shared writable or symlinked directories):
+
+```sh
+kube-vm config init --config "$HOME/kube-vm/etc/config.json" \
+  --data-dir "$HOME/kube-vm/data" --runtime-dir "$HOME/kube-vm/run"
+```
+
+The builder runtime directory is `--runtime-dir` plus `-builder`; custom service
+units must recreate both runtime directories with mode `0700` after reboot.
+Existing private layout directories must already have mode `0700`. Setuid/setgid
+initialization is always rejected; normal `sudo` root execution is supported.
+`reset --force` retains a managed configuration's saved layout and refuses
+relocation or a changed signing-key path.
+It atomically replaces configuration, renews tokens and TLS, and writes a `0600`
+`config.json.backup-*`. **VM disks, snapshots, images, builder artifacts and
+signing keys are never deleted or rotated.** Old TLS files and backups are kept
+for recovery and may be removed manually once no service uses them. Renew TLS
+before expiry; reset requires re-trusting the new certificate and updating API
+clients. Recovery of malformed/manual configuration additionally requires
+explicit `--data-dir` and `--runtime-dir`, a protected existing configuration,
+and the existing valid `0600` signing pair at the fixed `keys/image.key` and
+`keys/image.pub` paths. Recovery never guesses paths from corrupt JSON and
+never creates a replacement signing identity.
+
 All three binaries accept `--config /etc/kube-vm/config.json` (also after
 `kube-vm start`, `run`, or `boot`). An absent default file preserves the old
 defaults; an explicit file must exist. Configuration is bounded to 64 KiB and
@@ -126,17 +187,14 @@ Install and start both services together:
 ```sh
 make build build-builder
 sudo install -m 0755 bin/kube-vm bin/kube-vmctl bin/kube-vm-builder /usr/local/bin/
-sudo install -d -m 0700 /etc/kube-vm
-# Create /etc/kube-vm/config.json using the schema above.
-sudo chown root:root /etc/kube-vm/config.json
-sudo chmod 0600 /etc/kube-vm/config.json
+sudo kube-vm config init
 sudo install -m 0644 deploy/systemd/kube-vm.* deploy/systemd/kube-vm-builder.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now kube-vm.target
 ```
 
-The units create private runtime directories and the builder's persistent
-workspace. Use the example paths when installing these units; for custom paths,
+The units create private runtime directories and the generated builder's persistent
+workspace. Use the generated paths when installing these units; for custom paths,
 provision equally protected directories yourself. Each service also runs
 independently (`systemctl start kube-vm-builder.service` or `kube-vm.service`);
 stopping/restarting the VM does not stop/restart the builder. Stopping the target

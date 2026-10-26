@@ -72,14 +72,18 @@ func newRoot() *cobra.Command {
 
 func newServe() *cobra.Command {
 	var config server.Config
+	var tlsCert, tlsKey string
 	var address, socket, maxSize string
 	cmd := &cobra.Command{
 		Use: "serve", Short: "Serve the web UI and API (privileged operator operation; never setuid)", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			tlsConfig, err := sharedconfig.ServerTLS(tlsCert, tlsKey)
+			if err != nil {
+				return err
+			}
 			if err := server.ValidateTCP(address, config.Token); err != nil {
 				return err
 			}
-			var err error
 			config.MaxBytes, err = builder.ParseDiskSize(maxSize)
 			if err != nil {
 				return err
@@ -109,12 +113,25 @@ func newServe() *cobra.Command {
 			done := make(chan error, len(listeners))
 			for i, listener := range listeners {
 				httpServer := &http.Server{Handler: service.Handler(i > 0), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+				if i > 0 {
+					httpServer.TLSConfig = tlsConfig
+				}
 				servers = append(servers, httpServer)
-				go func() { done <- httpServer.Serve(listener) }()
+				go func() {
+					if i > 0 && tlsConfig != nil {
+						done <- httpServer.ServeTLS(listener, "", "")
+					} else {
+						done <- httpServer.Serve(listener)
+					}
+				}()
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "Builder socket:", socket)
 			if address != "" {
-				fmt.Fprintln(cmd.OutOrStdout(), "Web UI: http://"+address+" (API requires configured bearer token)")
+				scheme := "http"
+				if tlsConfig != nil {
+					scheme = "https"
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), "Web UI: "+scheme+"://"+address+" (API requires configured bearer token)")
 			}
 			select {
 			case <-ctx.Done():
@@ -140,6 +157,8 @@ func newServe() *cobra.Command {
 	cmd.Flags().StringVar(&config.WorkDir, "work-dir", "/var/lib/kube-vm-builder", "absolute daemon-owned 0700 workspace (parent must exist)")
 	cmd.Flags().StringVar(&config.KeyPath, "signing-key", "", "operator-configured private key path; never accepted from API clients")
 	cmd.Flags().StringVar(&config.Token, "token", "", "HTTP bearer token (prefer protected config or environment)")
+	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "TLS certificate PEM path (requires --tls-key)")
+	cmd.Flags().StringVar(&tlsKey, "tls-key", "", "TLS private key PEM path (requires --tls-cert)")
 	cmd.Flags().StringVar(&maxSize, "max-size", "64G", "maximum logical image size (16M to 1T); at most 32 workspace entries")
 	return cmd
 }

@@ -54,6 +54,11 @@ const (
 
 // Build creates a vmm.Config and optional network metadata from a normalized options set.
 func Build(opts Options) (vmm.Config, vmnet.Config, error) {
+	var err error
+	opts.SnapshotPath, err = ResolveSnapshotPath(opts.SnapshotPath)
+	if err != nil {
+		return vmm.Config{}, vmnet.Config{}, err
+	}
 	state := opts.Snapshot
 	if state == nil && opts.SnapshotPath != "" {
 		var err error
