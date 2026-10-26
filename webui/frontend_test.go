@@ -45,6 +45,7 @@ function revealPanel() {}
 function refreshNetworkModeUI() {}
 const natModeEl = {checked: false}, cmdlineInputEl = {};
 const serialConsoleEl = {checked: false}, vhostNetEl = {checked: false};
+const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
 const container = document.getElementById('provision-rows');
 let config = {base_disk: '/base.img', uid: 'test'};
 class FormData { constructor() {} entries() { return Object.entries(config); } get(key) { return config[key]; } }
@@ -144,8 +145,15 @@ const sshHome = document.getElementById('ssh-access-home');
 	assert.equal(request.options.headers['Content-Type'], 'application/json');
 	assert.equal(JSON.parse(request.options.body).provision[0].data, 'AP+ACg==');
 	assert.equal('ssh_access' in JSON.parse(request.options.body), false);
+	config.io_uring_block = true; config.io_uring_queue_depth = 64;
+	await submit();
+	assert.equal(JSON.parse(requests.at(-1).options.body).io_uring_block, true);
+	assert.equal(JSON.parse(requests.at(-1).options.body).io_uring_queue_depth, 64);
+	assert.equal(remembered.at(-1).io_uring_block, true);
+	assert.equal(remembered.at(-1).io_uring_queue_depth, 64);
+	config.io_uring_block = false;
 	assert.equal(container.children.length, 0);
-	assert.equal(remembered.length, 1);
+	assert.equal(remembered.length, 2);
 	assert.equal('provision' in remembered[0], false);
 	assert.equal(stored.get('recent').includes('AP+ACg=='), false);
 	assert.equal('provision' in normalizeConfigPayload({...config, provision: entries}), false);
@@ -202,6 +210,72 @@ func TestSSHAccessFormOptInOnly(t *testing.T) {
 		if tag == "" || regexp.MustCompile(`\b(?:checked|value|name)=?`).MatchString(tag) {
 			t.Errorf("SSH access field must have no default value or submitted form name: %s", tag)
 		}
+	}
+}
+
+func TestIOUringFrontendConfig(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	section := func(start, end string) string {
+		t.Helper()
+		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
+		if a < 0 || b <= a {
+			t.Fatalf("missing script section %q", start)
+		}
+		return frontendHTML[a:b]
+	}
+	markup := strings.Split(frontendHTML, "<script>")[0]
+	tag := regexp.MustCompile(`<input\b[^>]*\bid="start-io-uring"[^>]*>`).FindString(markup)
+	if tag == "" || strings.Contains(tag, "checked") {
+		t.Fatal("io_uring must be opt-in")
+	}
+	script := `
+const assert = require('node:assert/strict');
+const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
+const natModeEl = {checked: false}, vhostNetEl = {checked: false}, serialConsoleEl = {checked: false};
+const startFormEl = {elements: {namedItem: () => null}};
+const document = {getElementById: () => ({checked: false, value: ''})};
+function revealPanel() {}
+function clearProvisionRows() {}
+function clearSSHAccess() {}
+function refreshNetworkModeUI() {}
+class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepthEl.value : ''; } }
+` + section("function normalizeConfigPayload(", "function addProvisionRow(") +
+		section("function collectFormConfig(", "function newConfigID(") + `
+let cfg = collectFormConfig();
+assert.equal(cfg.io_uring_block, false);
+assert.equal(cfg.io_uring_queue_depth, 32);
+assert.equal(configSummary(cfg).includes('io_uring'), false);
+ioUringEl.checked = true; ioUringDepthEl.value = '64';
+cfg = collectFormConfig();
+assert.equal(cfg.io_uring_block, true);
+assert.equal(cfg.io_uring_queue_depth, 64);
+assert.match(configSummary(cfg), /io_uring depth 64/);
+const saved = JSON.parse(JSON.stringify(normalizeConfigPayload(cfg)));
+ioUringEl.checked = false; ioUringDepthEl.value = '1';
+applyFormConfig(saved);
+assert.equal(ioUringEl.checked, true);
+assert.equal(ioUringDepthEl.value, '64');
+assert.deepEqual(collectFormConfig(), cfg);
+for (const depth of ['-1', '257', '1.5', 'abc']) {
+	ioUringDepthEl.value = depth;
+	assert.throws(collectFormConfig, /queue depth/);
+}
+for (const depth of ['0', '1', '256', '']) {
+	ioUringDepthEl.value = depth;
+	assert.doesNotThrow(collectFormConfig);
+}
+applyFormConfig({kernel: 'bzImage'}); // Older configurations remain disabled.
+assert.equal(ioUringEl.checked, false);
+assert.equal(ioUringDepthEl.value, '32');
+assert.equal(collectFormConfig().io_uring_block, false);
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(script)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("io_uring frontend: %v\n%s", err, output)
 	}
 }
 

@@ -51,11 +51,13 @@ type device struct {
 	info DeviceInfo
 
 	mu      sync.Mutex
+	mmioMu  sync.Mutex // serialize MMIO across callbacks that release mu
 	handler virtio.DeviceHandler
 	state   deviceState
 
-	qC     map[int]chan struct{}
-	queues map[int]*virtq.Queue
+	qC         map[int]chan struct{}
+	queues     map[int]*virtq.Queue
+	queueEpoch atomic.Uint64
 }
 
 type deviceState struct {
@@ -390,6 +392,8 @@ func (b *Bus) RestoreDeviceState(states []DeviceState) error {
 }
 
 func (d *device) HandleMMIO(off int, data []byte, isWrite bool) (err error) {
+	d.mmioMu.Lock()
+	defer d.mmioMu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -426,6 +430,8 @@ func (d *device) HandleMMIO(off int, data []byte, isWrite bool) (err error) {
 // then calls the handler's Close method,
 // returning any error.
 func (d *device) Close() error {
+	d.mmioMu.Lock()
+	defer d.mmioMu.Unlock()
 	d.mu.Lock()
 
 	for _, c := range d.qC {
@@ -544,7 +550,12 @@ func (d *device) writeMMIO(off int, p []byte) error {
 
 func (d *device) writeStatus(v uint32) error {
 	if v == 0 {
-		// reset
+		if resetter, ok := d.handler.(interface{ ResetQueues() error }); ok {
+			d.mu.Unlock()
+			err := d.resetQueues(resetter)
+			d.mu.Lock()
+			return err
+		}
 		d.state = deviceState{}
 		return nil
 	}
@@ -575,6 +586,30 @@ func (d *device) writeStatus(v uint32) error {
 	}
 
 	return nil
+}
+
+func (d *device) resetQueues(resetter interface{ ResetQueues() error }) error {
+	// Invalidate old queue owners before waiting for the gate. A pending
+	// WithAccess may otherwise wake after reset and touch reused guest memory.
+	d.mu.Lock()
+	d.queueEpoch.Add(1)
+	for _, c := range d.qC {
+		close(c)
+	}
+	d.qC = make(map[int]chan struct{})
+	d.mu.Unlock()
+
+	// Active completions take d.mu in Notify. Never hold it while quiescing.
+	release := d.bus.Quiesce()
+	d.mu.Lock()
+	d.state = deviceState{}
+	d.queues = make(map[int]*virtq.Queue)
+	d.mu.Unlock()
+	release()
+
+	// Release the gate before joining owners: they may be waiting to acquire
+	// shared access, where the epoch check will reject their retired queue.
+	return resetter.ResetQueues()
 }
 
 func (d *device) writeDeviceFeaturesSel(v uint32) error {
@@ -789,10 +824,11 @@ func (d *device) newQueue(qs queueState) (*virtq.Queue, error) {
 		devE = (*virtq.EventSuppress)(unsafe.Pointer(&devA[0]))
 	)
 
+	epoch := d.queueEpoch.Load()
 	q := virtq.New(ring, drvE, devE, virtq.Config{
 		MemAt:         d.bus.cfg.MemAt,
 		BeginAccess:   d.bus.beginAccess,
-		AccessAllowed: func() bool { return !d.bus.closed.Load() },
+		AccessAllowed: func() bool { return !d.bus.closed.Load() && d.queueEpoch.Load() == epoch },
 		Notify: func() error {
 			d.mu.Lock()
 

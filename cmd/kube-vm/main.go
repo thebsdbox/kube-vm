@@ -64,6 +64,7 @@ func main() {
 	flag.BoolVar(&opts.ServerMode, "server", opts.ServerMode, "run kube-vm in server mode and accept control requests over a UNIX socket")
 	flag.Var(&blkdev, "block", "add a block device (multiple OK)")
 	flag.Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
+	registerBlockIOFlags(flag.CommandLine, &opts)
 	if err := flag.CommandLine.Parse(standaloneArgs(os.Args[1:])); err != nil {
 		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
 		os.Exit(2)
@@ -71,6 +72,10 @@ func main() {
 	opts.VSOCKPort = uint32(vsockPort)
 	if err := configureOptions(flag.CommandLine, configPath, &opts); err != nil {
 		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
+		os.Exit(2)
+	}
+	if err := vmconfig.ValidateIOUringOptions(opts.IOUring, opts.IOUringQueueDepth); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	blockSpecs, err := vmconfig.MergeBlockSpecs([]string(blkdev), []string(cowblk))
@@ -94,6 +99,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func registerBlockIOFlags(flags *flag.FlagSet, opts *kubevm.Options) {
+	flags.BoolVar(&opts.IOUring, "io-uring-block", false, "enable io_uring block acceleration when available (Linux only)")
+	flags.IntVar(&opts.IOUringQueueDepth, "io-uring-queue-depth", vmconfig.DefaultIOUringQueueDepth, "io_uring block queue depth (1..256; 0 uses 32)")
 }
 
 func runConfig(args []string, out io.Writer) error {

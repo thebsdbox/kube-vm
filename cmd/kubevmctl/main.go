@@ -701,11 +701,17 @@ func newStatusCmd() *cobra.Command {
 func newStartCmd() *cobra.Command {
 	var provisioning startProvisionFlags
 	var sshAccess startSSHFlags
+	var ioUring bool
+	var ioUringQueueDepth int
 	cmd := &cobra.Command{
-		Use:   "start [uid]",
-		Short: "Start a VM",
-		Args:  cobra.MaximumNArgs(1),
+		Use:     "start [uid]",
+		Aliases: []string{"run"},
+		Short:   "Start a VM",
+		Args:    cobra.MaximumNArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := vmconfig.ValidateIOUringOptions(ioUring, ioUringQueueDepth); err != nil {
+				return err
+			}
 			if natMode && tapName != "" {
 				return fmt.Errorf("-nat and -tap are mutually exclusive")
 			}
@@ -726,18 +732,20 @@ func newStartCmd() *cobra.Command {
 				return err
 			}
 			payload := map[string]any{
-				"firmware":       firmware,
-				"kernel":         kernel,
-				"initrd":         initrd,
-				"block":          blockSpecs,
-				"iso":            iso,
-				"cmdline":        cmdline,
-				"serial_console": serialConsole,
-				"mem":            memSize,
-				"cpu":            numCPU,
-				"tap":            tapName,
-				"nat":            natMode,
-				"vhost":          vhostNet,
+				"firmware":             firmware,
+				"kernel":               kernel,
+				"initrd":               initrd,
+				"block":                blockSpecs,
+				"iso":                  iso,
+				"cmdline":              cmdline,
+				"serial_console":       serialConsole,
+				"mem":                  memSize,
+				"cpu":                  numCPU,
+				"tap":                  tapName,
+				"nat":                  natMode,
+				"vhost":                vhostNet,
+				"io_uring_block":       ioUring,
+				"io_uring_queue_depth": ioUringQueueDepth,
 			}
 			if strings.TrimSpace(baseDisk) != "" {
 				payload["base_disk"] = baseDisk
@@ -784,6 +792,8 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&kernel, "kernel", "bzImage", "path to the guest kernel or URL")
 	cmd.Flags().StringVar(&initrd, "initrd", "", "path to the guest initrd or URL")
 	cmd.Flags().StringVar(&iso, "iso", "", "path to an ISO image file or URL")
+	cmd.Flags().BoolVar(&ioUring, "io-uring-block", false, "enable io_uring block acceleration when available (Linux only)")
+	cmd.Flags().IntVar(&ioUringQueueDepth, "io-uring-queue-depth", vmconfig.DefaultIOUringQueueDepth, "io_uring block queue depth (1..256; 0 uses 32)")
 	cmd.Flags().StringVar(&cmdline, "cmdline", "console=hvc0 root=/dev/vda reboot=t", "guest kernel command line")
 	cmd.Flags().BoolVar(&serialConsole, "serial-console", false, "attach a COM1 serial console and switch the stock cmdline to ttyS0 unless --cmdline overrides it")
 	cmd.Flags().IntVar(&memSize, "mem", 1024, "set the VM's memory size in MiB")

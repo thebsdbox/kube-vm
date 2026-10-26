@@ -26,34 +26,52 @@ type Options struct {
 	SnapshotPath string
 	Snapshot     *vmm.VMSnapshot
 	// RestoreTapName overrides only a saved TAP backend, never the network mode.
-	RestoreTapName string
-	FirmwarePath   string
-	KernelPath     string
-	InitrdPath     string
-	BlockSpecs     []string
-	ISOPath        string
-	Cmdline        string
-	SerialConsole  bool
-	MemMiB         int
-	NumCPU         int
-	TapName        string
-	NATMode        bool
-	VhostNet       bool
-	VSOCKCID       uint64
-	VSOCKPort      uint32
-	ConsoleIn      io.Reader
-	ConsoleOut     io.Writer
+	RestoreTapName    string
+	FirmwarePath      string
+	KernelPath        string
+	InitrdPath        string
+	BlockSpecs        []string
+	ISOPath           string
+	IOUring           bool
+	IOUringQueueDepth int
+	Cmdline           string
+	SerialConsole     bool
+	MemMiB            int
+	NumCPU            int
+	TapName           string
+	NATMode           bool
+	VhostNet          bool
+	VSOCKCID          uint64
+	VSOCKPort         uint32
+	ConsoleIn         io.Reader
+	ConsoleOut        io.Writer
 	// OnBlockDevice transfers access to newly opened storage for caller cleanup.
 	OnBlockDevice func(*virtio.BlockDevice)
 }
 
 const (
+	DefaultIOUringQueueDepth    = 32
 	DefaultVirtioConsoleCmdline = "console=hvc0 root=/dev/vda reboot=t"
 	DefaultSerialConsoleCmdline = "console=ttyS0 root=/dev/vda reboot=t"
 )
 
+// ValidateIOUringOptions checks host backend options before opening guest assets.
+// A zero depth selects the default; disabled acceleration ignores the depth.
+func ValidateIOUringOptions(enabled bool, depth int) error {
+	if enabled && (depth < 0 || depth > 256) {
+		return fmt.Errorf("kube-vm: io-uring queue depth must be between 1 and 256 (0 uses %d)", DefaultIOUringQueueDepth)
+	}
+	return nil
+}
+
 // Build creates a vmm.Config and optional network metadata from a normalized options set.
 func Build(opts Options) (vmm.Config, vmnet.Config, error) {
+	if err := ValidateIOUringOptions(opts.IOUring, opts.IOUringQueueDepth); err != nil {
+		return vmm.Config{}, vmnet.Config{}, err
+	}
+	if opts.IOUringQueueDepth == 0 {
+		opts.IOUringQueueDepth = DefaultIOUringQueueDepth
+	}
 	var err error
 	opts.SnapshotPath, err = ResolveSnapshotPath(opts.SnapshotPath)
 	if err != nil {
@@ -205,6 +223,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		if err != nil {
 			return vmm.Config{}, vmnet.Config{}, err
 		}
+		bd.IOUring, bd.IOUringQueueDepth = opts.IOUring, opts.IOUringQueueDepth
 		cfg.Devices = append(cfg.Devices, bd)
 		if opts.OnBlockDevice != nil {
 			opts.OnBlockDevice(bd)
@@ -220,6 +239,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		if err != nil {
 			return vmm.Config{}, vmnet.Config{}, err
 		}
+		isoDev.IOUring, isoDev.IOUringQueueDepth = opts.IOUring, opts.IOUringQueueDepth
 		cfg.Devices = append(cfg.Devices, isoDev)
 		if opts.OnBlockDevice != nil {
 			opts.OnBlockDevice(isoDev)
