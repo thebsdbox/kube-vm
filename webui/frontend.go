@@ -270,7 +270,7 @@ const frontendHTML = `<!doctype html>
 						<div class="field"><label for="start-cpu">Virtual CPUs</label><input id="start-cpu" name="cpu" type="number" min="1" value="1" /></div>
 						<div class="field"><label for="start-kernel">Kernel image</label><input id="start-kernel" name="kernel" value="bzImage" /></div>
 						<div class="field"><label for="start-initrd">Initial RAM disk</label><input id="start-initrd" name="initrd" value="initramfs.cpio.gz" /></div>
-			<div class="field base-disk-field"><label for="base-disk">Base disk</label><select name="base_disk" id="base-disk"><option value="">none</option></select></div>
+			<div class="field base-disk-field"><label for="base-disk">Base disk</label><select name="base_disk" id="base-disk" aria-describedby="base-disk-status"><option value="">none</option></select><div class="status" id="base-disk-status" role="status" aria-live="polite"></div></div>
             <div class="field" style="justify-content: end;">
               <label>&nbsp;</label>
               <label style="display:flex; align-items:center; gap:8px; margin:0;">
@@ -405,7 +405,6 @@ const frontendHTML = `<!doctype html>
 	let skipRememberRecentOnce = false;
 
     tokenEl.value = localStorage.getItem('kubevm_web_token') || '';
-    tokenEl.addEventListener('change', () => localStorage.setItem('kubevm_web_token', tokenEl.value.trim()));
 		const builderEnabled = __BUILDER_ENABLED__;
 		const builderButton = document.getElementById('open-builder');
 		function updateBuilderNavigation() {
@@ -485,22 +484,51 @@ const frontendHTML = `<!doctype html>
 			}
 		}
 
+		let baseDiskRequest = 0;
 		async function refreshBaseDiskOptions() {
 			if (!baseDiskSelectEl) return;
+			const request = ++baseDiskRequest;
+			const requestToken = token();
+			const diskStatus = document.getElementById('base-disk-status');
 			try {
-				const body = await api('/api/v1/disks/base');
+				const body = await api('/api/v1/disks/base', {cache: 'no-store'});
+				if (request !== baseDiskRequest || requestToken !== token()) return;
 				const disks = Array.isArray(body && body.disks) ? body.disks : [];
 				const current = baseDiskSelectEl.value;
-				baseDiskSelectEl.innerHTML = '<option value="">none</option>' + disks.map(function(path) {
-					const label = String(path || '').replace(/^.*\/base-disks\//, '');
-					return '<option value="' + path + '">' + label + '</option>';
-				}).join('');
+				baseDiskSelectEl.replaceChildren();
+				const none = document.createElement('option');
+				none.value = '';
+				none.textContent = 'none';
+				baseDiskSelectEl.appendChild(none);
+				for (const path of disks) {
+					const option = document.createElement('option');
+					option.value = path;
+					option.textContent = String(path).replace(/^.*\/base-disks\//, '');
+					baseDiskSelectEl.appendChild(option);
+				}
 				if (disks.includes(current)) {
 					baseDiskSelectEl.value = current;
 				}
-			} catch (_) {
-				baseDiskSelectEl.innerHTML = '<option value="">none</option>';
+				diskStatus.textContent = disks.length ? '' : 'No base disks found in the configured image directories.';
+			} catch (err) {
+				if (request !== baseDiskRequest || requestToken !== token()) return;
+				diskStatus.textContent = 'Unable to load base disks: ' + err.message + '. Check the connection token and configured image directories.';
 			}
+		}
+
+		function initBaseDiskOptions() {
+			tokenEl.addEventListener('change', () => {
+				localStorage.setItem('kubevm_web_token', token());
+				refreshBaseDiskOptions();
+			});
+			const launchPanel = document.getElementById('launch-panel');
+			const refreshOpenForm = () => {
+				if (launchPanel.open && !document.hidden) refreshBaseDiskOptions();
+			};
+			launchPanel.addEventListener('toggle', refreshOpenForm);
+			window.addEventListener('focus', refreshOpenForm);
+			document.addEventListener('visibilitychange', refreshOpenForm);
+			refreshBaseDiskOptions();
 		}
 
 		function loadSavedConfigs() {
@@ -2407,7 +2435,7 @@ const refreshBtn = document.getElementById('refresh');
 		initStatsHistory();
 		initWorkspace();
 		ensureTerminal();
-		refreshBaseDiskOptions().catch(() => {});
+		initBaseDiskOptions();
 		refreshGlobalConfigs().catch(() => {});
 		renderConfigRows();
     refresh().catch(err => statusEl.textContent = err.message);

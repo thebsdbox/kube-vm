@@ -36,6 +36,7 @@ type Service struct {
 	DefaultStartPayload func() map[string]any
 	GlobalConfigs       func() []map[string]any
 	BaseDisks           func() []string
+	BaseDisksWithError  func() ([]string, error)
 	SaveConfig          func(item map[string]any) (map[string]any, error)
 	DeleteConfig        func(id string) error
 	ConsoleSocket       func(uid string) (string, error)
@@ -121,13 +122,24 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	}))
 
 	mux.HandleFunc("/api/v1/disks/base", api(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
 			return
 		}
 		disks := []string{}
-		if svc.BaseDisks != nil {
+		if svc.BaseDisksWithError != nil {
+			var err error
+			disks, err = svc.BaseDisksWithError()
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": fmt.Sprintf("list base disks: %v", err)})
+				return
+			}
+		} else if svc.BaseDisks != nil {
 			disks = svc.BaseDisks()
+		}
+		if disks == nil {
+			disks = []string{}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "disks": disks})
 	}))

@@ -85,7 +85,7 @@ func ListBaseDisks(dir string) ([]string, error) {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, fmt.Errorf("read base disk directory %q: %w", dir, err)
 	}
 	out := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -94,7 +94,7 @@ func ListBaseDisks(dir string) ([]string, error) {
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("inspect base disk %q: %w", filepath.Join(dir, entry.Name()), err)
 		}
 		if !info.Mode().IsRegular() {
 			continue

@@ -173,7 +173,7 @@ func Run(ctx context.Context, opts Options) error {
 				DaemonStats:         func() any { return server.daemonStats() },
 				DefaultStartPayload: server.defaultStartPayload,
 				GlobalConfigs:       server.defaultConfigs,
-				BaseDisks:           server.listBaseDisks,
+				BaseDisksWithError:  server.listBaseDisks,
 				SaveConfig:          server.saveConfig,
 				DeleteConfig:        server.deleteConfig,
 				ConsoleSocket:       server.consoleSocket,
@@ -1212,13 +1212,8 @@ func (s *vmServer) storeSavedConfigs(items []map[string]any) error {
 	return nil
 }
 
-func (s *vmServer) listBaseDisks() []string {
-	disks, err := vmconfig.ListBaseDisks("")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "kube-vm: list base disks: %v\n", err)
-		return nil
-	}
-	return disks
+func (s *vmServer) listBaseDisks() ([]string, error) {
+	return vmconfig.ListBaseDisks("")
 }
 
 func normalizeBaseDiskPayload(uid string, payload map[string]any) error {

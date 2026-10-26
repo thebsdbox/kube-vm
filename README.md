@@ -113,6 +113,9 @@ uses `kube_vm.image_dir` for completed disks (default
 directory. Its private `builder.work_dir` contains only jobs, not new completed
 outputs. Successful builds appear in the VM BaseDisks dropdown on returning to
 the VM page; signing `.manifest`/`.sig` sidecars and nonregular files are excluded.
+The dropdown refreshes when the connection token changes, the New VM form opens,
+or an open form regains focus. Lookup errors appear below Base disk; check the
+token and access to the reported image directory rather than resetting config.
 Initialization does not enforce image-signature policy.
 
 Older generated configurations containing both `layout.data_dir` and
