@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -24,6 +25,33 @@ func bootstrapOptions(t *testing.T) BootstrapOptions {
 	t.Helper()
 	dir := privateDir(t)
 	return BootstrapOptions{ConfigPath: filepath.Join(dir, "etc", "config.json"), DataDir: filepath.Join(dir, "data"), RuntimeDir: filepath.Join(dir, "run")}
+}
+
+func TestLayoutDirectoryErrorIdentifiesDirectory(t *testing.T) {
+	for _, mode := range []os.FileMode{0755, 0777} {
+		t.Run(fmt.Sprintf("%04o", mode), func(t *testing.T) {
+			parent := privateDir(t)
+			path := filepath.Join(parent, "unsafe")
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+			_, err := layoutDirectory(path, false)
+			if err == nil {
+				t.Fatal("expected unsafe permissions to be rejected")
+			}
+			for _, want := range []string{fmt.Sprintf("%q", path), fmt.Sprintf("owner UID %d", os.Geteuid()), fmt.Sprintf("mode %04o", mode), fmt.Sprintf("current UID %d", os.Geteuid())} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not contain %q", err, want)
+				}
+			}
+			if mode == 0755 && !strings.Contains(err.Error(), "mode 0700") {
+				t.Errorf("error does not explain required mode: %v", err)
+			}
+		})
+	}
 }
 
 func readBytes(t *testing.T, path string) []byte {

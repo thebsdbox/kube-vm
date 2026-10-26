@@ -44,30 +44,34 @@ func layoutDirectory(path string, create bool) (*os.Root, error) {
 	defer func() { unix.Close(fd) }()
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	for i, part := range parts {
+		directory := "/" + filepath.Join(parts[:i+1]...)
 		next, e := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if errors.Is(e, unix.ENOENT) {
 			if !create {
 				return nil, nil
 			}
 			if e = unix.Mkdirat(fd, part, 0700); e != nil {
-				return nil, errors.New("cannot create private directory")
+				return nil, fmt.Errorf("cannot create private directory %q: %w", directory, e)
 			}
 			if e = unix.Fsync(fd); e != nil {
-				return nil, errors.New("cannot sync layout directory")
+				return nil, fmt.Errorf("cannot sync parent of layout directory %q: %w", directory, e)
 			}
 			next, e = unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		}
 		if e != nil {
-			return nil, errors.New("cannot securely open layout directory")
+			return nil, fmt.Errorf("cannot securely open layout directory %q: %w", directory, e)
 		}
 		unix.Close(fd)
 		fd = next
 		var st unix.Stat_t
-		if unix.Fstat(fd, &st) != nil || !trustedOwner(st.Uid) || st.Mode&0022 != 0 {
-			return nil, errors.New("layout ancestors must be operator/root-owned and not group/world writable")
+		if e := unix.Fstat(fd, &st); e != nil {
+			return nil, fmt.Errorf("cannot inspect layout directory %q: %w", directory, e)
+		}
+		if !trustedOwner(st.Uid) || st.Mode&0022 != 0 {
+			return nil, fmt.Errorf("layout directory %q has owner UID %d and mode %04o; must be owned by root or current UID %d and not group/world writable", directory, st.Uid, st.Mode&07777, os.Geteuid())
 		}
 		if i == len(parts)-1 && (st.Mode&07777 != 0700 || st.Uid != uint32(os.Geteuid())) {
-			return nil, errors.New("private layout directories must be owned by the current user and mode 0700")
+			return nil, fmt.Errorf("private layout directory %q has owner UID %d and mode %04o; must be owned by current UID %d and mode 0700", directory, st.Uid, st.Mode&07777, os.Geteuid())
 		}
 	}
 	return os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", fd))
