@@ -306,7 +306,9 @@ in memory). No relative `COPY`/`ADD` files or build-context directory are upload
 only Dockerfile contents are sent. Such Dockerfiles must be context-free;
 network `ADD` sources and `RUN` commands remain Docker operations. An empty
 Dockerfile exports an existing daemon-local image. Base images must already
-be available to Docker, or be resolved during a Dockerfile build.
+be available to Docker, or be resolved during a Dockerfile build. Dockerfile
+builds use the daemon's BuildKit builder through the Docker Engine API, so
+multiline `RUN` heredocs are supported without a local Docker CLI.
 
 ```sh
 bin/kube-vm-builder --builder-socket /run/kube-vm-builder.sock build-disk \
@@ -349,8 +351,8 @@ valid for the remote hostname/IP, a trusted TLS proxy, or an SSH tunnel for remo
 administration; don't expose the plaintext HTTP port. Generated bootstrap
 certificates cover localhost only, not remote addresses.
 All API routes (including downloads) require bearer auth on TCP and reject
-cross-origin requests. Use a supported patched Docker **Engine**: the retained
-v24 SDK dependency is client-only, not an embedded Docker daemon; old Engine
+cross-origin requests. Use a supported patched Docker **Engine**: the v27 Docker
+SDK dependency is client-only, not an embedded Docker daemon; old Engine
 authorization/archive vulnerabilities are not fixed by this extraction.
 
 The same API is available over HTTP and the Unix socket:

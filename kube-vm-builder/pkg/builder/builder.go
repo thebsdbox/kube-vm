@@ -131,12 +131,12 @@ func dockerBuildImage(ctx context.Context, tag, dockerfile string, log io.Writer
 	if err != nil {
 		return err
 	}
-	buildOpts := types.ImageBuildOptions{
+	resp, err := cli.ImageBuild(ctx, contextReader, types.ImageBuildOptions{
 		Tags:       []string{tag},
 		Dockerfile: "Dockerfile",
 		Remove:     true,
-	}
-	resp, err := cli.ImageBuild(ctx, contextReader, buildOpts)
+		Version:    types.BuilderBuildKit,
+	})
 	if err != nil {
 		return fmt.Errorf("docker build %s: %w", tag, err)
 	}
@@ -178,7 +178,7 @@ func dockerCreateExportContainer(ctx context.Context, tag string) (string, func(
 	cleanup := func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_ = cli.ContainerRemove(cleanupCtx, resp.ID, types.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
+		_ = cli.ContainerRemove(cleanupCtx, resp.ID, containerpkg.RemoveOptions{Force: true, RemoveVolumes: true})
 		_ = cli.Close()
 	}
 	return resp.ID, cleanup, nil
