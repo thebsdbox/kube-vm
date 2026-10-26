@@ -30,7 +30,7 @@ func newRoot() *cobra.Command {
 			return err
 		}
 		if cmd.Name() == "serve" {
-			if err := sharedconfig.Apply(cmd.Flags().Changed, cmd.Flags().Set, cfg.Builder.Flags()); err != nil {
+			if err := sharedconfig.Apply(cmd.Flags().Changed, cmd.Flags().Set, cfg.BuilderFlags()); err != nil {
 				return err
 			}
 			if !cmd.Flags().Changed("token") {
@@ -155,6 +155,7 @@ func newServe() *cobra.Command {
 	cmd.Flags().StringVar(&address, "http", "127.0.0.1:9091", "literal IP web listener (non-loopback requires HTTPS); empty disables TCP")
 	cmd.Flags().StringVar(&socket, "socket", protocol.DefaultSocket, "0600 Unix socket in an owner-controlled directory")
 	cmd.Flags().StringVar(&config.WorkDir, "work-dir", "/var/lib/kube-vm-builder", "absolute daemon-owned 0700 workspace (parent must exist)")
+	cmd.Flags().StringVar(&config.ImageDir, "image-dir", sharedconfig.DefaultImageDir, "completed base disks directory (overrides kube_vm.image_dir)")
 	cmd.Flags().StringVar(&config.KeyPath, "signing-key", "", "operator-configured private key path; never accepted from API clients")
 	cmd.Flags().StringVar(&config.Token, "token", "", "HTTP bearer token (prefer protected config or environment)")
 	cmd.Flags().StringVar(&tlsCert, "tls-cert", "", "TLS certificate PEM path (requires --tls-key)")

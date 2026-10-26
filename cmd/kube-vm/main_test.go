@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
@@ -10,7 +11,80 @@ import (
 
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm/kubevm"
+	"kube-vm/vmconfig"
 )
+
+func TestOldGeneratedConfigRestoresBaseDisksWithoutReset(t *testing.T) {
+	base, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(base, ".legacy-config-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		os.RemoveAll(dir)
+		vmconfig.ConfigureStorage("", "", "")
+	})
+	oldImages := filepath.Join(dir, "images")
+	canonical := filepath.Join(dir, "base-disks")
+	for _, directory := range []string{oldImages, canonical} {
+		if err := os.Mkdir(directory, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, "disk"), []byte("existing disk"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := sharedconfig.Config{Layout: &sharedconfig.Layout{DataDir: dir}, KubeVM: sharedconfig.VM{ImageDir: &oldImages}}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, override := range []bool{false, true} {
+		var opts kubevm.Options
+		flags := flag.NewFlagSet("legacy", flag.ContinueOnError)
+		flags.String("config", "", "")
+		flags.StringVar(&opts.ImageDir, "image-dir", "", "")
+		args := []string{"--config", path}
+		if override {
+			args = append(args, "--image-dir="+oldImages)
+		}
+		if err := flags.Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		if err := configureOptions(flags, path, &opts); err != nil {
+			t.Fatal(err)
+		}
+		want, wantLegacy, count := canonical, oldImages, 2
+		if override {
+			want, wantLegacy, count = oldImages, "", 1
+		}
+		if opts.ImageDir != want || opts.LegacyImageDir != wantLegacy {
+			t.Fatalf("directory options: %+v", opts)
+		}
+		if err := vmconfig.ConfigureStorage("", opts.ImageDir, "", opts.LegacyImageDir); err != nil {
+			t.Fatal(err)
+		}
+		disks, err := vmconfig.ListBaseDisks("")
+		if err != nil || len(disks) != count {
+			t.Fatalf("existing disks invisible: %v %v", disks, err)
+		}
+		unchanged, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(unchanged, data) {
+			t.Fatal("configuration rewritten")
+		}
+	}
+}
 
 func TestConfigSubcommandsAndTLSStorageFlags(t *testing.T) {
 	base, _ := os.Getwd()

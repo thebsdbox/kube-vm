@@ -98,7 +98,7 @@ both services; this avoids rotating tokens. Self-signed certificate trust and
 hostname/IP validation for LAN access are separate issues: the generated
 certificate must still be trusted and only covers the localhost SANs listed above.
 
-The generated layout uses `/var/lib/kube-vm/{vms,snapshots,images,builder}`,
+The generated layout uses `/var/lib/kube-vm/{vms,snapshots,base-disks,builder}`,
 `/run/kube-vm/control.sock`, and `/run/kube-vm-builder/builder.sock`. VM disks
 and `saved-configs.json` use `kube_vm.vm_dir` (saved configs remain beside the
 control socket when no VM directory is configured); base-image discovery and selection use
@@ -106,9 +106,28 @@ control socket when no VM directory is configured); base-image discovery and sel
 under `kube_vm.snapshot_dir` (parent traversal is rejected). Absolute snapshot
 paths remain explicit overrides. These optional fields also have `--vm-dir`,
 `--image-dir`, and `--snapshot-dir` overrides; absent fields retain the old
-defaults and `KUBE_VM_VM_DIR` / `KUBE_VM_BASE_DISK_DIR` behavior. Builder artifacts
-remain in its configured workspace; copy verified images into `images` for VM
-base-image selection. Initialization does not enforce image-signature policy.
+defaults and `KUBE_VM_VM_DIR` / `KUBE_VM_BASE_DISK_DIR` behavior. The builder also
+uses `kube_vm.image_dir` for completed disks (default
+`/var/lib/kube-vm/base-disks` without configuration); `kube-vm-builder serve
+--image-dir /absolute/path` overrides it. Keep both daemons pointed at the same
+directory. Its private `builder.work_dir` contains only jobs, not new completed
+outputs. Successful builds appear in the VM BaseDisks dropdown on returning to
+the VM page; signing `.manifest`/`.sig` sidecars and nonregular files are excluded.
+Initialization does not enforce image-signature policy.
+
+Older generated configurations containing both `layout.data_dir` and
+`kube_vm.image_dir` equal to that data directory's `images` subdirectory are
+recognized automatically: new builds and primary discovery use `base-disks`,
+while VM discovery/selection also retains that layout's old `images` directory.
+Restart both upgraded services; **no config reset or token rotation is needed**.
+Custom image paths (including `images` without managed layout metadata) and
+explicit `--image-dir` overrides are honored without adding fallback directories.
+No existing files are moved, deleted, overwritten, or automatically imported
+into builder-session ownership. Old `builder.work_dir/artifacts` outputs remain
+untouched; operators may verify and copy them and their sidecars into the shared
+base-disk directory offline, using new names if necessary. Before resetting an
+old layout or changing its image path, migrate any needed old `images` files
+offline; the legacy fallback applies only to recognized old generated configs.
 
 For an unprivileged, separate layout, use clean absolute paths under directories
 you own (never shared writable or symlinked directories):
@@ -154,6 +173,7 @@ least 32 characters; these are not usable credentials):
     "socket": "/run/kube-vm/control.sock",
     "web_host": "127.0.0.1",
     "web_port": 9090,
+    "image_dir": "/var/lib/kube-vm/base-disks",
     "web_token": "<random VM API token>"
   },
   "builder": {
@@ -257,7 +277,8 @@ bin/kube-vm-builder local-image keygen \
 # the environment; don't put tokens in URLs, Dockerfiles, or shell history.
 export KUBEVM_BUILDER_TOKEN
 bin/kube-vm-builder serve --signing-key /secure/image.key \
-  --work-dir /var/lib/kube-vm-builder --socket /run/kube-vm-builder.sock
+  --work-dir /var/lib/kube-vm-builder --image-dir /var/lib/kube-vm/base-disks \
+  --socket /run/kube-vm-builder.sock
 ```
 
 The UI is at **http://127.0.0.1:9091**. Paste the token into its password field,
@@ -332,8 +353,17 @@ is authorized by filesystem permissions.
 The daemon owns a `0700` workspace and per-job subdirectories, serializes
 build/sign/keygen operations, limits requests to 1 MiB and streamed logs to
 4 MiB, and caps disk sizes at `--max-size` (default `64G`, minimum `16M`).
-At most 32 workspace entries are accepted (signed sidecars also consume
-entries). Operations time out after 30 minutes; cancellation kills disk
+Completed disks and detached sidecars are published exclusively into the
+operator-configured shared image directory, outside the job workspace. New image
+directories are `0700`; existing root/daemon-owned `0755` directories are allowed,
+but symlinks and group/world-writable ancestors are rejected. Published files
+are `0600`; run the VM daemon under an identity able to read them. Sidecars are
+published before the disk, so incomplete builds/copies never become selectable.
+Cross-filesystem publication stages a full logical copy privately before atomic,
+no-overwrite publication; allow enough free space for nonsparse copies.
+At most 32 job/session-output entries are accepted (signed sidecars also consume
+entries); unrelated preexisting base disks do not consume this limit.
+Operations time out after 30 minutes; cancellation kills disk
 commands and cancels Docker requests. Unmount/fsck failures prevent signing;
 `e2fsck` exit status 1 is corrected success, while status 2 fails.
 Failed workspaces are deliberately retained, because recursively deleting a

@@ -5,7 +5,55 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	sharedconfig "kube-vm-builder/pkg/config"
 )
+
+func TestManagedLegacyBaseDiskDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	oldImages := filepath.Join(dir, "images")
+	c := sharedconfig.Config{Layout: &sharedconfig.Layout{DataDir: dir}, KubeVM: sharedconfig.VM{ImageDir: &oldImages}}
+	primary, legacy := c.ImageDirectories()
+	t.Cleanup(func() { ConfigureStorage("", "", "") })
+	if err := ConfigureStorage("", primary, "", legacy); err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{primary, legacy} {
+		if err := os.Mkdir(directory, 0755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"base", "base.manifest", "base.sig"} {
+			if err := os.WriteFile(filepath.Join(directory, name), []byte("disk or sidecar"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Mkdir(filepath.Join(directory, "incomplete"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(directory, "base"), filepath.Join(directory, "link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := ListBaseDisks("")
+	if err != nil || len(files) != 2 {
+		t.Fatalf("legacy managed discovery: %v %v", files, err)
+	}
+	for _, path := range files {
+		if _, err := ResolveBaseDisk(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := ResolveBaseDisk("base"); err != nil || got != filepath.Join(primary, "base") {
+		t.Fatalf("canonical disk should win: %s %v", got, err)
+	}
+	if err := ConfigureStorage("", legacy, ""); err != nil {
+		t.Fatal(err)
+	}
+	files, err = ListBaseDisks("")
+	if err != nil || len(files) != 1 || files[0] != filepath.Join(legacy, "base") {
+		t.Fatalf("custom directory broadened: %v %v", files, err)
+	}
+}
 
 func TestConfiguredStoragePaths(t *testing.T) {
 	dir := t.TempDir()

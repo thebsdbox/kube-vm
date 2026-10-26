@@ -67,6 +67,31 @@ func readBytes(t *testing.T, path string) []byte {
 	return b
 }
 
+func TestBootstrapKeepsExistingReadableBaseDiskDirectory(t *testing.T) {
+	o := bootstrapOptions(t)
+	if err := os.Mkdir(o.DataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(o.DataDir, "base-disks")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	disk := filepath.Join(dir, "existing")
+	if err := os.WriteFile(disk, []byte("existing disk"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Bootstrap(o); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(dir)
+	if err != nil || st.Mode().Perm() != 0755 || string(readBytes(t, disk)) != "existing disk" {
+		t.Fatal("existing base disks changed")
+	}
+}
+
 func TestBootstrapInitAndReset(t *testing.T) {
 	o := bootstrapOptions(t)
 	if err := Bootstrap(o); err != nil {
@@ -76,7 +101,7 @@ func TestBootstrapInitAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Layout.DataDir != o.DataDir || *cfg.KubeVM.VMDir != filepath.Join(o.DataDir, "vms") || *cfg.KubeVM.ImageDir != filepath.Join(o.DataDir, "images") || *cfg.KubeVM.SnapshotDir != filepath.Join(o.DataDir, "snapshots") || *cfg.Builder.WorkDir != filepath.Join(o.DataDir, "builder") || *cfg.Builder.Socket != filepath.Join(o.RuntimeDir+"-builder", "builder.sock") {
+	if cfg.Layout.DataDir != o.DataDir || *cfg.KubeVM.VMDir != filepath.Join(o.DataDir, "vms") || *cfg.KubeVM.ImageDir != filepath.Join(o.DataDir, "base-disks") || *cfg.KubeVM.SnapshotDir != filepath.Join(o.DataDir, "snapshots") || *cfg.Builder.WorkDir != filepath.Join(o.DataDir, "builder") || *cfg.Builder.Socket != filepath.Join(o.RuntimeDir+"-builder", "builder.sock") {
 		t.Fatal("generated paths do not match layout")
 	}
 	for _, token := range []*string{cfg.KubeVM.WebToken, cfg.Builder.Token} {
@@ -99,7 +124,7 @@ func TestBootstrapInitAndReset(t *testing.T) {
 	if err != nil || !ed25519.Verify(pub, []byte("test"), ed25519.Sign(priv, []byte("test"))) {
 		t.Fatal("invalid image identity")
 	}
-	imagePath := filepath.Join(o.DataDir, "images", "signed.img")
+	imagePath := filepath.Join(o.DataDir, "base-disks", "signed.img")
 	if err := os.WriteFile(imagePath, []byte("image"), 0600); err != nil {
 		t.Fatal(err)
 	}

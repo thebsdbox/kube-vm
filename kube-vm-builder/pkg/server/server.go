@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"kube-vm-builder/pkg/builder"
+	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm-builder/pkg/frontend"
 	"kube-vm-builder/pkg/imageauth"
 	"kube-vm-builder/pkg/protocol"
@@ -28,18 +29,21 @@ import (
 
 type Config struct {
 	WorkDir  string
+	ImageDir string // operator-only shared base-disk directory
 	KeyPath  string // operator-only configuration; never accepted in requests
 	Token    string
 	MaxBytes int64
 }
 
 type Server struct {
-	config    Config
-	root      *os.Root
-	busy      chan struct{}
-	mu        sync.RWMutex
-	artifacts map[string]bool
-	build     func(context.Context, builder.BuildDiskOptions) error
+	config     Config
+	root       *os.Root
+	outputRoot *os.Root
+	outputDir  *os.File
+	busy       chan struct{}
+	mu         sync.RWMutex
+	artifacts  map[string]bool
+	build      func(context.Context, builder.BuildDiskOptions) error
 }
 
 func New(config Config) (*Server, error) {
@@ -49,8 +53,15 @@ func New(config Config) (*Server, error) {
 	if config.MaxBytes < 16<<20 || config.MaxBytes > 1<<40 {
 		return nil, fmt.Errorf("max size must be between 16M and 1T")
 	}
-	if !filepath.IsAbs(config.WorkDir) {
-		return nil, fmt.Errorf("work directory must be absolute")
+	if config.ImageDir == "" {
+		config.ImageDir = sharedconfig.DefaultImageDir
+	}
+	if !filepath.IsAbs(config.WorkDir) || filepath.Clean(config.WorkDir) != config.WorkDir ||
+		!filepath.IsAbs(config.ImageDir) || filepath.Clean(config.ImageDir) != config.ImageDir {
+		return nil, fmt.Errorf("work and image directories must be clean absolute paths")
+	}
+	if within(config.ImageDir, config.WorkDir) || within(config.WorkDir, config.ImageDir) {
+		return nil, fmt.Errorf("work and image directories must not overlap")
 	}
 	if err := secureParents(filepath.Dir(config.WorkDir)); err != nil {
 		return nil, err
@@ -69,7 +80,7 @@ func New(config Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{"artifacts", "jobs"} {
+	for _, dir := range []string{"jobs"} {
 		if err := root.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			root.Close()
 			return nil, err
@@ -80,10 +91,40 @@ func New(config Config) (*Server, error) {
 			return nil, fmt.Errorf("unsafe workspace subdirectory")
 		}
 	}
-	return &Server{config: config, root: root, busy: make(chan struct{}, 1), artifacts: make(map[string]bool), build: builder.BuildDockerDiskImage}, nil
+	outputRoot, err := sharedconfig.OpenImageDirectory(config.ImageDir)
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	outputDir, err := outputRoot.Open(".")
+	if err != nil {
+		outputRoot.Close()
+		root.Close()
+		return nil, err
+	}
+	return &Server{config: config, root: root, outputRoot: outputRoot, outputDir: outputDir, busy: make(chan struct{}, 1), artifacts: make(map[string]bool), build: builder.BuildDockerDiskImage}, nil
 }
 
-func (s *Server) Close() error { return s.root.Close() }
+func within(path, parent string) bool {
+	return parent == "/" || path == parent || strings.HasPrefix(path, parent+string(os.PathSeparator))
+}
+
+func (s *Server) Close() error {
+	return errors.Join(s.outputDir.Close(), s.outputRoot.Close(), s.root.Close())
+}
+
+// Count only this session's outputs, not unrelated operator-provided base disks.
+func (s *Server) artifactCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	count := len(s.artifacts)
+	for _, signed := range s.artifacts {
+		if signed {
+			count += 2
+		}
+	}
+	return count
+}
 
 func (s *Server) Handler(tcp bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -204,15 +245,12 @@ func (s *Server) operate(ctx context.Context, r protocol.Request, log io.Writer)
 		if err != nil {
 			return result, err
 		}
-		files, err := os.ReadDir(filepath.Join(s.config.WorkDir, "artifacts"))
-		if err != nil {
-			return result, err
-		}
-		if len(jobs)+len(files)+2 > protocol.MaxArtifacts {
+		if len(jobs)+s.artifactCount()+2 > protocol.MaxArtifacts {
 			return result, fmt.Errorf("workspace capacity reached; operator cleanup required")
 		}
 		fmt.Fprintln(log, "Signing: hashing complete image and writing detached sidecars")
-		if err := imageauth.SignContext(ctx, filepath.Join(s.config.WorkDir, "artifacts", r.Name), s.config.KeyPath); err != nil {
+		path := fmt.Sprintf("/proc/self/fd/%d/%s", s.outputDir.Fd(), r.Name)
+		if err := imageauth.SignContext(ctx, path, s.config.KeyPath); err != nil {
 			return result, err
 		}
 		s.mu.Lock()
@@ -225,19 +263,15 @@ func (s *Server) operate(ctx context.Context, r protocol.Request, log io.Writer)
 		if err != nil {
 			return result, err
 		}
-		artifacts, err := os.ReadDir(filepath.Join(s.config.WorkDir, "artifacts"))
-		if err != nil {
-			return result, err
-		}
 		needed := 1
 		if r.Sign {
 			needed = 3
 		}
-		if len(entries)+len(artifacts)+needed > protocol.MaxArtifacts {
+		if len(entries)+s.artifactCount()+needed > protocol.MaxArtifacts {
 			return result, fmt.Errorf("workspace capacity reached; operator cleanup required")
 		}
 		for _, suffix := range []string{"", ".manifest", ".sig"} {
-			if _, err := s.root.Lstat("artifacts/" + r.Name + suffix); !errors.Is(err, os.ErrNotExist) {
+			if _, err := s.outputRoot.Lstat(r.Name + suffix); !errors.Is(err, os.ErrNotExist) {
 				return result, fmt.Errorf("artifact already exists or cannot be inspected")
 			}
 		}
@@ -258,14 +292,8 @@ func (s *Server) operate(ctx context.Context, r protocol.Request, log io.Writer)
 				return result, err
 			}
 		}
-		suffixes := []string{""}
-		if r.Sign {
-			suffixes = append(suffixes, ".manifest", ".sig")
-		}
-		for _, suffix := range suffixes {
-			if err := os.Rename(path+suffix, filepath.Join(s.config.WorkDir, "artifacts", r.Name+suffix)); err != nil {
-				return result, err
-			}
+		if err := s.publish(ctx, path, r.Name, r.Sign); err != nil {
+			return result, err
 		}
 		s.mu.Lock()
 		s.artifacts[r.Name] = r.Sign
@@ -293,7 +321,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	f, err := s.root.Open("artifacts/" + name)
+	f, err := s.outputRoot.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		http.NotFound(w, r)
 		return

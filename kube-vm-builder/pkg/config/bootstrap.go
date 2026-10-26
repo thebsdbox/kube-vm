@@ -36,6 +36,16 @@ func privateDirectory(path string) (*os.Root, error) {
 }
 
 func layoutDirectory(path string, create bool) (*os.Root, error) {
+	return managedDirectory(path, create, true)
+}
+
+// OpenImageDirectory accepts existing safe 0755 base-disk directories as well
+// as private ones. Newly created directories are always 0700.
+func OpenImageDirectory(path string) (*os.Root, error) {
+	return managedDirectory(path, true, false)
+}
+
+func managedDirectory(path string, create, private bool) (*os.Root, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
 		return nil, errors.New("layout paths must be clean absolute directory paths")
 	}
@@ -72,7 +82,7 @@ func layoutDirectory(path string, create bool) (*os.Root, error) {
 		if !trustedOwner(st.Uid) || st.Mode&0022 != 0 {
 			return nil, fmt.Errorf("layout directory %q has owner UID %d and mode %04o; must be owned by root or current UID %d and not group/world writable", directory, st.Uid, st.Mode&07777, os.Geteuid())
 		}
-		if i == len(parts)-1 && (st.Mode&07777 != 0700 || st.Uid != uint32(os.Geteuid())) {
+		if private && i == len(parts)-1 && (st.Mode&07777 != 0700 || st.Uid != uint32(os.Geteuid())) {
 			return nil, fmt.Errorf("private layout directory %q has owner UID %d and mode %04o; must be owned by current UID %d and mode 0700", directory, st.Uid, st.Mode&07777, os.Geteuid())
 		}
 	}
@@ -185,7 +195,15 @@ func Bootstrap(o BootstrapOptions) (err error) {
 		o.RuntimeDir = "/run/kube-vm"
 	}
 	builderRuntime := o.RuntimeDir + "-builder"
-	directories := []string{filepath.Dir(o.ConfigPath), filepath.Join(filepath.Dir(o.ConfigPath), "keys"), o.DataDir, filepath.Join(o.DataDir, "vms"), filepath.Join(o.DataDir, "snapshots"), filepath.Join(o.DataDir, "images"), filepath.Join(o.DataDir, "builder"), o.RuntimeDir, builderRuntime}
+	imageDir := filepath.Join(o.DataDir, "base-disks")
+	imageRoot, err := managedDirectory(imageDir, false, false)
+	if err != nil {
+		return err
+	}
+	if imageRoot != nil {
+		imageRoot.Close()
+	}
+	directories := []string{filepath.Dir(o.ConfigPath), filepath.Join(filepath.Dir(o.ConfigPath), "keys"), o.DataDir, filepath.Join(o.DataDir, "vms"), filepath.Join(o.DataDir, "snapshots"), filepath.Join(o.DataDir, "builder"), o.RuntimeDir, builderRuntime}
 	for _, dir := range directories {
 		r, e := layoutDirectory(dir, false)
 		if e != nil {
@@ -293,6 +311,11 @@ func Bootstrap(o BootstrapOptions) (err error) {
 		}
 		r.Close()
 	}
+	imageRoot, err = OpenImageDirectory(imageDir)
+	if err != nil {
+		return err
+	}
+	imageRoot.Close()
 	id, err := randomHex()
 	if err != nil {
 		return err
@@ -324,7 +347,7 @@ func Bootstrap(o BootstrapOptions) (err error) {
 	certPath, keyPath := filepath.Join(filepath.Dir(o.ConfigPath), certName), filepath.Join(filepath.Dir(o.ConfigPath), keyName)
 	cfg := Config{
 		Layout:  &Layout{DataDir: o.DataDir, RuntimeDir: o.RuntimeDir},
-		KubeVM:  VM{Server: &enabled, Socket: ptr(filepath.Join(o.RuntimeDir, "control.sock")), WebHost: ptr("127.0.0.1"), WebPort: &port, WebToken: &vmToken, TLSCert: &certPath, TLSKey: &keyPath, VMDir: ptr(filepath.Join(o.DataDir, "vms")), SnapshotDir: ptr(filepath.Join(o.DataDir, "snapshots")), ImageDir: ptr(filepath.Join(o.DataDir, "images"))},
+		KubeVM:  VM{Server: &enabled, Socket: ptr(filepath.Join(o.RuntimeDir, "control.sock")), WebHost: ptr("127.0.0.1"), WebPort: &port, WebToken: &vmToken, TLSCert: &certPath, TLSKey: &keyPath, VMDir: ptr(filepath.Join(o.DataDir, "vms")), SnapshotDir: ptr(filepath.Join(o.DataDir, "snapshots")), ImageDir: &imageDir},
 		Builder: Builder{Enabled: &enabled, Socket: ptr(filepath.Join(builderRuntime, "builder.sock")), HTTP: ptr("127.0.0.1:9091"), Token: &builderToken, WorkDir: ptr(filepath.Join(o.DataDir, "builder")), SigningKey: &privatePath, MaxSize: ptr("64G"), TLSCert: &certPath, TLSKey: &keyPath},
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")

@@ -35,32 +35,33 @@ import (
 )
 
 type Options struct {
-	MemSize       int
-	NumCPU        int
-	FirmwarePath  string
-	KernelPath    string
-	InitrdPath    string
-	ISOPath       string
-	Cmdline       string
-	SerialConsole bool
-	TapName       string
-	NATMode       bool
-	VhostNet      bool
-	VSOCKCID      uint64
-	VSOCKPort     uint32
-	SocketPath    string
-	WebHost       string
-	WebPort       int
-	WebToken      string
-	BuilderSocket string
-	ServerMode    bool
-	BlockSpecs    []string
-	SnapshotPath  string
-	TLSCert       string
-	TLSKey        string
-	VMDir         string
-	ImageDir      string
-	SnapshotDir   string
+	MemSize        int
+	NumCPU         int
+	FirmwarePath   string
+	KernelPath     string
+	InitrdPath     string
+	ISOPath        string
+	Cmdline        string
+	SerialConsole  bool
+	TapName        string
+	NATMode        bool
+	VhostNet       bool
+	VSOCKCID       uint64
+	VSOCKPort      uint32
+	SocketPath     string
+	WebHost        string
+	WebPort        int
+	WebToken       string
+	BuilderSocket  string
+	ServerMode     bool
+	BlockSpecs     []string
+	SnapshotPath   string
+	TLSCert        string
+	TLSKey         string
+	VMDir          string
+	ImageDir       string
+	LegacyImageDir string
+	SnapshotDir    string
 }
 
 func DefaultOptions() Options {
@@ -99,7 +100,7 @@ func Run(ctx context.Context, opts Options) error {
 	if _, err := sharedconfig.ServerTLS(opts.TLSCert, opts.TLSKey); err != nil {
 		return err
 	}
-	if err := vmconfig.ConfigureStorage(opts.VMDir, opts.ImageDir, opts.SnapshotDir); err != nil {
+	if err := vmconfig.ConfigureStorage(opts.VMDir, opts.ImageDir, opts.SnapshotDir, opts.LegacyImageDir); err != nil {
 		return err
 	}
 	if opts.NATMode && opts.TapName != "" {

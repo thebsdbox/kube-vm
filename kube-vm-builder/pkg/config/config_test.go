@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,35 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestImageDirectoryResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name, data, primary, legacy string
+	}{
+		{"standalone", `{}`, DefaultImageDir, ""},
+		{"old managed", `{"layout":{"data_dir":"/var/lib/kube-vm"},"kube_vm":{"image_dir":"/var/lib/kube-vm/images"}}`, DefaultImageDir, "/var/lib/kube-vm/images"},
+		{"relocated managed", `{"layout":{"data_dir":"/srv/kube-vm"},"kube_vm":{"image_dir":"/srv/kube-vm/images"}}`, "/srv/kube-vm/base-disks", "/srv/kube-vm/images"},
+		{"custom", `{"layout":{"data_dir":"/var/lib/kube-vm"},"kube_vm":{"image_dir":"/srv/custom"}}`, "/srv/custom", ""},
+		{"unmanaged images", `{"kube_vm":{"image_dir":"/var/lib/kube-vm/images"}}`, "/var/lib/kube-vm/images", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c Config
+			if err := json.Unmarshal([]byte(tc.data), &c); err != nil {
+				t.Fatal(err)
+			}
+			primary, legacy := c.ImageDirectories()
+			if primary != tc.primary || legacy != tc.legacy {
+				t.Fatalf("directories: %q %q", primary, legacy)
+			}
+			if got := *c.BuilderFlags()["image-dir"].(*string); got != tc.primary {
+				t.Fatalf("builder output: %s", got)
+			}
+			if c.KubeVM.ImageDir != nil && *c.VMFlags()["image-dir"].(*string) != tc.primary {
+				t.Fatal("VM and builder disagree")
+			}
+		})
+	}
+}
 
 func privateDir(t *testing.T) string {
 	t.Helper()

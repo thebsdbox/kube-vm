@@ -134,8 +134,12 @@ func configureOptions(flags *flag.FlagSet, path string, opts *kubevm.Options) er
 	if err != nil {
 		return err
 	}
-	if err := sharedconfig.Apply(func(name string) bool { return explicit[name] }, flags.Set, cfg.KubeVM.Flags()); err != nil {
+	if err := sharedconfig.Apply(func(name string) bool { return explicit[name] }, flags.Set, cfg.VMFlags()); err != nil {
 		return err
+	}
+	opts.LegacyImageDir = ""
+	if !explicit["image-dir"] {
+		_, opts.LegacyImageDir = cfg.ImageDirectories()
 	}
 	opts.BuilderSocket = cfg.Builder.ProxySocket(protocol.DefaultSocket)
 	return nil

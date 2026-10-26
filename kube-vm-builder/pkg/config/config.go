@@ -17,6 +17,7 @@ import (
 )
 
 const DefaultPath = "/etc/kube-vm/config.json"
+const DefaultImageDir = "/var/lib/kube-vm/base-disks"
 const MaxBytes = 64 << 10
 
 type Config struct {
@@ -53,6 +54,37 @@ type Builder struct {
 	MaxSize    *string `json:"max_size"`
 	TLSCert    *string `json:"tls_cert"`
 	TLSKey     *string `json:"tls_key"`
+}
+
+// ImageDirectories recognizes only the old generated layout, not custom paths.
+// Keep its images directory readable without moving or rewriting operator data.
+func (c Config) ImageDirectories() (primary, legacy string) {
+	if c.KubeVM.ImageDir == nil {
+		return DefaultImageDir, ""
+	}
+	primary = *c.KubeVM.ImageDir
+	if c.Layout != nil && filepath.IsAbs(c.Layout.DataDir) &&
+		filepath.Clean(c.Layout.DataDir) == c.Layout.DataDir &&
+		primary == filepath.Join(c.Layout.DataDir, "images") {
+		return filepath.Join(c.Layout.DataDir, "base-disks"), primary
+	}
+	return primary, ""
+}
+
+func (c Config) VMFlags() map[string]any {
+	flags := c.KubeVM.Flags()
+	if c.KubeVM.ImageDir != nil {
+		primary, _ := c.ImageDirectories()
+		flags["image-dir"] = &primary
+	}
+	return flags
+}
+
+func (c Config) BuilderFlags() map[string]any {
+	flags := c.Builder.Flags()
+	primary, _ := c.ImageDirectories()
+	flags["image-dir"] = &primary
+	return flags
 }
 
 func Elevated() bool {
