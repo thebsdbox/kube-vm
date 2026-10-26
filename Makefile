@@ -10,6 +10,7 @@ DOCKERFILE ?=
 DISK_DIR ?= disks
 DISK_IMG ?= kube-vm-disk.img
 DISK_SIZE ?= 2500M
+NO_CACHE ?= false
 
 .PHONY: all build build-vm build-client build-builder clean demo exit-demo build-disk
 
@@ -49,4 +50,5 @@ build-disk: build-client
 	$(OUTDIR)/$(CLIENT) --builder-socket "$(BUILDER_SOCKET)" build-disk \
 		--tag "$(DOCKER_TAG)" --disk-dir "$(DISK_DIR)" \
 		--disk-image "$(DISK_IMG)" --disk-size "$(DISK_SIZE)" \
-		$(if $(DOCKERFILE),--dockerfile "$(DOCKERFILE)")
+		$(if $(DOCKERFILE),--dockerfile "$(DOCKERFILE)") \
+		--no-cache=$(NO_CACHE)

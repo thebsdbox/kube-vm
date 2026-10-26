@@ -56,11 +56,11 @@ func TestBuilderHandoffUsesSeparateSocketAndClientDockerfileContents(t *testing.
 	var logs bytes.Buffer
 	root.SetOut(&logs)
 	root.SetErr(&logs)
-	root.SetArgs([]string{"--socket", filepath.Join(dir, "not-vm.sock"), "--builder-socket", socket, "build-disk", "--tag", "guest:latest", "--dockerfile", dockerfile, "--disk-image", "guest.img", "--disk-size", "32M", "--disk-dir", output, "--sign"})
+	root.SetArgs([]string{"--socket", filepath.Join(dir, "not-vm.sock"), "--builder-socket", socket, "build-disk", "--tag", "guest:latest", "--dockerfile", dockerfile, "--disk-image", "guest.img", "--disk-size", "32M", "--disk-dir", output, "--sign", "--no-cache"})
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if got.Action != "build" || got.Dockerfile != "FROM scratch\n" || got.Name != "guest.img" || !got.Sign || got.Size != "32M" {
+	if got.Action != "build" || got.Dockerfile != "FROM scratch\n" || got.Name != "guest.img" || !got.Sign || !got.NoCache || got.Size != "32M" {
 		t.Fatalf("request: %+v", got)
 	}
 	if strings.Contains(got.Dockerfile, dir) {

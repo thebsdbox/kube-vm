@@ -86,6 +86,9 @@ const page = `<!doctype html>
 <p>Ubuntu presets include the demo login ubuntu/ubuntu and passwordless sudo: change these before deployment. The Kubernetes preset requires the Ubuntu base image built with tag ubuntu:systemd first.</p>
 <label>Dockerfile (optional; paste or edit)<textarea id="dockerfile" rows="12" spellcheck="false" placeholder="FROM ubuntu:24.04&#10;RUN apt-get update"></textarea></label>
 <p>Only this Dockerfile is uploaded. Relative COPY / ADD files are unavailable; no host directory is sent. Leave empty to export an existing daemon-local image.</p>
+<label><input id="no-cache" type="checkbox"> Build Dockerfile without cache</label>
+<label><input id="replace" type="checkbox"> Replace existing disk image and its signing sidecars</label>
+<p>Dockerfile builds update the selected Docker tag automatically. To reuse an artifact name, enable disk replacement. The previous disk stays available until the new build succeeds. Stop VMs using that disk before replacing it.</p>
 <label><input id="sign" type="checkbox"> Sign with the daemon's configured key</label><button>Build disk</button></form></section>
 <section><h2>Sign existing artifact</h2><form id="sign-form"><label>Owned artifact name <input id="sign-name" required></label><button>Sign image</button></form><p>Only artifacts built in this server session can be signed.</p></section>
 <section><h2>Live build logs</h2><button id="cancel" type="button">Cancel operation</button><pre id="logs" role="log" aria-live="polite"></pre><div id="downloads"></div></section>
@@ -123,6 +126,6 @@ try{const r=await fetch(api+"operate",{method:"POST",headers:headers(),body:JSON
 const reader=r.body.getReader(),decoder=new TextDecoder();let pending="";
 while(true){const item=await reader.read();pending+=decoder.decode(item.value||new Uint8Array(),{stream:!item.done});let pos;while((pos=pending.indexOf("\n"))>=0){const event=JSON.parse(pending.slice(0,pos));pending=pending.slice(pos+1);if(event.type==="log")append(event.message);else if(event.type==="error"){terminal=true;append("\nERROR: "+event.message+"\n")}else if(event.type==="result"){terminal=true;append("\nComplete: "+event.name+"\n");links(event)}}if(pending.length>65536)throw Error("Invalid event size");if(item.done)break}if(!terminal)throw Error("Stream ended without result");
 }catch(e){append("\n"+e.message+"\n")}finally{active=null}}
-el("build").onsubmit=e=>{e.preventDefault();operate({action:"build",tag:el("tag").value,name:el("name").value,size:el("size").value,dockerfile:el("dockerfile").value,sign:el("sign").checked})};
+el("build").onsubmit=e=>{e.preventDefault();operate({action:"build",tag:el("tag").value,name:el("name").value,size:el("size").value,dockerfile:el("dockerfile").value,no_cache:el("no-cache").checked,replace:el("replace").checked,sign:el("sign").checked})};
 el("sign-form").onsubmit=e=>{e.preventDefault();operate({action:"sign",name:el("sign-name").value})};
 el("cancel").onclick=()=>{if(active)active.abort()};`
