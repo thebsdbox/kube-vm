@@ -74,7 +74,7 @@ sudo systemctl start kube-vm.target
 `init` refuses existing configuration or signing keys. It creates mode `0700`
 directories, a mode `0600` configuration, independent 256-bit VM/builder API
 tokens, an Ed25519 image signing identity in `/etc/kube-vm/keys/image.key`
-and `image.pub`, and a one-year self-signed localhost TLS certificate/key.
+and `image.pub`, and a one-year self-signed ECDSA P-256 localhost TLS certificate/key.
 The configuration contains key **paths**, not private-key material. Both services
 use the generated certificate for HTTPS on `https://127.0.0.1:9090` and
 `https://127.0.0.1:9091`; SANs include `localhost`, `127.0.0.1`, and `::1`.
@@ -85,6 +85,18 @@ Replace the pair with operator-issued certificates valid for the actual hostname
 or IP used by remote clients, not the wildcard bind address `0.0.0.0` or `::`.
 Both `tls_cert` and `tls_key` must be configured together; omitting both retains
 legacy HTTP. CLI `--tls-cert` / `--tls-key` override the respective fields.
+
+Upgrading does not replace existing Ed25519 TLS files. If a client reports
+`tls: peer doesn't support any of the certificate's signature algorithms`, use
+the stop/reset/start sequence above to generate ECDSA P-256 TLS credentials.
+**`config reset --force` also rotates both API tokens and resets configuration**;
+update API clients and reapply any custom settings. Image signing remains Ed25519,
+and signing keys and stored data are retained. Alternatively, stop both services
+and configure an operator-issued compatible certificate/key using `kube_vm.tls_cert`
+and `kube_vm.tls_key`, plus `builder.tls_cert` and `builder.tls_key`, then start
+both services; this avoids rotating tokens. Self-signed certificate trust and
+hostname/IP validation for LAN access are separate issues: the generated
+certificate must still be trusted and only covers the localhost SANs listed above.
 
 The generated layout uses `/var/lib/kube-vm/{vms,snapshots,images,builder}`,
 `/run/kube-vm/control.sock`, and `/run/kube-vm-builder/builder.sock`. VM disks

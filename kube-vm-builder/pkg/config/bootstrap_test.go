@@ -2,7 +2,9 @@ package config
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -10,6 +12,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"kube-vm-builder/pkg/imageauth"
 )
@@ -374,6 +378,83 @@ func TestBootstrapIdentityPolicy(t *testing.T) {
 		if got := elevatedIdentity(tc.uid, tc.euid, tc.gid, tc.egid); got != tc.elevated {
 			t.Errorf("%s: elevated=%t", tc.name, got)
 		}
+	}
+}
+
+func TestCertificateECDSAP256(t *testing.T) {
+	certPEM, keyPEM, err := certificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal("invalid TLS key pair:", err)
+	}
+	cert, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert.PublicKeyAlgorithm != x509.ECDSA || cert.SignatureAlgorithm != x509.ECDSAWithSHA256 {
+		t.Fatalf("unexpected TLS algorithms: %v, %v", cert.PublicKeyAlgorithm, cert.SignatureAlgorithm)
+	}
+	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok || pub.Curve != elliptic.P256() {
+		t.Fatal("TLS certificate must use ECDSA P-256")
+	}
+	block, _ := pem.Decode(keyPEM)
+	if block == nil || block.Type != "PRIVATE KEY" {
+		t.Fatal("TLS private key must use PKCS#8 PEM")
+	}
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, ok := key.(*ecdsa.PrivateKey)
+	if !ok || priv.Curve != elliptic.P256() || !pub.Equal(&priv.PublicKey) {
+		t.Fatal("PKCS#8 key does not match P-256 certificate")
+	}
+	// Go's TLS client does not expose signature scheme configuration.
+	hello := &tls.ClientHelloInfo{
+		ServerName:        "localhost",
+		SignatureSchemes:  []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256},
+		SupportedVersions: []uint16{tls.VersionTLS12},
+		CipherSuites:      []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
+		SupportedCurves:   []tls.CurveID{tls.CurveP256},
+		SupportedPoints:   []uint8{0},
+	}
+	if err := hello.SupportsCertificate(&pair); err != nil {
+		t.Fatal("ECDSA-only client cannot use generated certificate:", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		t.Run(tls.VersionName(version), func(t *testing.T) {
+			serverConn, clientConn := net.Pipe()
+			defer serverConn.Close()
+			defer clientConn.Close()
+			deadline := time.Now().Add(5 * time.Second)
+			if err := serverConn.SetDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			if err := clientConn.SetDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			server := tls.Server(serverConn, &tls.Config{
+				Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12,
+			})
+			client := tls.Client(clientConn, &tls.Config{
+				RootCAs: pool, ServerName: "localhost", MinVersion: version, MaxVersion: version,
+				CurvePreferences: []tls.CurveID{tls.CurveP256},
+				CipherSuites:     []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
+			})
+			done := make(chan error, 1)
+			go func() { done <- server.Handshake() }()
+			clientErr := client.Handshake()
+			serverErr := <-done
+			if clientErr != nil || serverErr != nil {
+				t.Fatalf("TLS handshake: client=%v, server=%v", clientErr, serverErr)
+			}
+		})
 	}
 }
 
