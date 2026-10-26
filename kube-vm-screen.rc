@@ -3,7 +3,8 @@ mousetrack on
 bindkey "^[[5~" eval "copy" "stuff ^b"
 bindkey "^[[6~" eval "copy" "stuff ^f"
 sessionname kube-vm-test
-screen 0 sudo bin/kube-vm -server -web-port 9090 -web-token "password" -web-host "0.0.0.0" > /tmp/kube-vm.logs
+screen 0 sudo bin/kube-vm --config /etc/kube-vm/config.json --server
+screen 2 sudo bin/kube-vm-builder serve --config /etc/kube-vm/config.json
 split
 focus down
 resize 60%

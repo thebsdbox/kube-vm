@@ -72,6 +72,11 @@ func Build(opts Options) (vmm.Config, vmnet.Config, error) {
 	if opts.IOUringQueueDepth == 0 {
 		opts.IOUringQueueDepth = DefaultIOUringQueueDepth
 	}
+	var err error
+	opts.SnapshotPath, err = ResolveSnapshotPath(opts.SnapshotPath)
+	if err != nil {
+		return vmm.Config{}, vmnet.Config{}, err
+	}
 	state := opts.Snapshot
 	if state == nil && opts.SnapshotPath != "" {
 		var err error

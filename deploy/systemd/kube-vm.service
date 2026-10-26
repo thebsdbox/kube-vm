@@ -1,0 +1,19 @@
+[Unit]
+Description=kube-vm VM server
+After=network.target kube-vm-builder.service
+PartOf=kube-vm.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+RuntimeDirectory=kube-vm
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/bin/kube-vm --config /etc/kube-vm/config.json --server
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=60
+
+[Install]
+WantedBy=kube-vm.target

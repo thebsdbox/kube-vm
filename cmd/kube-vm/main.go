@@ -10,6 +10,8 @@ import (
 	"os/signal"
 	"path/filepath"
 
+	sharedconfig "kube-vm-builder/pkg/config"
+	"kube-vm-builder/pkg/protocol"
 	kubevm "kube-vm/kubevm"
 	"kube-vm/vmconfig"
 
@@ -17,11 +19,20 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "config" {
+		if err := runConfig(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "kube-vm config: %v\n", err)
+			os.Exit(2)
+		}
+		return
+	}
 	fmt.Println("kube-vm is starting")
 	opts := kubevm.DefaultOptions()
 	var blkdev flagStrings
 	var cowblk flagStrings
 	vsockPort := uint(opts.VSOCKPort)
+	var configPath string
+	flag.StringVar(&configPath, "config", sharedconfig.DefaultPath, "protected shared JSON configuration")
 
 	flag.IntVar(&opts.MemSize, "mem", opts.MemSize, "set the VM's memory size in MiB")
 	flag.IntVar(&opts.NumCPU, "cpu", opts.NumCPU, "set the number of VCPUs")
@@ -41,6 +52,15 @@ func main() {
 	flag.StringVar(&opts.WebHost, "web-host", opts.WebHost, "host to bind the web frontend")
 	flag.IntVar(&opts.WebPort, "web-port", opts.WebPort, "enable web frontend on this port (0 disables)")
 	flag.StringVar(&opts.WebToken, "web-token", opts.WebToken, "optional bearer token required for web API access")
+	flag.StringVar(&opts.TLSCert, "tls-cert", "", "TLS certificate PEM path (requires --tls-key)")
+	flag.StringVar(&opts.TLSKey, "tls-key", "", "TLS private key PEM path (requires --tls-cert)")
+	flag.StringVar(&opts.VMDir, "vm-dir", "", "VM disk directory (unset preserves legacy defaults/environment)")
+	flag.StringVar(&opts.ImageDir, "image-dir", "", "base image directory (unset preserves legacy defaults/environment)")
+	flag.StringVar(&opts.SnapshotDir, "snapshot-dir", "", "base for relative snapshot paths (unset preserves legacy behavior)")
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: kube-vm [start|run|boot] [flags]\n       kube-vm config init|reset [--config PATH] [--data-dir PATH] [--runtime-dir PATH] [--force]")
+		flag.PrintDefaults()
+	}
 	flag.BoolVar(&opts.ServerMode, "server", opts.ServerMode, "run kube-vm in server mode and accept control requests over a UNIX socket")
 	flag.Var(&blkdev, "block", "add a block device (multiple OK)")
 	flag.Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
@@ -50,6 +70,10 @@ func main() {
 		os.Exit(2)
 	}
 	opts.VSOCKPort = uint32(vsockPort)
+	if err := configureOptions(flag.CommandLine, configPath, &opts); err != nil {
+		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
+		os.Exit(2)
+	}
 	if err := vmconfig.ValidateIOUringOptions(opts.IOUring, opts.IOUringQueueDepth); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -80,6 +104,55 @@ func main() {
 func registerBlockIOFlags(flags *flag.FlagSet, opts *kubevm.Options) {
 	flags.BoolVar(&opts.IOUring, "io-uring-block", false, "enable io_uring block acceleration when available (Linux only)")
 	flags.IntVar(&opts.IOUringQueueDepth, "io-uring-queue-depth", vmconfig.DefaultIOUringQueueDepth, "io_uring block queue depth (1..256; 0 uses 32)")
+}
+
+func runConfig(args []string, out io.Writer) error {
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		fmt.Fprintln(out, "Usage: kube-vm config init|reset [--config PATH] [--data-dir PATH] [--runtime-dir PATH] [--force]\ninit refuses existing configuration/keys. reset requires --force; preserves signing identity, disks and snapshots. Stop services first.")
+		return nil
+	}
+	if args[0] != "init" && args[0] != "reset" {
+		return fmt.Errorf("expected init or reset")
+	}
+	o := sharedconfig.BootstrapOptions{Reset: args[0] == "reset"}
+	flags := flag.NewFlagSet("config "+args[0], flag.ContinueOnError)
+	flags.SetOutput(out)
+	flags.StringVar(&o.ConfigPath, "config", sharedconfig.DefaultPath, "protected configuration path")
+	flags.StringVar(&o.DataDir, "data-dir", "", "private data directory (default /var/lib/kube-vm; reset retains saved layout)")
+	flags.StringVar(&o.RuntimeDir, "runtime-dir", "", "private runtime directory (default /run/kube-vm; reset retains saved layout)")
+	flags.BoolVar(&o.Force, "force", false, "confirm reset of API tokens, TLS and configuration; never delete VM data or signing keys")
+	if err := flags.Parse(args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected configuration arguments")
+	}
+	if err := sharedconfig.Bootstrap(o); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "Configuration ready:", o.ConfigPath, "(restart services; trust the generated localhost certificate explicitly)")
+	return nil
+}
+
+func configureOptions(flags *flag.FlagSet, path string, opts *kubevm.Options) error {
+	explicit := make(map[string]bool)
+	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	cfg, err := sharedconfig.Load(path, explicit["config"], false)
+	if err != nil {
+		return err
+	}
+	if err := sharedconfig.Apply(func(name string) bool { return explicit[name] }, flags.Set, cfg.VMFlags()); err != nil {
+		return err
+	}
+	opts.LegacyImageDir = ""
+	if !explicit["image-dir"] {
+		_, opts.LegacyImageDir = cfg.ImageDirectories()
+	}
+	opts.BuilderSocket = cfg.Builder.ProxySocket(protocol.DefaultSocket)
+	return nil
 }
 
 type flagStrings []string

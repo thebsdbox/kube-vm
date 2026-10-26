@@ -13,10 +13,12 @@ kube-vm is a Linux KVM-based VM runner written in Go. It supports:
 
 - Linux amd64 host
 - `/dev/kvm` available
-- Go 1.24+
+- Go 1.26+
 - for TAP networking: permissions to create/use TAP interfaces
 - for NAT networking: `ip` and `iptables` available on host
-- for `build-disk`: Docker + loop mount permissions (`sudo`)
+- for image building: a separately operated `kube-vm-builder` daemon with a
+  supported, patched Docker Engine, `mkfs.ext4`, `e2fsck`, and loop mount
+  permissions (normally run explicitly as root; never setuid or automatic sudo)
 
 ## Build
 
@@ -26,14 +28,15 @@ make build
 
 This creates:
 
-- `./kube-vm`
-- `./kube-vmctl`
+- `./bin/kube-vm`
+- `./bin/kube-vmctl` (not setuid)
 
 ## Make Targets
 
 - `make build`: build daemon and client
 - `make build-vm`: build `kube-vm`
 - `make build-client`: build `kube-vmctl`
+- `make build-builder`: build the separate `bin/kube-vm-builder` binary
 - `make clean`: remove binaries
 - `make demo`: start demo screen session from `kube-vm-screen.rc`
 - `make exit-demo`: stop demo screen session
@@ -44,13 +47,350 @@ This creates:
 - `DOCKER_TAG` required
 - `DOCKERFILE` optional (if set, image is built first)
 - `DISK_IMG` default `kube-vm-disk.img`
-- `MOUNT_DIR` default `/mnt`
+- `DISK_DIR` default `disks` (a **client-local download directory**)
+- `DISK_SIZE` default `2500M`
+- `BUILDER_SOCKET` default `/run/kube-vm-builder.sock`
+- `MOUNT_DIR` / `--mount-dir` are now rejected: mounts belong to the builder,
+  not to the client. No client-controlled host path is sent to the builder.
 
 Example:
 
 ```sh
 make build-disk DOCKER_TAG=my-rootfs DOCKERFILE=./Dockerfile DISK_IMG=guest.img
 ```
+
+### Shared configuration and coordinated startup
+
+Initialize a protected installation without manually creating credentials:
+
+```sh
+sudo kube-vm config init
+# Stop both services before replacing their configuration and credentials:
+sudo systemctl stop kube-vm.target
+sudo kube-vm config reset --force
+sudo systemctl start kube-vm.target
+```
+
+`init` refuses existing configuration or signing keys. It creates mode `0700`
+directories, a mode `0600` configuration, independent 256-bit VM/builder API
+tokens, an Ed25519 image signing identity in `/etc/kube-vm/keys/image.key`
+and `image.pub`, and a one-year self-signed ECDSA P-256 localhost TLS certificate/key.
+The configuration contains key **paths**, not private-key material. Both services
+use the generated certificate for HTTPS on `https://127.0.0.1:9090` and
+`https://127.0.0.1:9091`; SANs include `localhost`, `127.0.0.1`, and `::1`.
+Trust that certificate explicitly in your browser or use `curl --cacert PATH`
+(the `kube_vm.tls_cert` path); do not disable certificate verification. Obtain
+the relevant API token locally from the protected configuration, not logs.
+Replace the pair with operator-issued certificates valid for the actual hostname
+or IP used by remote clients, not the wildcard bind address `0.0.0.0` or `::`.
+Both `tls_cert` and `tls_key` must be configured together; omitting both retains
+legacy HTTP. CLI `--tls-cert` / `--tls-key` override the respective fields.
+
+Upgrading does not replace existing Ed25519 TLS files. If a client reports
+`tls: peer doesn't support any of the certificate's signature algorithms`, use
+the stop/reset/start sequence above to generate ECDSA P-256 TLS credentials.
+**`config reset --force` also rotates both API tokens and resets configuration**;
+update API clients and reapply any custom settings. Image signing remains Ed25519,
+and signing keys and stored data are retained. Alternatively, stop both services
+and configure an operator-issued compatible certificate/key using `kube_vm.tls_cert`
+and `kube_vm.tls_key`, plus `builder.tls_cert` and `builder.tls_key`, then start
+both services; this avoids rotating tokens. Self-signed certificate trust and
+hostname/IP validation for LAN access are separate issues: the generated
+certificate must still be trusted and only covers the localhost SANs listed above.
+
+The generated layout uses `/var/lib/kube-vm/{vms,snapshots,base-disks,builder}`,
+`/run/kube-vm/control.sock`, and `/run/kube-vm-builder/builder.sock`. VM disks
+and `saved-configs.json` use `kube_vm.vm_dir` (saved configs remain beside the
+control socket when no VM directory is configured); base-image discovery and selection use
+`kube_vm.image_dir`; relative snapshot save/restore/boot paths are resolved
+under `kube_vm.snapshot_dir` (parent traversal is rejected). Absolute snapshot
+paths remain explicit overrides. These optional fields also have `--vm-dir`,
+`--image-dir`, and `--snapshot-dir` overrides; absent fields retain the old
+defaults and `KUBE_VM_VM_DIR` / `KUBE_VM_BASE_DISK_DIR` behavior. The builder also
+uses `kube_vm.image_dir` for completed disks (default
+`/var/lib/kube-vm/base-disks` without configuration); `kube-vm-builder serve
+--image-dir /absolute/path` overrides it. Keep both daemons pointed at the same
+directory. Its private `builder.work_dir` contains only jobs, not new completed
+outputs. Successful builds appear in the VM BaseDisks dropdown on returning to
+the VM page; signing `.manifest`/`.sig` sidecars and nonregular files are excluded.
+The dropdown refreshes when the connection token changes, the New VM form opens,
+or an open form regains focus. Lookup errors appear below Base disk; check the
+token and access to the reported image directory rather than resetting config.
+Initialization does not enforce image-signature policy.
+
+Older generated configurations containing both `layout.data_dir` and
+`kube_vm.image_dir` equal to that data directory's `images` subdirectory are
+recognized automatically: new builds and primary discovery use `base-disks`,
+while VM discovery/selection also retains that layout's old `images` directory.
+Restart both upgraded services; **no config reset or token rotation is needed**.
+Custom image paths (including `images` without managed layout metadata) and
+explicit `--image-dir` overrides are honored without adding fallback directories.
+No existing files are moved, deleted, overwritten, or automatically imported
+into builder-session ownership. Old `builder.work_dir/artifacts` outputs remain
+untouched; operators may verify and copy them and their sidecars into the shared
+base-disk directory offline, using new names if necessary. Before resetting an
+old layout or changing its image path, migrate any needed old `images` files
+offline; the legacy fallback applies only to recognized old generated configs.
+
+For an unprivileged, separate layout, use clean absolute paths under directories
+you own (never shared writable or symlinked directories):
+
+```sh
+kube-vm config init --config "$HOME/kube-vm/etc/config.json" \
+  --data-dir "$HOME/kube-vm/data" --runtime-dir "$HOME/kube-vm/run"
+```
+
+The builder runtime directory is `--runtime-dir` plus `-builder`; custom service
+units must recreate both runtime directories with mode `0700` after reboot.
+Existing private layout directories must already have mode `0700`. Setuid/setgid
+initialization is always rejected; normal `sudo` root execution is supported.
+`reset --force` retains a managed configuration's saved layout and refuses
+relocation or a changed signing-key path.
+It atomically replaces configuration, renews tokens and TLS, and writes a `0600`
+`config.json.backup-*`. **VM disks, snapshots, images, builder artifacts and
+signing keys are never deleted or rotated.** Old TLS files and backups are kept
+for recovery and may be removed manually once no service uses them. Renew TLS
+before expiry; reset requires re-trusting the new certificate and updating API
+clients. Recovery of malformed/manual configuration additionally requires
+explicit `--data-dir` and `--runtime-dir`, a protected existing configuration,
+and the existing valid `0600` signing pair at the fixed `keys/image.key` and
+`keys/image.pub` paths. Recovery never guesses paths from corrupt JSON and
+never creates a replacement signing identity.
+
+All three binaries accept `--config /etc/kube-vm/config.json` (also after
+`kube-vm start`, `run`, or `boot`). An absent default file preserves the old
+defaults; an explicit file must exist. Configuration is bounded to 64 KiB and
+rejects unknown fields, trailing JSON, symlinks, and nonregular files. It must
+be mode `0600`, owned by the effective user or root, with nonsymlink,
+operator/root-owned ancestors that are not group/world writable. Shared
+temporary directories are intentionally unsupported. Setuid/setgid execution
+permits only the fixed system path, with root ownership throughout.
+
+Example (replace the token placeholders with independent random tokens of at
+least 32 characters; these are not usable credentials):
+
+```json
+{
+  "kube_vm": {
+    "server": true,
+    "socket": "/run/kube-vm/control.sock",
+    "web_host": "127.0.0.1",
+    "web_port": 9090,
+    "image_dir": "/var/lib/kube-vm/base-disks",
+    "web_token": "<random VM API token>"
+  },
+  "builder": {
+    "enabled": true,
+    "socket": "/run/kube-vm-builder/builder.sock",
+    "http": "127.0.0.1:9091",
+    "token": "<independent random builder API token>",
+    "work_dir": "/var/lib/kube-vm-builder",
+    "signing_key": "/var/lib/kube-vm-builder/image.key",
+    "max_size": "64G"
+  }
+}
+```
+
+All fields are optional; explicit empty strings, `false`, and `0` are retained.
+CLI flags override configuration. For builder HTTP authentication the order is
+`--token`, `KUBEVM_BUILDER_TOKEN` (including an explicitly empty value), config,
+then the empty default. Disable builder TCP with `"http": ""`. Builder TCP accepts
+literal IP addresses only; non-loopback addresses require HTTPS. Use explicit
+`0.0.0.0:9091` or `[::]:9091` for wildcard binding, not an empty host.
+Keys are **file paths**, never private-key contents. Provision
+an Ed25519 key with `local-image keygen` as described below, or use the builder
+key-generation API once `signing_key` is configured.
+
+`kubevmctl` and builder socket commands discover sockets from the shared file;
+explicit `--socket` / `--builder-socket` take precedence. An unprivileged client
+may skip an inaccessible, verified root-only default file; it must then use
+the default socket, an explicit socket flag, or an explicit user-owned `0600`
+configuration containing just socket settings. Malformed or unsafe files are
+not silently ignored. Clients never send configured tokens or private keys
+over the Unix socket.
+
+With `builder.enabled: true` (or an explicitly configured builder socket),
+the VM server proxies `POST /api/v1/builder/api/operate` and
+`GET /api/v1/builder/api/artifacts/NAME` to that fixed Unix socket. Use the
+**VM** web token for these requests. NDJSON build logs stream unchanged;
+downloads preserve the builder response. The builder's TCP token is neither
+needed nor forwarded over the private socket. All proxy endpoints require
+VM authentication and same-origin requests; with an empty VM token or
+`builder.enabled: false`, the proxy is disabled. Without any builder settings,
+integration remains disabled. In the VM web UI, enter your VM token in
+**Connection**, then choose **Image builder** to open `/builder/` on the same
+origin. No second token entry is needed: build, sign, streaming logs, cancellation,
+and downloads use the existing VM token, never a token in a URL. The navigation
+is disabled until integration is configured and a VM token is entered.
+Both workspaces share the light/dark appearance preference. The public page and
+assets contain no credentials; all builder API operations still require explicit
+VM authentication. The builder daemon must be running and its Unix socket
+accessible to the VM service; an unavailable daemon returns an error.
+The separate standalone builder UI stays at port 9091 and still requires its
+independent builder token.
+Both builder UIs include selectable Dockerfile presets from `/Dockerfiles`,
+embedded at compile time with no runtime file dependency. Selecting a preset
+populates the Dockerfile editor; edits are submitted with the build. Choose
+**Custom / Existing Docker image** to keep editing, or clear the editor to export
+an existing image. Embedded copies in `kube-vm-builder/pkg/frontend/Dockerfiles`
+must remain byte-identical to the root examples (checked by tests).
+The Ubuntu example includes the demo login **ubuntu/ubuntu** and passwordless
+sudo; change these before deployment. Build it with tag **ubuntu:systemd**
+before using the Kubernetes preset, which depends on that base image.
+The proxy does not enforce VM image signature verification.
+
+Install and start both services together:
+
+```sh
+make build build-builder
+sudo install -m 0755 bin/kube-vm bin/kube-vmctl bin/kube-vm-builder /usr/local/bin/
+sudo kube-vm config init
+sudo install -m 0644 deploy/systemd/kube-vm.* deploy/systemd/kube-vm-builder.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kube-vm.target
+```
+
+The units create private runtime directories and the generated builder's persistent
+workspace. Use the generated paths when installing these units; for custom paths,
+provision equally protected directories yourself. Each service also runs
+independently (`systemctl start kube-vm-builder.service` or `kube-vm.service`);
+stopping/restarting the VM does not stop/restart the builder. Stopping the target
+stops both. Docker and host image tools must already be installed/running.
+No privileged subprocess launcher is added to the VM. Changes require a service
+restart. `make demo` builds both binaries and launches both under screen using
+the same configuration, with no embedded password; provision its directories
+first and do not run it alongside the services.
+
+### Standalone image builder and signer
+
+`kube-vm-builder/` is an independent Go module staged here for extraction into
+the separate **kube-vm-builder** repository. It has no imports from kube-vm.
+The root module uses a local `replace` only to share its socket client/protocol;
+the VM runner and `kube-vmctl` no longer import Docker or image-build code.
+`make build` does not build or launch the builder.
+
+Build it with `make build-builder`, or independently:
+
+```sh
+cd kube-vm-builder
+go build -o ../bin/kube-vm-builder ./cmd/kube-vm-builder
+```
+
+Operator setup (use an owner-only directory whose parents are not
+group/world-writable):
+
+```sh
+# Offline operator operation; creates new files only, never overwrites keys.
+bin/kube-vm-builder local-image keygen \
+  --private-key /secure/image.key --public-key /secure/image.key.pub
+
+# Run explicitly with Docker + loop-mount privileges. Never install setuid.
+# Supply a secret, randomly generated token of at least 32 characters through
+# the environment; don't put tokens in URLs, Dockerfiles, or shell history.
+export KUBEVM_BUILDER_TOKEN
+bin/kube-vm-builder serve --signing-key /secure/image.key \
+  --work-dir /var/lib/kube-vm-builder --image-dir /var/lib/kube-vm/base-disks \
+  --socket /run/kube-vm-builder.sock
+```
+
+The UI is at **http://127.0.0.1:9091**. Paste the token into its password field,
+edit/paste a Dockerfile, select a tag, artifact name and disk size, and optionally
+sign the completed image. Docker and ext4 command output streams live, with
+explicit terminal success/error events. Download the disk and detached sidecars
+using the result buttons. The standalone page keeps its builder token only in
+memory; the integrated page reuses the VM UI's existing origin-local token storage.
+Neither page stores signing keys;
+private signing keys never enter API requests, responses, or the browser.
+Use the CLI for large image downloads (the browser assembles a download Blob
+in memory). No relative `COPY`/`ADD` files or build-context directory are uploaded:
+only Dockerfile contents are sent. Such Dockerfiles must be context-free;
+network `ADD` sources and `RUN` commands remain Docker operations. An empty
+Dockerfile exports an existing daemon-local image. Base images must already
+be available to Docker, or be resolved during a Dockerfile build.
+
+```sh
+bin/kube-vm-builder --builder-socket /run/kube-vm-builder.sock build-disk \
+  --tag guest:latest --dockerfile ./Dockerfile --disk-image guest.img --sign
+
+# kube-vmctl is a handoff client, not a local privileged builder.
+bin/kube-vmctl --builder-socket /run/kube-vm-builder.sock build-disk \
+  --tag guest:latest --dockerfile - --disk-image second.img < Dockerfile
+bin/kube-vmctl --builder-socket /run/kube-vm-builder.sock image sign second.img
+bin/kube-vmctl image download second.img.manifest
+bin/kube-vmctl image download second.img.sig
+
+# Optional: generate the single operator-configured daemon key if absent.
+# No key paths are accepted from clients; only its public hex value is returned.
+bin/kube-vmctl image keygen
+
+# Explicit offline signing / verification, without any VM policy change:
+bin/kube-vm-builder local-image sign ./guest.img --key /secure/image.key
+bin/kube-vm-builder local-image verify ./guest.img \
+  --public-key /secure/image.key.pub
+```
+
+`--socket` remains the **VM** socket in `kube-vmctl`; `--builder-socket` is
+independent. Builder commands refuse elevated setuid/setgid clients; rebuild old
+setuid `kube-vmctl` installations before using them. Client Dockerfile paths are
+read locally; `--disk-dir` is used locally only. Existing downloads, artifacts,
+keys, and sidecars are never overwritten.
+
+The service is privileged host access, not a multi-tenant sandbox. Treat token
+holders and Unix-socket users as trusted host administrators; Dockerfiles can
+execute arbitrary build commands and contact networks. The builder defaults to
+`127.0.0.1:9091`; plaintext HTTP is allowed only on loopback. Non-loopback binding
+(including `serve --http=0.0.0.0:9091`) requires HTTPS via `--tls-cert` and
+`--tls-key` or the protected configuration generated by `kube-vm config init`.
+All TCP bindings **refuse startup without a token of at least 32 random
+characters**, even with HTTPS or on localhost. Disable TCP with
+`serve --http=''` for socket-only operation. The Unix socket is `0600`, and a
+pre-existing socket/path is never blindly unlinked. Use HTTPS with a certificate
+valid for the remote hostname/IP, a trusted TLS proxy, or an SSH tunnel for remote
+administration; don't expose the plaintext HTTP port. Generated bootstrap
+certificates cover localhost only, not remote addresses.
+All API routes (including downloads) require bearer auth on TCP and reject
+cross-origin requests. Use a supported patched Docker **Engine**: the retained
+v24 SDK dependency is client-only, not an embedded Docker daemon; old Engine
+authorization/archive vulnerabilities are not fixed by this extraction.
+
+The same API is available over HTTP and the Unix socket:
+`POST /api/operate` accepts `{"action":"build","name":"guest.img","tag":"guest:latest","size":"2500M","dockerfile":"FROM ubuntu:24.04\n","sign":true}`.
+Actions `sign` (with `name`) and `keygen` use only the preconfigured daemon key.
+Responses stream NDJSON `log` events followed by exactly one `result` or `error`;
+clients must check the terminal event, not just HTTP status.
+`GET /api/artifacts/NAME` downloads an owned disk or sidecar. On TCP, use the
+standard HTTP bearer-token authentication header. Socket access
+is authorized by filesystem permissions.
+
+The daemon owns a `0700` workspace and per-job subdirectories, serializes
+build/sign/keygen operations, limits requests to 1 MiB and streamed logs to
+4 MiB, and caps disk sizes at `--max-size` (default `64G`, minimum `16M`).
+Completed disks and detached sidecars are published exclusively into the
+operator-configured shared image directory, outside the job workspace. New image
+directories are `0700`; existing root/daemon-owned `0755` directories are allowed,
+but symlinks and group/world-writable ancestors are rejected. Published files
+are `0600`; run the VM daemon under an identity able to read them. Sidecars are
+published before the disk, so incomplete builds/copies never become selectable.
+Cross-filesystem publication stages a full logical copy privately before atomic,
+no-overwrite publication; allow enough free space for nonsparse copies.
+At most 32 job/session-output entries are accepted (signed sidecars also consume
+entries); unrelated preexisting base disks do not consume this limit.
+Operations time out after 30 minutes; cancellation kills disk
+commands and cancels Docker requests. Unmount/fsck failures prevent signing;
+`e2fsck` exit status 1 is corrected success, while status 2 fails.
+Failed workspaces are deliberately retained, because recursively deleting a
+still-mounted rootfs is unsafe. An operator must inspect/unmount them before
+cleanup. Completed artifacts persist but API download/sign ownership is limited
+to artifacts built during the **current server session**; after restart, archive
+or remove old outputs offline before reusing names. No remote deletion, arbitrary
+path signing, or VM runtime verification policy is exposed.
+
+Signing reuses **PR #9's exact format**: hex Ed25519 key files (64-byte private,
+32-byte public), a 60-byte `.manifest` (16-byte magic, little-endian version 1
+and logical image length, then SHA-256), and a raw 64-byte detached `.sig`.
+The digest covers the entire logical disk, including sparse zero regions.
+**Runtime verification/enforcement remains in unmerged PR #9**; building or
+signing here does not make the current kube-vm runtime enforce signatures.
 
 ## Running kube-vm Directly
 

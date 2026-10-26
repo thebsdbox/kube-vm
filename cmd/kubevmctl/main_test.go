@@ -195,8 +195,11 @@ func TestBuildDiskCmdDefaultsMatchMakeTarget(t *testing.T) {
 	if got := flags.Lookup("disk-size").DefValue; got != "2500M" {
 		t.Fatalf("--disk-size default = %q, want %q", got, "2500M")
 	}
-	if got := flags.Lookup("mount-dir").DefValue; got != "/mnt" {
-		t.Fatalf("--mount-dir default = %q, want %q", got, "/mnt")
+	if got := flags.Lookup("mount-dir").DefValue; got != "" {
+		t.Fatalf("--mount-dir default = %q, want empty (daemon-owned workspace)", got)
+	}
+	if got := flags.Lookup("disk-dir").DefValue; got != "disks" {
+		t.Fatalf("--disk-dir default = %q, want client-local disks", got)
 	}
 }
 

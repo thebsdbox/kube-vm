@@ -6,13 +6,48 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	sharedconfig "kube-vm-builder/pkg/config"
 )
 
-const DefaultBaseDiskDir = "/var/lib/kube-vm/base-disks"
+const DefaultBaseDiskDir = sharedconfig.DefaultImageDir
 
 const defaultVMDiskDir = "/var/lib/kube-vm/vms"
 
+var configuredStorage struct{ vm, images, snapshots, legacyImages string }
+
+// ConfigureStorage is called once at daemon startup, before any VM operations.
+// Empty fields retain the legacy environment and directory behavior.
+func ConfigureStorage(vms, images, snapshots string, legacyImages ...string) error {
+	legacy := ""
+	if len(legacyImages) > 0 {
+		legacy = legacyImages[0]
+	}
+	for _, p := range []string{vms, images, snapshots, legacy} {
+		if p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p) {
+			return fmt.Errorf("storage directories must be clean absolute paths")
+		}
+	}
+	configuredStorage.vm, configuredStorage.images, configuredStorage.snapshots = vms, images, snapshots
+	configuredStorage.legacyImages = legacy
+	return nil
+}
+
+func ResolveSnapshotPath(path string) (string, error) {
+	if path == "" || filepath.IsAbs(path) || configuredStorage.snapshots == "" {
+		return path, nil
+	}
+	clean := filepath.Clean(path)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("relative snapshot path escapes configured directory")
+	}
+	return filepath.Join(configuredStorage.snapshots, clean), nil
+}
+
 func effectiveBaseDiskDir() string {
+	if configuredStorage.images != "" {
+		return configuredStorage.images
+	}
 	if dir := strings.TrimSpace(os.Getenv("KUBE_VM_BASE_DISK_DIR")); dir != "" {
 		return dir
 	}
@@ -20,6 +55,9 @@ func effectiveBaseDiskDir() string {
 }
 
 func effectiveVMDiskDir() string {
+	if configuredStorage.vm != "" {
+		return configuredStorage.vm
+	}
 	if dir := strings.TrimSpace(os.Getenv("KUBE_VM_VM_DIR")); dir != "" {
 		return dir
 	}
@@ -28,18 +66,37 @@ func effectiveVMDiskDir() string {
 
 func ListBaseDisks(dir string) ([]string, error) {
 	if strings.TrimSpace(dir) == "" {
-		dir = effectiveBaseDiskDir()
+		var out []string
+		for _, directory := range []string{effectiveBaseDiskDir(), configuredStorage.legacyImages} {
+			if directory == "" {
+				continue
+			}
+			disks, err := ListBaseDisks(directory)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, disks...)
+		}
+		sort.Strings(out)
+		return out, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, fmt.Errorf("read base disk directory %q: %w", dir, err)
 	}
 	out := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if strings.HasSuffix(entry.Name(), ".manifest") || strings.HasSuffix(entry.Name(), ".sig") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, fmt.Errorf("inspect base disk %q: %w", filepath.Join(dir, entry.Name()), err)
+		}
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
@@ -60,12 +117,14 @@ func ResolveBaseDisk(baseDisk string) (string, error) {
 	clean := filepath.Clean(baseDisk)
 	baseDir := filepath.Clean(effectiveBaseDiskDir())
 	if filepath.IsAbs(clean) {
-		if clean == baseDir || strings.HasPrefix(clean, baseDir+string(os.PathSeparator)) {
-			return clean, nil
+		for _, dir := range []string{baseDir, configuredStorage.legacyImages} {
+			if dir != "" && strings.HasPrefix(clean, dir+string(os.PathSeparator)) {
+				return clean, nil
+			}
 		}
 		return "", fmt.Errorf("base disk %q must live under %s", baseDisk, effectiveBaseDiskDir())
 	}
-	entries, err := ListBaseDisks(effectiveBaseDiskDir())
+	entries, err := ListBaseDisks("")
 	if err != nil {
 		return "", err
 	}
