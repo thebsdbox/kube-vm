@@ -227,6 +227,20 @@ const frontendHTML = `<!doctype html>
 			</div>
 		</details>
 
+		<details class="panel" id="port-panel">
+			<summary><div><strong>Guest web port</strong><small>Browse an HTTP service on a running NAT VM (session expires after 15 minutes).</small></div></summary>
+			<div class="content">
+				<div class="actions">
+					<label for="port-uid">Machine ID</label><input id="port-uid" placeholder="Select a VM" />
+					<label for="port-number">TCP port</label><input id="port-number" type="number" min="1" max="65535" value="80" />
+					<button class="primary" type="button" id="port-open">Connect</button>
+					<button class="ghost" type="button" id="port-close">Disconnect</button>
+				</div>
+				<div class="status" id="port-status" role="status"></div>
+				<iframe id="port-frame" title="Guest web service" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" style="width:100%;height:600px;border:1px solid var(--line);border-radius:10px;" hidden></iframe>
+			</div>
+		</details>
+
 		<details class="panel" id="statistics-panel">
 			<summary><div><strong>Statistics explorer</strong><small>Server health, VM resources, network traffic, storage I/O, and historical graphs</small></div></summary>
 			<div class="content">
@@ -1078,6 +1092,7 @@ const frontendHTML = `<!doctype html>
         opts.headers['Authorization'] = 'Bearer ' + value;
         opts.headers['X-Auth-Token'] = value;
       }
+
       const res = await fetch(path, opts);
       const body = await res.json();
       if (!res.ok || !body.ok) {
@@ -1085,6 +1100,34 @@ const frontendHTML = `<!doctype html>
       }
       return body;
     }
+
+		let portSession = '';
+		async function closePort() {
+			const id = portSession;
+			portSession = '';
+			const frame = document.getElementById('port-frame');
+			frame.removeAttribute('src');
+			frame.hidden = true;
+			if (id) await api('/api/v1/vms/port?id=' + encodeURIComponent(id), {method: 'DELETE'});
+			document.getElementById('port-status').textContent = 'Disconnected';
+		}
+		async function openPort() {
+			const uid = document.getElementById('port-uid').value.trim();
+			const port = document.getElementById('port-number').value.trim();
+			if (!uid || !/^[0-9]+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+				throw new Error('Select a VM and enter a TCP port from 1 to 65535.');
+			}
+			await closePort();
+			const result = await api('/api/v1/vms/port?uid=' + encodeURIComponent(uid) + '&port=' + encodeURIComponent(port), {method: 'POST'});
+			portSession = result.url.split('/')[2];
+			const frame = document.getElementById('port-frame');
+			frame.src = result.url;
+			frame.hidden = false;
+			document.getElementById('port-status').textContent = 'Connected to ' + uid + ':' + port + ' (HTTP)';
+			revealPanel('port-panel');
+		}
+		document.getElementById('port-open').addEventListener('click', () => openPort().catch(err => document.getElementById('port-status').textContent = err.message));
+		document.getElementById('port-close').addEventListener('click', () => closePort().catch(err => document.getElementById('port-status').textContent = err.message));
 
     function fmtUptime(sec) {
       const s = Number(sec || 0);
@@ -1611,6 +1654,13 @@ const frontendHTML = `<!doctype html>
 				card.appendChild(traffic);
 			}
 			button(actions, 'Console', 'console', () => { consoleUID.value = vm.uid; return openConsole(); }, 'primary');
+			if (vm.nat_guest_ip && vm.state === 'running') {
+				button(actions, 'Web port', 'port', () => {
+					document.getElementById('port-uid').value = vm.uid;
+					revealPanel('port-panel');
+					document.getElementById('port-number').focus();
+				});
+			}
 			button(actions, 'Statistics', 'statistics', () => openVMStatistics(vm.uid));
 			card.appendChild(actions);
 			const more = uiElement('details', 'vm-more');

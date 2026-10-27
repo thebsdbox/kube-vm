@@ -40,6 +40,7 @@ type Service struct {
 	SaveConfig          func(item map[string]any) (map[string]any, error)
 	DeleteConfig        func(id string) error
 	ConsoleSocket       func(uid string) (string, error)
+	GuestIP             func(uid string) (string, error)
 }
 
 // Serve runs the web frontend and API on addr.
@@ -72,6 +73,8 @@ func Serve(ctx context.Context, addr string, svc Service, token string) error {
 
 func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	mux := http.NewServeMux()
+	ports := newPortSessions(svc.GuestIP)
+	mux.Handle("/vm-port/", ports)
 	mux.Handle("/api/v1/builder/", builderHandler(svc.BuilderSocket, token))
 	builderUI := builderUIHandler(svc.BuilderSocket, token)
 	mux.Handle("/builder", builderUI)
@@ -100,6 +103,7 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 					fmt.Fprintf(os.Stderr, "kube-vm: webui panic: %v\n%s", rv, debug.Stack())
 					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "internal server error"})
 				}
+
 			}()
 			if token != "" && !authorized(r, token) && !consoleReadOnlyPollRequest(r) {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
@@ -109,6 +113,7 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 	}
 
+	mux.HandleFunc("/api/v1/vms/port", api(ports.manage))
 	mux.HandleFunc("/api/v1/vms", api(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})

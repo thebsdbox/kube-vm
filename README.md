@@ -1064,6 +1064,7 @@ Web features:
 - daemon stats
 - per-VM host metrics (`host_cpu_pct`, `host_cpu_sec`, `host_mem_bytes`)
 - web console attach/input/close
+- browse an HTTP service on a running NAT VM via **Web port** (enter its TCP port); the isolated browser session expires after 15 minutes or on disconnect. The guest service must listen on its guest IP, not only localhost. Use HTTPS for the web UI when exposing it remotely. Dynamically constructed root-relative URLs and authentication cookies are not supported by the isolated proxy.
 
 Auth accepted by API when `-web-token` is set:
 
@@ -1081,6 +1082,7 @@ Auth accepted by API when `-web-token` is set:
 - `GET /api/v1/console/poll?id=<session_id>`
 - `POST /api/v1/console/input?id=<session_id>`
 - `POST /api/v1/console/close?id=<session_id>`
+- `POST /api/v1/vms/port?uid=<uid>&port=<tcp_port>` creates a short-lived guest HTTP proxy URL; `DELETE /api/v1/vms/port?id=<session_id>` revokes it. The URL is a capability: treat it as private.
 
 ## Notes
 

@@ -185,6 +185,16 @@ func Run(ctx context.Context, opts Options) error {
 				SaveConfig:          server.saveConfig,
 				DeleteConfig:        server.deleteConfig,
 				ConsoleSocket:       server.consoleSocket,
+				GuestIP: func(uid string) (string, error) {
+					vm, err := server.Examine(uid)
+					if err != nil {
+						return "", err
+					}
+					if !vm.NAT || vm.NATGuestIP == "" || vm.State != "running" {
+						return "", fmt.Errorf("VM %q needs a running NAT guest address for browser port access", uid)
+					}
+					return vm.NATGuestIP, nil
+				},
 			}
 			if err := webui.Serve(ctx, addr, svc, opts.WebToken); err != nil {
 				fmt.Fprintf(os.Stderr, "kube-vm: web frontend: %v\n", err)
