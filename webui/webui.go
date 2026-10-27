@@ -17,12 +17,14 @@ import (
 
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm/control"
+	"kube-vm/switchclient"
 )
 
 // Service provides the VM operations used by the web UI.
 type Service struct {
 	TLSCert, TLSKey     string
 	BuilderSocket       string
+	RegisterSwitch      func(uid, mac string) (switchclient.Port, error)
 	Start               func(uid string, payload map[string]any) (string, error)
 	Stop                func(uid string) error
 	Pause               func(uid string) error
@@ -85,7 +87,8 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, strings.Replace(frontendHTML, "__BUILDER_ENABLED__", strconv.FormatBool(builderEnabled(svc.BuilderSocket, token)), 1))
+		html := strings.Replace(frontendHTML, "__BUILDER_ENABLED__", strconv.FormatBool(builderEnabled(svc.BuilderSocket, token)), 1)
+		_, _ = io.WriteString(w, strings.Replace(html, "__SWITCH_ENABLED__", strconv.FormatBool(svc.RegisterSwitch != nil && token != ""), 1))
 	})
 	mux.HandleFunc("/console", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/console" {
@@ -242,6 +245,38 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 		fmt.Fprintf(os.Stderr, "kube-vm: webui: start accepted remote=%s uid=%q started=%q\n", r.RemoteAddr, uid, started)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": started})
+	}))
+
+	mux.HandleFunc("/api/v1/vms/switch/register", api(func(w http.ResponseWriter, r *http.Request) {
+		if token == "" {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "switch registration requires a configured web token"})
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			return
+		}
+		if svc.RegisterSwitch == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "switch registration is not available"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var input struct {
+			UID string `json:"uid"`
+			MAC string `json:"mac"`
+		}
+		if err := decoder.Decode(&input); err != nil || decoder.Decode(new(any)) != io.EOF || input.UID == "" || input.MAC == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "expected a single JSON object with uid and guest mac"})
+			return
+		}
+		port, err := svc.RegisterSwitch(input.UID, input.MAC)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "port": port})
 	}))
 
 	mux.HandleFunc("/api/v1/vms/stop", api(func(w http.ResponseWriter, r *http.Request) {

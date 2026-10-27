@@ -24,6 +24,7 @@ import (
 	"kube-vm/control"
 	"kube-vm/hoststats"
 	"kube-vm/pkg/diskimage"
+	"kube-vm/switchclient"
 	"kube-vm/virtio"
 	"kube-vm/vmconfig"
 	"kube-vm/vmm"
@@ -58,6 +59,7 @@ type Options struct {
 	BlockSpecs        []string
 	SnapshotPath      string
 	BuilderSocket     string
+	SwitchSocket      string
 	TLSCert           string
 	TLSKey            string
 	VMDir             string
@@ -124,10 +126,11 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	server := &vmServer{
-		ctx:         ctx,
-		socketPath:  opts.SocketPath,
-		configsPath: savedConfigsPath(opts),
-		startedAt:   time.Now(),
+		ctx:          ctx,
+		socketPath:   opts.SocketPath,
+		switchSocket: opts.SwitchSocket,
+		configsPath:  savedConfigsPath(opts),
+		startedAt:    time.Now(),
 	}
 	go func() {
 		if err := control.Serve(ctx, opts.SocketPath, server); err != nil {
@@ -195,6 +198,9 @@ func Run(ctx context.Context, opts Options) error {
 					}
 					return vm.NATGuestIP, nil
 				},
+			}
+			if opts.SwitchSocket != "" && opts.WebToken != "" {
+				svc.RegisterSwitch = server.RegisterSwitch
 			}
 			if err := webui.Serve(ctx, addr, svc, opts.WebToken); err != nil {
 				fmt.Fprintf(os.Stderr, "kube-vm: web frontend: %v\n", err)
@@ -274,6 +280,7 @@ type vmServer struct {
 	mu            sync.Mutex
 	ctx           context.Context
 	socketPath    string
+	switchSocket  string
 	configsPath   string
 	startedAt     time.Time
 	defaultStart  map[string]any
@@ -377,6 +384,34 @@ func (s *vmServer) Examine(uid string) (control.VMDetails, error) {
 		return control.VMDetails{}, errors.New("vm: instance is not running")
 	}
 	return vmDetailsFromSnapshot(vm.snapshot(time.Now())), nil
+}
+
+func (s *vmServer) RegisterSwitch(uid, mac string) (switchclient.Port, error) {
+	if s.switchSocket == "" {
+		return switchclient.Port{}, errors.New("vm: switch socket is not configured")
+	}
+	if uid == "" || len(uid)+len(".eth0") > 64 {
+		return switchclient.Port{}, errors.New("vm: invalid switch VM uid")
+	}
+	s.mu.Lock()
+	vm := s.vms[uid]
+	s.mu.Unlock()
+	if vm == nil {
+		return switchclient.Port{}, errors.New("vm: instance is not running")
+	}
+	snap := vm.snapshot(time.Now())
+	if snap.State != "running" && snap.State != "paused" {
+		return switchclient.Port{}, errors.New("vm: instance is not running")
+	}
+	if snap.NAT || snap.Tap == "" {
+		return switchclient.Port{}, errors.New("vm: switch registration requires a TAP VM without NAT")
+	}
+	port := switchclient.Port{ID: uid + ".eth0", Interface: snap.Tap, MAC: mac}
+	registered, err := switchclient.Register(s.ctx, s.switchSocket, port)
+	if err != nil {
+		return switchclient.Port{}, fmt.Errorf("vm: register switch port: %w", err)
+	}
+	return registered, nil
 }
 
 func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {

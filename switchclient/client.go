@@ -1,0 +1,86 @@
+// Package switchclient registers VM TAP ports with kube-vm-switch over its Unix socket.
+package switchclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"regexp"
+	"time"
+)
+
+const DefaultSocket = "/run/kube-vm-switch/control.sock"
+
+var validID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+type Port struct {
+	ID        string `json:"id"`
+	Interface string `json:"interface"`
+	MAC       string `json:"mac"`
+	IfIndex   int    `json:"ifindex,omitempty"`
+}
+
+func Register(ctx context.Context, socket string, port Port) (Port, error) {
+	if socket == "" {
+		return Port{}, errors.New("switch socket is not configured")
+	}
+	if !validID.MatchString(port.ID) || port.Interface == "" || len(port.Interface) > 15 {
+		return Port{}, errors.New("switch registration requires a valid VM NIC ID and TAP interface")
+	}
+	mac, err := net.ParseMAC(port.MAC)
+	if err != nil || len(mac) != 6 || mac[0]&1 != 0 {
+		return Port{}, errors.New("switch registration requires a unicast Ethernet guest MAC")
+	}
+	port.MAC = mac.String()
+	body, err := json.Marshal(port)
+	if err != nil {
+		return Port{}, fmt.Errorf("encode switch registration: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/v1/ports", bytes.NewReader(body))
+	if err != nil {
+		return Port{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socket)
+		}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return Port{}, fmt.Errorf("switch registration: %w", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	if err != nil {
+		return Port{}, fmt.Errorf("read switch response: %w", err)
+	}
+	if len(data) > 4096 {
+		return Port{}, errors.New("switch response exceeds 4096 bytes")
+	}
+	if resp.StatusCode != http.StatusOK {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(data, &failure) != nil || failure.Error == "" {
+			failure.Error = http.StatusText(resp.StatusCode)
+		}
+		return Port{}, fmt.Errorf("switch registration: HTTP %d: %s", resp.StatusCode, failure.Error)
+	}
+	var registered Port
+	if err := json.Unmarshal(data, &registered); err != nil {
+		return Port{}, fmt.Errorf("decode switch response: %w", err)
+	}
+	if registered.ID != port.ID || registered.Interface != port.Interface || registered.MAC != port.MAC || registered.IfIndex <= 0 {
+		return Port{}, errors.New("switch returned an invalid port registration")
+	}
+	return registered, nil
+}

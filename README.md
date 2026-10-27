@@ -355,6 +355,22 @@ setuid `kube-vmctl` installations before using them. Client Dockerfile paths are
 read locally; `--disk-dir` is used locally only. Existing downloads, artifacts,
 keys, and sidecars are never overwritten.
 
+To register an already running TAP VM with a separate kube-vm-switch daemon,
+configure `"kube_vm": {"switch_socket": "/run/kube-vm-switch/control.sock"}` in
+the protected VM configuration, or start the VM daemon with
+`--switch-socket /run/kube-vm-switch/control.sock`. The empty default disables
+registration. Run `kubevmctl switch-register VM_UID --mac 02:00:00:00:01:23`
+or select **Add to switch** under a TAP VM's web UI actions and enter the
+**guest** Ethernet MAC (not the host TAP MAC). The daemon reads the running
+VM's TAP, registers `VM_UID.eth0` through the switch's Unix HTTP socket, and
+returns the switch's mapping or error. NAT and stopped VMs cannot be registered.
+The web action additionally requires a configured VM web token.
+The guest must be configured to use that MAC; kube-vm's virtio NIC does not
+assign one. Registration is explicit, not an automatic boot/restart lifecycle
+hook: after a switch restart re-register active VMs; after VM shutdown the
+switch retires the port when the TAP disappears. The switch socket must be
+accessible to the VM daemon, not to the browser or CLI user.
+
 The service is privileged host access, not a multi-tenant sandbox. Treat token
 holders and Unix-socket users as trusted host administrators; Dockerfiles can
 execute arbitrary build commands and contact networks. The builder defaults to

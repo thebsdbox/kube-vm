@@ -106,6 +106,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newExamineCmd())
 	rootCmd.AddCommand(newStatusCmd())
 	rootCmd.AddCommand(newStartCmd())
+	rootCmd.AddCommand(newSwitchRegisterCmd())
 	rootCmd.AddCommand(newPauseCmd())
 	rootCmd.AddCommand(newResumeCmd())
 	rootCmd.AddCommand(newConsoleCmd())

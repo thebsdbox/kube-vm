@@ -424,6 +424,7 @@ const frontendHTML = `<!doctype html>
 
     tokenEl.value = localStorage.getItem('kubevm_web_token') || '';
 		const builderEnabled = __BUILDER_ENABLED__;
+		const switchEnabled = __SWITCH_ENABLED__;
 		const builderButton = document.getElementById('open-builder');
 		function updateBuilderNavigation() {
 			builderButton.disabled = !builderEnabled || !tokenEl.value.trim();
@@ -1480,6 +1481,17 @@ const frontendHTML = `<!doctype html>
       await refresh();
     }
 
+    async function registerSwitchVM(uid) {
+			const mac = window.prompt('Guest Ethernet MAC for ' + uid + ' (not the host TAP MAC):');
+			if (mac === null) return;
+			statusEl.textContent = 'registering ' + uid + ' with kube-vm-switch...';
+			const result = await api('/api/v1/vms/switch/register', {
+				method: 'POST', headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({uid, mac: mac.trim()})
+			});
+			statusEl.textContent = 'registered ' + result.port.id + ' on ' + result.port.interface + ' with MAC ' + result.port.mac;
+		}
+
     async function pauseVM(uid, toDisk = false, wakeOnNetwork = false) {
       statusEl.textContent = 'pausing ' + uid + '...';
       await api('/api/v1/vms/pause?uid=' + encodeURIComponent(uid), {
@@ -1692,6 +1704,9 @@ const frontendHTML = `<!doctype html>
 			button(extra, 'Resume', 'resume', () => resumeVM(vm.uid)).disabled = vm.state !== 'paused';
 			button(extra, 'Save snapshot', 'save', () => saveVM(vm.uid));
 			button(extra, 'Restore snapshot', 'restore', () => restoreVM(vm.uid));
+			if (switchEnabled && vm.tap && !vm.nat) {
+				button(extra, 'Add to switch', 'switch-register', () => registerSwitchVM(vm.uid)).title = 'Register the TAP and guest Ethernet MAC with kube-vm-switch';
+			}
 			button(extra, 'Stop VM', 'stop', () => stopVM(vm.uid), 'danger');
 			more.appendChild(extra);
 			card.appendChild(more);

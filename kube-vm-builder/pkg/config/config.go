@@ -32,16 +32,17 @@ type Layout struct {
 }
 
 type VM struct {
-	Server      *bool   `json:"server"`
-	Socket      *string `json:"socket"`
-	WebHost     *string `json:"web_host"`
-	WebPort     *int    `json:"web_port"`
-	WebToken    *string `json:"web_token"`
-	TLSCert     *string `json:"tls_cert"`
-	TLSKey      *string `json:"tls_key"`
-	VMDir       *string `json:"vm_dir"`
-	ImageDir    *string `json:"image_dir"`
-	SnapshotDir *string `json:"snapshot_dir"`
+	Server       *bool   `json:"server"`
+	Socket       *string `json:"socket"`
+	SwitchSocket *string `json:"switch_socket"`
+	WebHost      *string `json:"web_host"`
+	WebPort      *int    `json:"web_port"`
+	WebToken     *string `json:"web_token"`
+	TLSCert      *string `json:"tls_cert"`
+	TLSKey       *string `json:"tls_key"`
+	VMDir        *string `json:"vm_dir"`
+	ImageDir     *string `json:"image_dir"`
+	SnapshotDir  *string `json:"snapshot_dir"`
 }
 
 type Builder struct {
@@ -209,7 +210,7 @@ func Apply(changed func(string) bool, set func(string, string) error, values map
 }
 
 func (v VM) Flags() map[string]any {
-	return map[string]any{"server": v.Server, "socket": v.Socket, "web-host": v.WebHost, "web-port": v.WebPort, "web-token": v.WebToken, "tls-cert": v.TLSCert, "tls-key": v.TLSKey, "vm-dir": v.VMDir, "image-dir": v.ImageDir, "snapshot-dir": v.SnapshotDir}
+	return map[string]any{"server": v.Server, "socket": v.Socket, "switch-socket": v.SwitchSocket, "web-host": v.WebHost, "web-port": v.WebPort, "web-token": v.WebToken, "tls-cert": v.TLSCert, "tls-key": v.TLSKey, "vm-dir": v.VMDir, "image-dir": v.ImageDir, "snapshot-dir": v.SnapshotDir}
 }
 
 func (b Builder) Flags() map[string]any {
