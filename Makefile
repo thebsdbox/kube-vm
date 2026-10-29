@@ -2,7 +2,8 @@ GO ?= go
 BIN ?= kube-vm
 CLIENT ?= kube-vmctl
 BUILDER ?= kube-vm-builder
-BUILDER_SOCKET ?= /run/kube-vm-builder.sock
+# Unset uses shared config, then /run/kube-vm-builder/builder.sock.
+BUILDER_SOCKET ?=
 OUTDIR ?= bin
 LDFLAGS ?=
 DOCKER_TAG ?=
@@ -47,7 +48,7 @@ build-disk: build-client
 		echo "MOUNT_DIR is no longer supported; kube-vm-builder owns its mount workspace"; \
 		exit 1; \
 	fi
-	$(OUTDIR)/$(CLIENT) --builder-socket "$(BUILDER_SOCKET)" build-disk \
+	$(OUTDIR)/$(CLIENT) $(if $(BUILDER_SOCKET),--builder-socket "$(BUILDER_SOCKET)") build-disk \
 		--tag "$(DOCKER_TAG)" --disk-dir "$(DISK_DIR)" \
 		--disk-image "$(DISK_IMG)" --disk-size "$(DISK_SIZE)" \
 		$(if $(DOCKERFILE),--dockerfile "$(DOCKERFILE)") \

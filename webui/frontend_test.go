@@ -50,7 +50,8 @@ const container = document.getElementById('provision-rows');
 let config = {base_disk: '/base.img', uid: 'test'};
 class FormData { constructor() {} entries() { return Object.entries(config); } get(key) { return config[key]; } }
 const collectFormConfig = () => normalizeConfigPayload(config);
-let skipRememberRecentOnce = false, failAPI = false;
+let skipRememberRecentOnce = false, failAPI = false, failRemember = false, failRefresh = false;
+let consoleOpened = false;
 const requests = [], remembered = [], stored = new Map();
 const localStorage = {setItem(key, value) { stored.set(key, value); }};
 const recentConfigKey = 'recent';
@@ -59,8 +60,12 @@ async function api(url, options) {
 	if (failAPI) throw new Error('rejected');
 	return {uid: 'test'};
 }
-async function refresh() {}
-function rememberRecentConfig(cfg) { remembered.push(cfg); saveRecentConfigs([{payload: cfg}]); }
+async function refresh() { if (failRefresh) throw new Error('refresh rejected'); }
+async function openConsoleWithRetry() { consoleOpened = true; }
+async function rememberRecentConfig(cfg) {
+	if (failRemember) { assert.equal(consoleOpened, true); throw new Error('recent upload rejected'); }
+	remembered.push(cfg); saveRecentConfigs([{payload: cfg}]);
+}
 ` + section("function normalizeConfigPayload(", "function addProvisionRow(") +
 		section("function addProvisionRow(", "function collectFormConfig(") +
 		section("function saveRecentConfigs(", "function normalizeConfigPayload(") +
@@ -194,12 +199,198 @@ const sshHome = document.getElementById('ssh-access-home');
 	const savedStart = JSON.parse(requests.at(-1).options.body);
 	assert.equal('ssh_access' in savedStart, false);
 	assert.equal('provision' in savedStart, false);
+	startConnectEl.checked = true; failRemember = true; failRefresh = true;
+	await submit();
+	assert.equal(consoleOpened, true);
+	assert.equal(statusEl.textContent, 'started test');
+	assert.match(configStatusEl.textContent, /recent upload rejected/);
+	assert.equal(startPending, false);
+	assert.equal(document.getElementById('provision-fields').disabled, false);
+	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
 })().catch(err => { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(script)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("provision and SSH access frontend: %v\n%s", err, output)
+	}
+}
+
+func TestDaemonConfigCatalogFrontend(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	section := func(start, end string) string {
+		t.Helper()
+		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
+		if a < 0 || b <= a {
+			t.Fatalf("missing script section %q", start)
+		}
+		return frontendHTML[a:b]
+	}
+	script := `
+const assert = require('node:assert/strict');
+class Element {
+	constructor() { this.children = []; this.events = {}; this.value = ''; }
+	set textContent(value) { this.text = value; this.children = []; }
+	get textContent() { return this.text || ''; }
+	appendChild(child) { this.children.push(child); return child; }
+	addEventListener(event, callback) { this.events[event] = callback; }
+}
+const document = {createElement: () => new Element()};
+function uiElement(tag, className, text) { const el = new Element(); el.textContent = text; return el; }
+const window = {}, configRowsEl = new Element(), configStatusEl = {}, configNameEl = new Element();
+const stored = new Map(), recentConfigKey = 'recent';
+const localStorage = {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)};
+const safeParseJSON = (text, fallback) => { try { return JSON.parse(text); } catch { return fallback; } };
+const normalizeConfigPayload = cfg => { const {provision, ssh_access, ...payload} = cfg; return payload; };
+const configSummary = cfg => cfg.kernel || '';
+const collectFormConfig = () => ({kernel: 'edited'});
+function applyFormConfig() {}
+let catalog = [], failGet = false, failPost = '', releasePost = null, blockPost = false;
+const requests = [];
+async function api(url, options = {}) {
+	const request = {url, method: options.method || 'GET', body: options.body && JSON.parse(options.body)};
+	requests.push(request);
+	if (request.method === 'POST') {
+		if (blockPost) { blockPost = false; await new Promise(resolve => { releasePost = resolve; }); }
+		if (failPost && request.body.id === failPost) throw new Error('upload rejected');
+		const existing = catalog.find(x => x.id === request.body.id);
+		if (url === '/api/v1/configs/promote') {
+			assert.deepEqual(Object.keys(request.body), ['id']);
+			assert.ok(existing);
+			const item = {...existing, source: 'template'};
+			catalog = catalog.filter(x => x.id !== item.id).concat(item);
+			return {config: item};
+		}
+		assert.equal(url, '/api/v1/configs/global');
+		if (request.body.import_only && existing) return {config: existing};
+		const {import_only, ...saved} = request.body;
+		const item = {...saved, id: request.body.id || 'generated'};
+		catalog = catalog.filter(x => x.id !== item.id).concat(item);
+		return {config: item};
+	}
+	if (request.method === 'DELETE') {
+		const id = decodeURIComponent(url.split('id=')[1]);
+		catalog = catalog.filter(x => x.id !== id);
+		return {};
+	}
+	if (failGet) throw new Error('catalog unavailable');
+	return {configs: catalog.map(x => ({...x}))};
+}
+` + section("function loadSavedConfigs(", "function normalizeConfigPayload(") +
+		section("function newConfigID(", "function setSavedConfigsVisible(") +
+		section("async function saveCurrentConfig(", "function ensureDHCPInCmdline(") +
+		section("let configRefreshPending =", "\n\t\tinitTheme();") + `
+const post = () => requests.filter(x => x.method === 'POST').at(-1).body;
+const buttons = row => row.children.at(-1).children;
+const rowFor = name => configRowsEl.children.find(row => row.children[0].textContent === name);
+const click = (name, action) => buttons(rowFor(name)).find(button => button.textContent === action).events.click();
+const legacy = [
+	{id: 'old-1', name: 'legacy one', payload: {kernel: 'old', provision: ['secret']}, created_at: '2020-01-01', updated_at: '2021-01-01'},
+	{id: 'old-2', name: 'legacy two', payload: {kernel: 'other'}, created_at: '2022-01-01', updated_at: '2023-01-01'}
+];
+(async () => {
+	catalog = [
+		{id: 'g', name: 'default', source: 'global', payload: {kernel: 'global'}},
+		{id: 's', name: 'saved', source: 'saved', payload: {kernel: 'saved'}},
+		{id: 't', name: 'template', source: 'template', payload: {kernel: 'template'}},
+		{id: 'r', name: 'recent', source: 'recent', payload: {kernel: 'recent'}},
+		{id: 'missing', name: 'older saved', payload: {kernel: 'older'}}
+	];
+	window.__kubevmGlobalConfigs = catalog;
+	stored.set(recentConfigKey, JSON.stringify(legacy));
+	renderConfigRows();
+	assert.equal(configRowsEl.children.length, catalog.length); // Never render browser-only rows.
+	assert.deepEqual(configRowsEl.children.map(row => row.children[1].textContent), ['global', 'saved', 'template', 'recent', 'saved']);
+	assert.deepEqual(buttons(rowFor('default')).map(x => x.textContent), ['Load', 'Start']);
+	assert.deepEqual(buttons(rowFor('template')).map(x => x.textContent), ['Load', 'Start', 'Delete']);
+	stored.set(recentConfigKey, '[]');
+	for (const name of ['saved', 'recent']) {
+		const id = catalog.find(x => x.name === name).id;
+		// A different client edited this record after the browser rendered it.
+		const newer = {kernel: 'newer', vsock: {cid: 42}, future_setting: 'preserve'};
+		catalog = catalog.map(x => x.id === id ? {...x, payload: newer} : x);
+		await click(name, 'Template');
+		assert.equal(requests.filter(x => x.method === 'POST').at(-1).url, '/api/v1/configs/promote');
+		assert.deepEqual(post(), {id});
+		assert.deepEqual(catalog.find(x => x.id === id).payload, newer);
+		assert.equal(rowFor(name).children[1].textContent, 'template');
+		assert.equal(buttons(rowFor(name)).some(x => x.textContent === 'Template'), false);
+	}
+	failPost = 'missing';
+	await click('older saved', 'Template');
+	assert.match(configStatusEl.textContent, /template failed/);
+	assert.equal(rowFor('older saved').children[1].textContent, 'saved');
+	failPost = '';
+	configNameEl.value = 'template';
+	await saveCurrentConfig();
+	assert.equal(post().id, 't'); assert.equal(post().source, 'template');
+	assert.equal(post().payload.kernel, 'edited');
+	configNameEl.value = 'default';
+	await saveCurrentConfig();
+	assert.equal(post().id, ''); assert.equal(post().source, 'saved');
+	assert.equal(catalog.find(x => x.id === 'g').payload.kernel, 'global');
+	await saveConfigToServer({kernel: 'plain'}, 'plain', 'plain');
+	assert.equal(post().source, 'saved');
+	assert.equal('import_only' in post(), false);
+	await rememberRecentConfig({kernel: 'run', provision: ['secret'], ssh_access: {user: 'root'}}, 'vm-id');
+	assert.equal(post().source, 'recent'); assert.equal(post().name, 'run:vm-id');
+	assert.equal('import_only' in post(), false);
+	assert.deepEqual(post().payload, {kernel: 'run'});
+	assert.equal(stored.get(recentConfigKey), '[]');
+	assert.ok(rowFor('run:vm-id'));
+	await click('run:vm-id', 'Delete');
+	assert.equal(rowFor('run:vm-id'), undefined);
+	await click('template', 'Delete');
+	assert.equal(rowFor('template'), undefined);
+
+	stored.set(recentConfigKey, JSON.stringify(legacy));
+	failPost = 'old-2'; blockPost = true;
+	const first = refreshGlobalConfigs(), concurrent = refreshGlobalConfigs();
+	assert.deepEqual(JSON.parse(stored.get(recentConfigKey)), legacy); // Retain until upload resolves.
+	const uploadsBefore = requests.filter(x => x.method === 'POST').length;
+	releasePost();
+	const results = await Promise.allSettled([first, concurrent]);
+	assert.ok(results.every(x => x.status === 'rejected'));
+	assert.equal(requests.filter(x => x.method === 'POST').length, uploadsBefore + 1); // No overlapping migration.
+	assert.deepEqual(JSON.parse(stored.get(recentConfigKey)), [legacy[1]]);
+	const migrated = catalog.find(x => x.id === 'old-1');
+	assert.equal(migrated.name, legacy[0].name);
+	assert.equal(migrated.source, 'recent');
+	assert.equal(migrated.created_at, legacy[0].created_at);
+	assert.equal(migrated.updated_at, legacy[0].updated_at);
+	assert.deepEqual(migrated.payload, {kernel: 'old'});
+	assert.ok(requests.filter(x => x.method === 'POST' && x.body.id.startsWith('old-')).every(x => x.body.import_only === true));
+	assert.ok(rowFor('legacy one')); assert.equal(rowFor('legacy two'), undefined);
+	failPost = '';
+	await refreshGlobalConfigs(); // Retry only entries whose upload failed.
+	assert.equal(stored.get(recentConfigKey), '[]');
+	assert.equal(catalog.find(x => x.id === 'old-2').updated_at, legacy[1].updated_at);
+	assert.equal(requests.filter(x => x.method === 'POST' && x.body.id === 'old-1').length, 1);
+	assert.deepEqual(configRowsEl.children.map(row => row.children[0].textContent).sort(), catalog.map(x => x.name).sort());
+	// Another browser can retry a stale legacy record without reverting daemon edits.
+	const edited = {...catalog.find(x => x.id === 'old-1'), source: 'template', payload: {kernel: 'daemon edit', vsock: true}};
+	catalog = catalog.map(x => x.id === edited.id ? edited : x);
+	stored.set(recentConfigKey, JSON.stringify([legacy[0]]));
+	await refreshGlobalConfigs();
+	assert.deepEqual(catalog.find(x => x.id === edited.id), edited);
+	assert.equal(stored.get(recentConfigKey), '[]');
+	assert.equal(rowFor('legacy one').children[1].textContent, 'template');
+	const previous = window.__kubevmGlobalConfigs;
+	failGet = true;
+	await assert.rejects(loadGlobalConfigRows(), /catalog unavailable/);
+	await assert.rejects(refreshGlobalConfigs(), /catalog unavailable/);
+	assert.equal(window.__kubevmGlobalConfigs, previous); // Failed load must not erase the displayed catalog.
+	failGet = false;
+	await refreshGlobalConfigs();
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(script)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("daemon configuration catalog frontend: %v\n%s", err, output)
 	}
 }
 
@@ -441,7 +632,7 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.deepEqual(configRowsEl.querySelectorAll('button').map(button => button.textContent), ['Load', 'Start']);
 	savedConfigs[0].source = 'saved';
 	renderConfigRows();
-	assert.deepEqual(configRowsEl.querySelectorAll('button').map(button => button.textContent), ['Load', 'Start', 'Delete']);
+	assert.deepEqual(configRowsEl.querySelectorAll('button').map(button => button.textContent), ['Load', 'Start', 'Template', 'Delete']);
 	showRows([]);
 	assert.match(text(rows), /Your next machine starts here/);
 	rows.querySelectorAll('button')[0].events.click();

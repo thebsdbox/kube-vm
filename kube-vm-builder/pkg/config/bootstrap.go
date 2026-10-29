@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"kube-vm-builder/pkg/protocol"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -192,7 +194,7 @@ func Bootstrap(o BootstrapOptions) (err error) {
 		o.DataDir = "/var/lib/kube-vm"
 	}
 	if o.RuntimeDir == "" {
-		o.RuntimeDir = "/run/kube-vm"
+		o.RuntimeDir = filepath.Dir(protocol.DefaultControlSocket)
 	}
 	builderRuntime := o.RuntimeDir + "-builder"
 	imageDir := filepath.Join(o.DataDir, "base-disks")
@@ -347,8 +349,8 @@ func Bootstrap(o BootstrapOptions) (err error) {
 	certPath, keyPath := filepath.Join(filepath.Dir(o.ConfigPath), certName), filepath.Join(filepath.Dir(o.ConfigPath), keyName)
 	cfg := Config{
 		Layout:  &Layout{DataDir: o.DataDir, RuntimeDir: o.RuntimeDir},
-		KubeVM:  VM{Server: &enabled, Socket: ptr(filepath.Join(o.RuntimeDir, "control.sock")), WebHost: ptr("127.0.0.1"), WebPort: &port, WebToken: &vmToken, TLSCert: &certPath, TLSKey: &keyPath, VMDir: ptr(filepath.Join(o.DataDir, "vms")), SnapshotDir: ptr(filepath.Join(o.DataDir, "snapshots")), ImageDir: &imageDir},
-		Builder: Builder{Enabled: &enabled, Socket: ptr(filepath.Join(builderRuntime, "builder.sock")), HTTP: ptr("127.0.0.1:9091"), Token: &builderToken, WorkDir: ptr(filepath.Join(o.DataDir, "builder")), SigningKey: &privatePath, MaxSize: ptr("64G"), TLSCert: &certPath, TLSKey: &keyPath},
+		KubeVM:  VM{Server: &enabled, Socket: ptr(filepath.Join(o.RuntimeDir, filepath.Base(protocol.DefaultControlSocket))), WebHost: ptr("127.0.0.1"), WebPort: &port, WebToken: &vmToken, TLSCert: &certPath, TLSKey: &keyPath, VMDir: ptr(filepath.Join(o.DataDir, "vms")), SnapshotDir: ptr(filepath.Join(o.DataDir, "snapshots")), ImageDir: &imageDir},
+		Builder: Builder{Enabled: &enabled, Socket: ptr(filepath.Join(builderRuntime, filepath.Base(protocol.DefaultBuilderSocket))), HTTP: ptr("127.0.0.1:9091"), Token: &builderToken, WorkDir: ptr(filepath.Join(o.DataDir, "builder")), SigningKey: &privatePath, MaxSize: ptr("64G"), TLSCert: &certPath, TLSKey: &keyPath},
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

@@ -38,6 +38,7 @@ type Service struct {
 	BaseDisks           func() []string
 	BaseDisksWithError  func() ([]string, error)
 	SaveConfig          func(item map[string]any) (map[string]any, error)
+	PromoteConfig       func(id string) (map[string]any, error)
 	DeleteConfig        func(id string) error
 	ConsoleSocket       func(uid string) (string, error)
 	GuestIP             func(uid string) (string, error)
@@ -216,6 +217,41 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		default:
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
 		}
+	}))
+
+	mux.HandleFunc("/api/v1/configs/promote", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			return
+		}
+		if svc.PromoteConfig == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "config promotion is not available"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var item struct {
+			ID string `json:"id"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		if err := decoder.Decode(&item); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON config promotion"})
+			return
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON config promotion"})
+			return
+		}
+		id := strings.TrimSpace(item.ID)
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "id is required"})
+			return
+		}
+		cfg, err := svc.PromoteConfig(id)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": cfg})
 	}))
 
 	mux.HandleFunc("/api/v1/vms/start", api(func(w http.ResponseWriter, r *http.Request) {

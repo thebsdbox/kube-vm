@@ -50,7 +50,7 @@ This creates:
 - `DISK_IMG` default `kube-vm-disk.img`
 - `DISK_DIR` default `disks` (a **client-local download directory**)
 - `DISK_SIZE` default `2500M`
-- `BUILDER_SOCKET` default `/run/kube-vm-builder.sock`
+- `BUILDER_SOCKET` default `/run/kube-vm-builder/builder.sock`
 - `MOUNT_DIR` / `--mount-dir` are now rejected: mounts belong to the builder,
   not to the client. No client-controlled host path is sent to the builder.
 
@@ -291,8 +291,18 @@ bin/kube-vm-builder local-image keygen \
 export KUBEVM_BUILDER_TOKEN
 bin/kube-vm-builder serve --signing-key /secure/image.key \
   --work-dir /var/lib/kube-vm-builder --image-dir /var/lib/kube-vm/base-disks \
-  --socket /run/kube-vm-builder.sock
+  --socket /run/kube-vm-builder/builder.sock
 ```
+
+If startup reports an existing socket, do not delete it while a builder is
+running. A live socket now produces an "already accepting connections" error;
+use the existing service or stop it before starting a foreground instance.
+For a socket left after a crash, stop the builder service first, then retry with
+`sudo bin/kube-vm-builder serve --config /etc/kube-vm/config.json --remove-stale-socket`.
+This explicit recovery requires an operator-owned socket in a secure directory
+and a refused connection; it rejects live sockets, regular files, symlinks, and
+ambiguous failures. Do not recover concurrently with another builder startup.
+Normal startup still never removes existing entries automatically.
 
 The UI is at **http://127.0.0.1:9091**. Paste the token into its password field,
 edit/paste a Dockerfile, select a tag, artifact name and disk size, and optionally
@@ -329,13 +339,13 @@ Stop VMs using the base disk before replacing it. Updating a Docker tag happens
 during the Dockerfile build and is not rolled back if later disk creation fails.
 
 ```sh
-bin/kube-vm-builder --builder-socket /run/kube-vm-builder.sock build-disk \
+bin/kube-vm-builder --builder-socket /run/kube-vm-builder/builder.sock build-disk \
   --tag guest:latest --dockerfile ./Dockerfile --disk-image guest.img --sign
 
 # kube-vmctl is a handoff client, not a local privileged builder.
-bin/kube-vmctl --builder-socket /run/kube-vm-builder.sock build-disk \
+bin/kube-vmctl --builder-socket /run/kube-vm-builder/builder.sock build-disk \
   --tag guest:latest --dockerfile - --disk-image second.img < Dockerfile
-bin/kube-vmctl --builder-socket /run/kube-vm-builder.sock image sign second.img
+bin/kube-vmctl --builder-socket /run/kube-vm-builder/builder.sock image sign second.img
 bin/kube-vmctl image download second.img.manifest
 bin/kube-vmctl image download second.img.sig
 
@@ -490,10 +500,13 @@ This measures backend overhead, not end-to-end guest performance.
 Start daemon and control socket:
 
 ```sh
-./kube-vm -server -socket /tmp/kube-vm.sock
+./kube-vm -server -socket /run/kube-vm/control.sock
 ```
 
-Control socket default is `/tmp/kube-vm.sock`.
+Control socket default is `/run/kube-vm/control.sock`; the builder socket default
+is `/run/kube-vm-builder/builder.sock`. Explicit socket flags and configured
+socket paths remain supported. `KUBEVM_SOCKET` overrides the CLI's fallback
+control socket path.
 
 ## kube-vmctl
 
@@ -502,7 +515,7 @@ Control socket default is `/tmp/kube-vm.sock`.
 General:
 
 ```sh
-./kube-vmctl -socket /tmp/kube-vm.sock <command> [flags]
+./kube-vmctl -socket /run/kube-vm/control.sock <command> [flags]
 ```
 
 Commands:
@@ -513,6 +526,36 @@ Commands:
 - `connect` / `attach`
 - `shutdown` / `stop` / `quit`
 - `provision-disk` (offline; no daemon required)
+- `template list|save|promote|start|delete` (daemon required)
+
+### Shared configuration catalog
+
+`kube-vmctl template list` and the web UI configuration library use the same
+daemon-owned catalog, including `saved`, `template`, `recent`, and read-only
+`global` entries. The CLI's `TYPE` column corresponds to the GUI source column.
+Neither client guesses the store location: the daemon uses `kube_vm.vm_dir`
+(or its control socket directory when no VM directory is configured).
+
+Use the **Template** action beside a saved/recent GUI configuration, or
+`kube-vmctl template promote NAME-OR-ID`, to promote it in place. Its ID,
+creation timestamp, and boot settings are preserved. Saving through
+`template save` creates a template directly. Both interfaces see changes on
+their next refresh; restart the daemon as well as rebuilding the CLI when
+upgrading to the catalog protocol. An unavailable/older daemon produces an
+error rather than silently reading a different local file.
+
+Recent launches are now daemon-owned too. Existing browser-local recent history
+is imported on the next authenticated GUI refresh and removed locally only
+after a successful import. Replayed imports never overwrite shared entries.
+The global default is visible even when HTTP is disabled and cannot be deleted
+or overwritten.
+
+`make build-disk` uses the shared builder configuration and canonical default;
+set `BUILDER_SOCKET` only to explicitly override that socket. Existing custom
+socket paths remain supported through configuration/flags. For older manual
+deployments using a temporary control socket, keep the explicit legacy socket
+until any socket-adjacent saved catalog has been moved to the configured VM
+directory; changing a socket path does not move data.
 
 Examples:
 
@@ -737,7 +780,7 @@ SSH:
 Example with default socket:
 
 ```text
-/tmp/kube-vm.sock.abc123.console
+/run/kube-vm/control.sock.abc123.console
 ```
 
 ## Pause to disk and network wake-up

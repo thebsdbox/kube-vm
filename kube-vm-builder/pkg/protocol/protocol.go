@@ -6,7 +6,11 @@ import (
 	"strings"
 )
 
-const DefaultSocket = "/run/kube-vm-builder.sock"
+const DefaultControlSocket = "/run/kube-vm/control.sock"
+const DefaultBuilderSocket = "/run/kube-vm-builder/builder.sock"
+
+// DefaultSocket is the builder socket used by protocol clients and servers.
+const DefaultSocket = DefaultBuilderSocket
 const MaxRequestBytes = 1 << 20
 const MaxLogBytes = 4 << 20
 const MaxArtifacts = 32

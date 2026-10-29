@@ -301,11 +301,11 @@ func TestVMServerSavedConfigsPersistAcrossReload(t *testing.T) {
 	if len(configs) != 2 {
 		t.Fatalf("len(defaultConfigs()) = %d, want 2", len(configs))
 	}
-	if configs[1]["name"] != "ubuntu" {
-		t.Fatalf("saved config name = %q, want %q", configs[1]["name"], "ubuntu")
+	if configs[0]["name"] != "ubuntu" {
+		t.Fatalf("saved config name = %q, want %q", configs[0]["name"], "ubuntu")
 	}
-	if asString(configs[1]["payload"].(map[string]any), "mem", "") != "2048" {
-		t.Fatalf("payload mem = %q, want %q", asString(configs[1]["payload"].(map[string]any), "mem", ""), "2048")
+	if asString(configs[0]["payload"].(map[string]any), "mem", "") != "2048" {
+		t.Fatalf("payload mem = %q, want %q", asString(configs[0]["payload"].(map[string]any), "mem", ""), "2048")
 	}
 }
 

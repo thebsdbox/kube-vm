@@ -554,7 +554,7 @@ const frontendHTML = `<!doctype html>
 				return [];
 			}
 			return window.__kubevmGlobalConfigs.filter(function(item) {
-				return !!item && (item.source === 'saved' || item.source === 'global');
+				return !!item;
 			});
 		}
 
@@ -562,11 +562,22 @@ const frontendHTML = `<!doctype html>
 			return items || [];
 		}
 
-		async function saveConfigToServer(cfg, name, id) {
+		async function saveConfigToServer(cfg, name, id, source = 'saved', timestamps = {}, importOnly = false) {
 			const body = await api('/api/v1/configs/global', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ id: id || '', name: name, payload: normalizeConfigPayload(cfg) })
+				body: JSON.stringify({ id: id || '', name: name, source: source, payload: normalizeConfigPayload(cfg),
+					created_at: timestamps.created_at, updated_at: timestamps.updated_at,
+					...(importOnly ? {import_only: true} : {}) })
+			});
+			return body && body.config ? body.config : null;
+		}
+
+		async function promoteConfigOnServer(id) {
+			const body = await api('/api/v1/configs/promote', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({id: id})
 			});
 			return body && body.config ? body.config : null;
 		}
@@ -576,7 +587,8 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function loadRecentConfigs() {
-			return safeParseJSON(localStorage.getItem(recentConfigKey) || '[]', []);
+			const items = safeParseJSON(localStorage.getItem(recentConfigKey) || '[]', []);
+			return Array.isArray(items) ? items : [];
 		}
 
 		function saveRecentConfigs(items) {
@@ -856,12 +868,8 @@ const frontendHTML = `<!doctype html>
 		}
 
 		async function loadGlobalConfigRows() {
-			try {
-				const body = await api('/api/v1/configs/global');
-				return Array.isArray(body.configs) ? body.configs : [];
-			} catch (_) {
-				return [];
-			}
+			const body = await api('/api/v1/configs/global');
+			return Array.isArray(body.configs) ? body.configs : [];
 		}
 
 		function renderConfigRows() {
@@ -869,13 +877,9 @@ const frontendHTML = `<!doctype html>
 				return;
 			}
 			const saved = loadSavedConfigs();
-			const recent = loadRecentConfigs();
 			const rows = [];
 			for (const item of saved) {
-				rows.push({ source: item && item.source === 'global' ? 'global' : 'saved', item: item });
-			}
-			for (const item of recent) {
-				rows.push({ source: 'recent', item: item });
+				rows.push({ source: item.source || 'saved', item: item });
 			}
 			rows.sort(function(a, b) {
 				const at = String(a.item.updated_at || a.item.created_at || '');
@@ -924,15 +928,20 @@ const frontendHTML = `<!doctype html>
 					}
 				});
 
+				if (rec.source === 'saved' || rec.source === 'recent') action('Template', 'ghost').addEventListener('click', async function() {
+					try {
+						await promoteConfigOnServer(rec.item.id);
+						await refreshGlobalConfigs();
+						if (configStatusEl) configStatusEl.textContent = 'promoted config "' + rec.item.name + '" to template';
+					} catch (err) {
+						if (configStatusEl) configStatusEl.textContent = 'template failed: ' + String(err.message || err);
+					}
+				});
+
 				if (rec.source !== 'global') action('Delete', 'danger').addEventListener('click', async function() {
 					try {
-						if (rec.source === 'saved' || rec.source === 'global') {
-							await deleteConfigFromServer(rec.item.id);
-							await refreshGlobalConfigs();
-						} else {
-							saveRecentConfigs(loadRecentConfigs().filter(function(x) { return x.id !== rec.item.id; }));
-							renderConfigRows();
-						}
+						await deleteConfigFromServer(rec.item.id);
+						await refreshGlobalConfigs();
 						if (configStatusEl) {
 							configStatusEl.textContent = 'deleted config "' + (rec.item.name || 'unnamed') + '"';
 						}
@@ -973,9 +982,9 @@ const frontendHTML = `<!doctype html>
 			}
 			try {
 				const existing = loadSavedConfigs().find(function(x) {
-					return String(x.name || '').toLowerCase() === name.toLowerCase();
+					return x.source !== 'global' && String(x.name || '').toLowerCase() === name.toLowerCase();
 				});
-				await saveConfigToServer(cfg, name, existing ? existing.id : '');
+				await saveConfigToServer(cfg, name, existing ? existing.id : '', existing ? (existing.source || 'saved') : 'saved');
 				await refreshGlobalConfigs();
 				if (configStatusEl) {
 					configStatusEl.textContent = 'saved config "' + name + '"';
@@ -987,22 +996,9 @@ const frontendHTML = `<!doctype html>
 			}
 		}
 
-		function rememberRecentConfig(cfg, uid) {
-			const now = nowISO();
-			const payload = normalizeConfigPayload(cfg || {});
-			const key = JSON.stringify(payload);
-			let items = loadRecentConfigs().filter(function(x) {
-				return JSON.stringify(normalizeConfigPayload((x && x.payload) || {})) !== key;
-			});
-			items.unshift({
-				id: newConfigID(),
-				name: uid ? ('run:' + uid) : 'recent',
-				payload: payload,
-				created_at: now,
-				updated_at: now
-			});
-			saveRecentConfigs(items.slice(0, 20));
-			renderConfigRows();
+		async function rememberRecentConfig(cfg, uid) {
+			await saveConfigToServer(cfg || {}, uid ? ('run:' + uid) : 'recent', newConfigID(), 'recent');
+			await refreshGlobalConfigs();
 		}
 
 		function ensureDHCPInCmdline(cmdline, natEnabled) {
@@ -1759,6 +1755,7 @@ const frontendHTML = `<!doctype html>
 			document.getElementById('fleet-summary').textContent = counts.join(' · ') + ' · ' + dashboardVMs.length + ' machines · Updated ' + new Date().toLocaleTimeString();
 			if (document.getElementById('statistics-panel').open) renderVMStatistics();
 			renderStatsHistory();
+			await refreshGlobalConfigs();
     }
 
 		function ensureTerminal() {
@@ -2435,12 +2432,16 @@ const frontendHTML = `<!doctype html>
 					consoleStatus.textContent = String(err.message || err);
 				}
 			}
-			await refresh();
+			try {
+				await refresh();
+			} catch (err) {
+				if (configStatusEl) configStatusEl.textContent = 'refresh failed: ' + String(err.message || err);
+			}
 			if (skipRememberRecentOnce) {
 				skipRememberRecentOnce = false;
 			} else {
 				try {
-					rememberRecentConfig(runConfig, body.uid);
+					await rememberRecentConfig(runConfig, body.uid);
 				} catch (err) {
 					if (configStatusEl) {
 						configStatusEl.textContent = String(err.message || err);
@@ -2482,11 +2483,16 @@ const refreshBtn = document.getElementById('refresh');
 			configSaveEl.addEventListener('click', saveCurrentConfig);
 		}
 		if (configClearRecentEl) {
-			configClearRecentEl.addEventListener('click', () => {
-				saveRecentConfigs([]);
-				renderConfigRows();
-				if (configStatusEl) {
-					configStatusEl.textContent = 'cleared recent configuration history';
+			configClearRecentEl.addEventListener('click', async () => {
+				try {
+					await refreshGlobalConfigs();
+					for (const item of loadSavedConfigs().filter(item => item.source === 'recent')) {
+						await deleteConfigFromServer(item.id);
+					}
+					await refreshGlobalConfigs();
+					if (configStatusEl) configStatusEl.textContent = 'cleared recent configuration history';
+				} catch (err) {
+					if (configStatusEl) configStatusEl.textContent = 'clear failed: ' + String(err.message || err);
 				}
 			});
 		}
@@ -2498,9 +2504,30 @@ const refreshBtn = document.getElementById('refresh');
 			setSavedConfigsVisible(localStorage.getItem(savedConfigVisibilityKey) === '1');
 		}
 
+		let configRefreshPending = null;
 		async function refreshGlobalConfigs() {
-			window.__kubevmGlobalConfigs = await loadGlobalConfigRows();
-			renderConfigRows();
+			if (configRefreshPending) return configRefreshPending;
+			configRefreshPending = (async function() {
+				let migrationError = null;
+				try {
+					for (const item of loadRecentConfigs()) {
+						// No refresh from inside migration: uploads are serialized and retried on the next refresh.
+						await saveConfigToServer(item.payload || {}, item.name, item.id, 'recent', item, true);
+						const uploaded = JSON.stringify(item);
+						localStorage.setItem(recentConfigKey, JSON.stringify(loadRecentConfigs().filter(x => JSON.stringify(x) !== uploaded)));
+					}
+				} catch (err) {
+					migrationError = err;
+				}
+				window.__kubevmGlobalConfigs = await loadGlobalConfigRows();
+				renderConfigRows();
+				if (migrationError) throw migrationError;
+			})();
+			try {
+				await configRefreshPending;
+			} finally {
+				configRefreshPending = null;
+			}
 		}
 
 		initTheme();
@@ -2508,7 +2535,9 @@ const refreshBtn = document.getElementById('refresh');
 		initWorkspace();
 		ensureTerminal();
 		initBaseDiskOptions();
-		refreshGlobalConfigs().catch(() => {});
+		refreshGlobalConfigs().catch(err => {
+			if (configStatusEl) configStatusEl.textContent = 'configuration refresh failed: ' + String(err.message || err);
+		});
 		renderConfigRows();
     refresh().catch(err => statusEl.textContent = err.message);
 		const urlParams = new URLSearchParams(window.location.search);

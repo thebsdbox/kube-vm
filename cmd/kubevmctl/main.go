@@ -193,42 +193,20 @@ func printSnapshotSummary(w io.Writer, path string, fileSize int64, snap *vmm.VM
 	}
 }
 
-func templateConfigPath(socketPath string) string {
-	if strings.TrimSpace(socketPath) == "" {
-		socketPath = defaultSocketPath()
-	}
-	return filepath.Join(filepath.Dir(socketPath), "saved-configs.json")
-}
-
 func loadSavedTemplates(socketPath string) ([]map[string]any, error) {
-	path := templateConfigPath(socketPath)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if len(data) == 0 {
-		return nil, nil
-	}
-	var out []map[string]any
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	resp, err := catalogRequest(socketPath, "configs-list", nil)
+	return resp.Configs, err
 }
 
-func writeSavedTemplates(socketPath string, templates []map[string]any) error {
-	path := templateConfigPath(socketPath)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(templates, "", "  ")
+func catalogRequest(socketPath, action string, payload map[string]any) (control.Response, error) {
+	resp, err := controlDial(socketPath, action, payload)
 	if err != nil {
-		return err
+		return resp, fmt.Errorf("daemon configuration catalog: %w", err)
 	}
-	return os.WriteFile(path, data, 0o644)
+	if !resp.OK {
+		return resp, fmt.Errorf("daemon configuration catalog: %s", resp.Error)
+	}
+	return resp, nil
 }
 
 func saveTemplate(socketPath, name string, payload map[string]any) (map[string]any, error) {
@@ -250,37 +228,20 @@ func saveTemplate(socketPath, name string, payload map[string]any) (map[string]a
 	if err != nil {
 		return nil, err
 	}
-	if templates == nil {
-		templates = []map[string]any{}
-	}
-	updatedAt := time.Now().UTC().Format(time.RFC3339)
 	newItem := map[string]any{
-		"id":         fmt.Sprintf("template-%d", time.Now().UnixNano()),
 		"name":       name,
 		"payload":    payload,
-		"source":     "saved",
-		"created_at": updatedAt,
-		"updated_at": updatedAt,
+		"source":     "template",
 	}
-	for i, item := range templates {
-		if !strings.EqualFold(strings.TrimSpace(fmt.Sprint(item["name"])), name) {
+	for _, item := range templates {
+		if item["source"] == "global" || !strings.EqualFold(strings.TrimSpace(fmt.Sprint(item["name"])), name) {
 			continue
 		}
 		newItem["id"] = item["id"]
-		if newItem["id"] == nil {
-			newItem["id"] = fmt.Sprintf("template-%d", time.Now().UnixNano())
-		}
-		templates[i] = newItem
-		if err := writeSavedTemplates(socketPath, templates); err != nil {
-			return nil, err
-		}
-		return newItem, nil
+		break
 	}
-	templates = append(templates, newItem)
-	if err := writeSavedTemplates(socketPath, templates); err != nil {
-		return nil, err
-	}
-	return newItem, nil
+	resp, err := catalogRequest(socketPath, "config-save", newItem)
+	return resp.Config, err
 }
 
 func deleteTemplate(socketPath, name string) error {
@@ -292,13 +253,13 @@ func deleteTemplate(socketPath, name string) error {
 	if err != nil {
 		return err
 	}
-	filtered := make([]map[string]any, 0, len(templates))
 	for _, item := range templates {
-		if !strings.EqualFold(strings.TrimSpace(fmt.Sprint(item["name"])), name) {
-			filtered = append(filtered, item)
+		if fmt.Sprint(item["id"]) == name || strings.EqualFold(strings.TrimSpace(fmt.Sprint(item["name"])), name) {
+			_, err := catalogRequest(socketPath, "config-delete", map[string]any{"id": item["id"]})
+			return err
 		}
 	}
-	return writeSavedTemplates(socketPath, filtered)
+	return fmt.Errorf("configuration %q not found", name)
 }
 
 func templatePayloadFromFlags() (map[string]any, error) {
@@ -376,6 +337,7 @@ func newTemplateCmd() *cobra.Command {
 	cmd.AddCommand(newTemplateListCmd())
 	cmd.AddCommand(newTemplateSaveCmd())
 	cmd.AddCommand(newTemplateDeleteCmd())
+	cmd.AddCommand(newTemplatePromoteCmd())
 	cmd.AddCommand(newTemplateStartCmd())
 	return cmd
 }
@@ -383,7 +345,7 @@ func newTemplateCmd() *cobra.Command {
 func newTemplateListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List saved VM templates",
+		Short: "List the daemon configuration catalog (same entries as the web UI)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			templates, err := listTemplates(socketPath)
@@ -394,10 +356,10 @@ func newTemplateListCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), "no saved templates")
 				return nil
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "NAME\tID\tSUMMARY")
+			fmt.Fprintln(cmd.OutOrStdout(), "NAME\tTYPE\tID\tSUMMARY")
 			for _, item := range templates {
 				name := strings.TrimSpace(fmt.Sprint(item["name"]))
-				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", name, fmt.Sprint(item["id"]), templateSummary(item["payload"]))
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", name, item["source"], fmt.Sprint(item["id"]), templateSummary(item["payload"]))
 			}
 			return nil
 		},
@@ -470,6 +432,32 @@ func newTemplateDeleteCmd() *cobra.Command {
 	return cmd
 }
 
+func newTemplatePromoteCmd() *cobra.Command {
+	return &cobra.Command{
+		Use: "promote <name-or-id>",
+		Short: "Turn a saved or recent configuration into a template",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			items, err := listTemplates(socketPath)
+			if err != nil {
+				return err
+			}
+			for _, item := range items {
+				if fmt.Sprint(item["id"]) != args[0] && !strings.EqualFold(fmt.Sprint(item["name"]), args[0]) {
+					continue
+				}
+				resp, err := catalogRequest(socketPath, "config-promote", map[string]any{"id": item["id"]})
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "promoted template %s id=%s\n", resp.Config["name"], resp.Config["id"])
+				return nil
+			}
+			return fmt.Errorf("configuration %q not found", args[0])
+		},
+	}
+}
+
 func newTemplateStartCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "start <name>",
@@ -493,10 +481,11 @@ func newTemplateStartCmd() *cobra.Command {
 				return fmt.Errorf("template %q not found", args[0])
 			}
 			if uid != "" {
-				payload = map[string]any{}
+				copyPayload := map[string]any{}
 				for k, v := range payload {
-					payload[k] = v
+					copyPayload[k] = v
 				}
+				payload = copyPayload
 				payload["uid"] = uid
 			}
 			resp, err := controlDial(socketPath, "start", payload)
@@ -1412,7 +1401,7 @@ func defaultSocketPath() string {
 	if s := os.Getenv("KUBEVM_SOCKET"); s != "" {
 		return s
 	}
-	return "/tmp/kube-vm/kube-vm.sock"
+	return protocol.DefaultControlSocket
 }
 
 // flagStrings is a flag.Value that collects strings.

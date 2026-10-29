@@ -152,6 +152,8 @@ type Request struct {
 
 // Response is sent back over the control socket.
 type Response struct {
+	Configs []map[string]any `json:"configs,omitempty"`
+	Config  map[string]any   `json:"config,omitempty"`
 	OK      bool        `json:"ok"`
 	UID     string      `json:"uid,omitempty"`
 	State   string      `json:"state,omitempty"`
@@ -245,6 +247,35 @@ func handleRequest(req Request, handler Handler) Response {
 	uid := uidFromPayload(req.Payload)
 
 	switch action {
+	case "configs-list", "config-save", "config-delete", "config-promote":
+		catalog, ok := handler.(ConfigHandler)
+		if !ok {
+			return Response{Error: "configuration catalog is not supported by this daemon"}
+		}
+		switch action {
+		case "configs-list":
+			return Response{OK: true, Configs: catalog.Configs()}
+		case "config-save":
+			item, err := catalog.SaveConfig(req.Payload)
+			if err != nil {
+				return Response{Error: err.Error()}
+			}
+			return Response{OK: true, Config: item}
+		case "config-promote":
+			id, _ := req.Payload["id"].(string)
+			item, err := catalog.PromoteConfig(id)
+			if err != nil {
+				return Response{Error: err.Error()}
+			}
+			return Response{OK: true, Config: item}
+		default:
+			id, _ := req.Payload["id"].(string)
+			if err := catalog.DeleteConfig(id); err != nil {
+				return Response{Error: err.Error()}
+			}
+			return Response{OK: true}
+		}
+
 	case "", "status":
 		return Response{OK: true, UID: uid, State: handler.Status(uid), Message: "vm instance is available"}
 
@@ -338,6 +369,15 @@ func handleRequest(req Request, handler Handler) Response {
 	default:
 		return Response{OK: false, Error: fmt.Sprintf("unknown action %q", req.Action)}
 	}
+}
+
+// ConfigHandler exposes the same daemon-owned catalog as the web API. It is
+// optional so handlers which only control a single VM remain compatible.
+type ConfigHandler interface {
+	Configs() []map[string]any
+	SaveConfig(map[string]any) (map[string]any, error)
+	DeleteConfig(string) error
+	PromoteConfig(string) (map[string]any, error)
 }
 
 func uidFromPayload(payload map[string]any) string {

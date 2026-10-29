@@ -22,7 +22,7 @@ import (
 
 func newRoot() *cobra.Command {
 	var socket, configPath string
-	root := &cobra.Command{Use: "kube-vm-builder", Short: "Standalone Docker/ext4 image builder and signer", SilenceUsage: true}
+	root := &cobra.Command{Use: "kube-vm-builder", Short: "Standalone Docker/ext4 image builder and signer", SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().StringVar(&configPath, "config", sharedconfig.DefaultPath, "protected shared JSON configuration")
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		cfg, err := sharedconfig.Load(configPath, cmd.Flags().Changed("config"), cmd.Name() != "serve")
@@ -72,6 +72,7 @@ func newRoot() *cobra.Command {
 
 func newServe() *cobra.Command {
 	var config server.Config
+	var removeStaleSocket bool
 	var tlsCert, tlsKey string
 	var address, socket, maxSize string
 	cmd := &cobra.Command{
@@ -93,6 +94,11 @@ func newServe() *cobra.Command {
 				return err
 			}
 			defer service.Close()
+			if removeStaleSocket {
+				if err := server.RemoveStaleSocket(socket); err != nil {
+					return err
+				}
+			}
 			unix, err := server.ListenUnix(socket)
 			if err != nil {
 				return err
@@ -154,6 +160,7 @@ func newServe() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&address, "http", "127.0.0.1:9091", "literal IP web listener (non-loopback requires HTTPS); empty disables TCP")
 	cmd.Flags().StringVar(&socket, "socket", protocol.DefaultSocket, "0600 Unix socket in an owner-controlled directory")
+	cmd.Flags().BoolVar(&removeStaleSocket, "remove-stale-socket", false, "remove a confirmed stale, operator-owned socket before listening (stop the builder service first)")
 	cmd.Flags().StringVar(&config.WorkDir, "work-dir", "/var/lib/kube-vm-builder", "absolute daemon-owned 0700 workspace (parent must exist)")
 	cmd.Flags().StringVar(&config.ImageDir, "image-dir", sharedconfig.DefaultImageDir, "completed base disks directory (overrides kube_vm.image_dir)")
 	cmd.Flags().StringVar(&config.KeyPath, "signing-key", "", "operator-configured private key path; never accepted from API clients")

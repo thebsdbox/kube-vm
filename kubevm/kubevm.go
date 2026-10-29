@@ -21,6 +21,7 @@ import (
 	"time"
 
 	sharedconfig "kube-vm-builder/pkg/config"
+	"kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	"kube-vm/hoststats"
 	"kube-vm/pkg/diskimage"
@@ -72,7 +73,7 @@ func DefaultOptions() Options {
 		NumCPU:            1,
 		KernelPath:        "bzImage",
 		Cmdline:           "console=hvc0 root=/dev/vda reboot=t",
-		SocketPath:        "/tmp/kube-vm/kube-vm.sock",
+		SocketPath:        protocol.DefaultControlSocket,
 		WebHost:           "127.0.0.1",
 		ServerMode:        false,
 		IOUringQueueDepth: vmconfig.DefaultIOUringQueueDepth,
@@ -129,6 +130,26 @@ func Run(ctx context.Context, opts Options) error {
 		configsPath: savedConfigsPath(opts),
 		startedAt:   time.Now(),
 	}
+	server.defaultStart = map[string]any{
+		"mem":                  opts.MemSize,
+		"cpu":                  opts.NumCPU,
+		"firmware":             opts.FirmwarePath,
+		"kernel":               opts.KernelPath,
+		"initrd":               opts.InitrdPath,
+		"iso":                  opts.ISOPath,
+		"cmdline":              opts.Cmdline,
+		"serial_console":       opts.SerialConsole,
+		"tap":                  opts.TapName,
+		"nat":                  opts.NATMode,
+		"vhost":                opts.VhostNet,
+		"io_uring_block":       opts.IOUring,
+		"io_uring_queue_depth": opts.IOUringQueueDepth,
+		"vsock":                opts.VSOCKPort,
+		"vsock-cid":            opts.VSOCKCID,
+	}
+	if len(opts.BlockSpecs) > 0 {
+		server.defaultStart["block"] = append([]string(nil), opts.BlockSpecs...)
+	}
 	go func() {
 		if err := control.Serve(ctx, opts.SocketPath, server); err != nil {
 			fmt.Fprintf(os.Stderr, "kube-vm: control server: %v\n", err)
@@ -136,29 +157,6 @@ func Run(ctx context.Context, opts Options) error {
 	}()
 
 	if opts.WebPort > 0 {
-		server.defaultStart = map[string]any{
-			"mem":                  opts.MemSize,
-			"cpu":                  opts.NumCPU,
-			"firmware":             opts.FirmwarePath,
-			"kernel":               opts.KernelPath,
-			"initrd":               opts.InitrdPath,
-			"iso":                  opts.ISOPath,
-			"cmdline":              opts.Cmdline,
-			"serial_console":       opts.SerialConsole,
-			"tap":                  opts.TapName,
-			"nat":                  opts.NATMode,
-			"vhost":                opts.VhostNet,
-			"io_uring_block":       opts.IOUring,
-			"io_uring_queue_depth": opts.IOUringQueueDepth,
-			"vsock":                opts.VSOCKPort,
-			"vsock-cid":            opts.VSOCKCID,
-		}
-		if len(opts.BlockSpecs) > 0 {
-			blocks := make([]string, len(opts.BlockSpecs))
-			copy(blocks, opts.BlockSpecs)
-			server.defaultStart["block"] = blocks
-		}
-
 		addr := net.JoinHostPort(opts.WebHost, strconv.Itoa(opts.WebPort))
 		go func() {
 			scheme := "http"
@@ -183,6 +181,7 @@ func Run(ctx context.Context, opts Options) error {
 				GlobalConfigs:       server.defaultConfigs,
 				BaseDisksWithError:  server.listBaseDisks,
 				SaveConfig:          server.saveConfig,
+				PromoteConfig:       server.PromoteConfig,
 				DeleteConfig:        server.deleteConfig,
 				ConsoleSocket:       server.consoleSocket,
 				GuestIP: func(uid string) (string, error) {
@@ -399,6 +398,9 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		return "", errors.New("vm: invalid ssh_access request")
 	}
 	payload = withoutProvision(payload)
+	if err := normalizeCOWPayload(payload); err != nil {
+		return "", err
+	}
 	provisioned := len(entries) > 0 || sshAccess != nil
 	if provisioned {
 		if err := vmconfig.ValidateStorageUID(uid); err != nil {
@@ -1214,6 +1216,14 @@ func (s *vmServer) loadSavedConfigs() []map[string]any {
 		return nil
 	}
 	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		source := strings.ToLower(strings.TrimSpace(asString(item, "source", "saved")))
+		if source != "template" && source != "recent" {
+			source = "saved"
+		}
+		item["source"] = source
 		if payload, ok := item["payload"].(map[string]any); ok {
 			item["payload"] = withoutProvision(payload)
 		}
@@ -1232,14 +1242,52 @@ func (s *vmServer) storeSavedConfigs(items []map[string]any) error {
 	if err != nil {
 		return fmt.Errorf("marshal config store: %w", err)
 	}
-	if err := os.WriteFile(s.configsPath, data, 0o644); err != nil {
+	file, err := os.CreateTemp(filepath.Dir(s.configsPath), ".saved-configs-*")
+	if err != nil {
+		return fmt.Errorf("create config store: %w", err)
+	}
+	defer os.Remove(file.Name())
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
 		return fmt.Errorf("write config store: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close config store: %w", err)
+	}
+	if err := os.Rename(file.Name(), s.configsPath); err != nil {
+		return fmt.Errorf("replace config store: %w", err)
 	}
 	return nil
 }
 
 func (s *vmServer) listBaseDisks() ([]string, error) {
 	return vmconfig.ListBaseDisks("")
+}
+
+// HTTP form launches already encode these fields; catalog/socket launches must
+// apply the same conversion so GUI-created templates retain their CoW disks.
+func normalizeCOWPayload(payload map[string]any) error {
+	fields := make(map[string]string, 2)
+	for _, key := range []string{"cow_base", "cow_overlay"} {
+		if value, present := payload[key]; present {
+			text, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("%s must be a string", key)
+			}
+			fields[key] = strings.TrimSpace(text)
+		}
+	}
+	base, overlay := fields["cow_base"], fields["cow_overlay"]
+	if base != "" || overlay != "" {
+		spec, err := vmconfig.EncodeCOWBlockSpec(base, overlay)
+		if err != nil {
+			return err
+		}
+		payload["block"] = append(asStringSlice(payload, "block"), spec)
+	}
+	delete(payload, "cow_base")
+	delete(payload, "cow_overlay")
+	return nil
 }
 
 func normalizeBaseDiskPayload(uid string, payload map[string]any) error {
@@ -1285,6 +1333,12 @@ func normalizeBaseDiskPayload(uid string, payload map[string]any) error {
 }
 
 func (s *vmServer) saveConfig(item map[string]any) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveConfigLocked(item)
+}
+
+func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error) {
 	if item == nil {
 		return nil, fmt.Errorf("config payload is required")
 	}
@@ -1304,21 +1358,43 @@ func (s *vmServer) saveConfig(item map[string]any) (map[string]any, error) {
 		return nil, errors.New("SSH provisioning cannot be saved")
 	}
 	id := strings.TrimSpace(asString(item, "id", ""))
+	if id == "global-default" {
+		return nil, errors.New("the global default configuration is read-only")
+	}
 	if id == "" {
 		id = fmt.Sprintf("saved-%d", time.Now().UnixNano())
+	}
+	items := s.loadSavedConfigs()
+	source := "saved"
+	createdAt := asString(item, "created_at", time.Now().UTC().Format(time.RFC3339))
+	for _, cfg := range items {
+		if cfg["id"] == id {
+			// Legacy browser imports may be replayed by another tab. Never
+			// overwrite an entry that has already been saved or promoted.
+			if item["import_only"] == true {
+				return cfg, nil
+			}
+			source = asString(cfg, "source", "saved")
+			createdAt = asString(cfg, "created_at", createdAt)
+			break
+		}
+	}
+	source = strings.ToLower(strings.TrimSpace(asString(item, "source", source)))
+	if source != "saved" && source != "template" && source != "recent" {
+		return nil, fmt.Errorf("invalid configuration source %q", source)
 	}
 	newItem := map[string]any{
 		"id":         id,
 		"name":       name,
 		"payload":    payload,
-		"created_at": asString(item, "created_at", time.Now().UTC().Format(time.RFC3339)),
+		"created_at": createdAt,
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
-		"source":     "saved",
+		"source":     source,
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	items := s.loadSavedConfigs()
+	// Legacy browser recents retain their original ordering when first imported.
+	if source == "recent" {
+		newItem["updated_at"] = asString(item, "updated_at", asString(newItem, "updated_at", ""))
+	}
 	updated := false
 	for i, cfg := range items {
 		if cfg["id"] == id {
@@ -1340,6 +1416,9 @@ func (s *vmServer) deleteConfig(id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return fmt.Errorf("id is required")
+	}
+	if id == "global-default" {
+		return errors.New("the global default configuration is read-only")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1379,9 +1458,40 @@ func (s *vmServer) defaultConfigs() []map[string]any {
 		})
 	}
 	for _, cfg := range s.loadSavedConfigs() {
-		configs = append(configs, cfg)
+		if cfg != nil {
+			configs = append(configs, cfg)
+		}
 	}
+	sort.SliceStable(configs, func(i, j int) bool {
+		return asString(configs[i], "updated_at", asString(configs[i], "created_at", "")) >
+			asString(configs[j], "updated_at", asString(configs[j], "created_at", ""))
+	})
 	return configs
+}
+
+// Both transports use the same catalog and persistence rules; clients never
+// infer a storage path from the socket (VMDir may be configured independently).
+func (s *vmServer) Configs() []map[string]any { return s.defaultConfigs() }
+
+func (s *vmServer) SaveConfig(item map[string]any) (map[string]any, error) {
+	return s.saveConfig(item)
+}
+
+func (s *vmServer) DeleteConfig(id string) error { return s.deleteConfig(id) }
+
+func (s *vmServer) PromoteConfig(id string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "global-default" {
+		return nil, errors.New("the global default configuration is read-only")
+	}
+	for _, cfg := range s.loadSavedConfigs() {
+		if cfg["id"] == id {
+			cfg["source"] = "template"
+			return s.saveConfigLocked(cfg)
+		}
+	}
+	return nil, fmt.Errorf("configuration %q not found", id)
 }
 
 func (s *vmServer) defaultStartPayload() map[string]any {
