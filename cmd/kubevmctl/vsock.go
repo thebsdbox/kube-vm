@@ -48,6 +48,7 @@ func newVSockCmd() *cobra.Command {
 			if err := os.Chmod(listen, 0o600); err != nil {
 				return err
 			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "vsock: listening on %s for VM %s guest %s (client URI: unix://%s)\n", listen, target, args[0], listen)
 			go func() {
 				<-cmd.Context().Done()
 				_ = ln.Close()
@@ -62,8 +63,11 @@ func newVSockCmd() *cobra.Command {
 				}
 				go func() {
 					defer conn.Close()
+					fmt.Fprintln(cmd.ErrOrStderr(), "vsock: local client connected")
 					if err := forwardVSock(conn, backend, args[0]); err != nil {
 						fmt.Fprintf(cmd.ErrOrStderr(), "vsock: %v\n", err)
+					} else {
+						fmt.Fprintln(cmd.ErrOrStderr(), "vsock: local connection closed")
 					}
 				}()
 			}
@@ -89,7 +93,7 @@ func forwardVSock(local net.Conn, backend, guestPath string) error {
 	}
 	var status [1]byte
 	if _, err := io.ReadFull(remote, status[:]); err != nil {
-		return fmt.Errorf("guest socket handshake: %w", err)
+		return fmt.Errorf("guest socket handshake for %s (check that guest init listens on ginit.vsock_port and virtio-vsock is available): %w", guestPath, err)
 	}
 	if status[0] != 0 {
 		if status[0] != 1 {

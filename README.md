@@ -547,6 +547,10 @@ local clients can connect to `/tmp/app.sock` as though they were connecting to
 `/run/app.sock` in the VM. The host listening socket is mode `0600`; only
 trusted local clients should be given access. A missing guest socket or disabled
 vsock reports an error rather than silently establishing a dead connection.
+For clients that accept a URI rather than a socket path, use three slashes before
+an absolute path (for example `unix:///tmp/app.sock`, not `unix://tmp/app.sock`).
+The forwarder prints a listening URI and logs each local connection, so a client
+error with no connection log means the request never reached the proxy.
 In the web launch form, set **Guest vsock proxy port** to the desired port;
 saved web configurations and `kubevmctl template save`
 preserve it. An explicit `ginit.vsock_port=1024` in the cmdline also enables
