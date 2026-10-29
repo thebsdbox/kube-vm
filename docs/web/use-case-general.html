@@ -63,7 +63,7 @@
             </section>
             <section aria-labelledby="build">
                 <h2 id="build">Build it. Boot it. Change it.</h2>
-                <p>Run from the kube-vm repository root on Linux amd64 with <code>/dev/kvm</code>, Go 1.24+, Docker, and sudo/loop-mount permissions. The build target installs privileged binaries; use a trusted checkout. Supply a compatible <code>bzImage</code> separately.</p>
+                <p>First follow <a href="howto-install.html">installation</a> and <a href="howto-configuration.html">service setup</a> to start the separate image builder. Run from the repository root on Linux amd64 with <code>/dev/kvm</code>, Go 1.26+, a supported Docker Engine and builder-side loop-mount permissions. <code>make build</code> does not install binaries or require sudo. Supply a compatible <code>bzImage</code> separately.</p>
                 <pre><code>make build
 mkdir -p disks
 make build-disk DOCKER_TAG=kube-vm-ubuntu:local \
@@ -87,7 +87,7 @@ make build-disk DOCKER_TAG=kube-vm-ubuntu:local \
                     <li><strong>Keep the execution state too:</strong> use <a href="snapshots.html">pause and checkpoint</a> when a disk alone is not enough. A normal disk boot restarts Linux; a checkpoint resumes captured state.</li>
                 </ul>
                 <p>For image layout and export details, see <a href="images.html">Docker to disk</a>; for the loading path, see <a href="boot.html">direct kernel boot</a>.</p>
-                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm/blob/main/Makefile">Build targets</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/Dockerfiles/Dockerfile_ubuntu">Ubuntu image recipe</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/README.md">CLI reference</a></p>
+                <p class="source-links"><a href="https://github.com/thebsdbox/kube-vm/blob/main/Makefile">Build targets</a><a href="https://github.com/thebsdbox/kube-vm/blob/main/Dockerfiles/Dockerfile_ubuntu">Ubuntu image recipe</a><a href="howto-running.html">CLI guide</a></p>
             </section>
             <nav class="next-page" aria-label="Page navigation"><a href="index.html#use-cases">← All use-cases</a><a href="use-case-kubernetes.html">Next: Kubernetes →</a></nav>
         </article>

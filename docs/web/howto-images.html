@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Build &amp; sign images | kube-vm guides</title>
+    <meta name="description" content="Build ext4 disks from Docker images with the separate builder and manage signed artifacts." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / guides</span></a>
+    <div><a href="index.html#guides">All guides</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">03 / Practical guide</p>
+        <h1>Build &amp; sign images</h1>
+        <p>Build ext4 disks from Docker images with the separate builder and manage signed artifacts.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Practical guides">
+            <h2>Get started &amp; use</h2>
+            <ol>
+                <li><a href="howto-install.html">Install &amp; build</a></li>
+<li><a href="howto-configuration.html">Configure the services</a></li>
+<li><a href="howto-images.html" aria-current="page">Build &amp; sign images</a></li>
+<li><a href="howto-running.html">Run &amp; control VMs</a></li>
+<li><a href="howto-provisioning.html">Provision guest files &amp; SSH</a></li>
+<li><a href="howto-lifecycle.html">Pause &amp; checkpoint</a></li>
+<li><a href="howto-storage.html">Storage &amp; boot options</a></li>
+<li><a href="howto-networking.html">Network VMs</a></li>
+<li><a href="howto-web-api.html">Web UI &amp; API</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article howto">
+
+
+<h2 id="standalone-image-builder-and-signer">Standalone image builder and signer</h2>
+<p><code>kube-vm-builder/</code> is an independent Go module staged here for extraction into
+the separate <strong>kube-vm-builder</strong> repository. It has no imports from kube-vm.
+The root module uses a local <code>replace</code> only to share its socket client/protocol;
+the VM runner and <code>kube-vmctl</code> no longer import Docker or image-build code.
+<code>make build</code> does not build or launch the builder.</p>
+<p>Build it with <code>make build-builder</code>, or independently:</p>
+<pre><code class="language-sh">cd kube-vm-builder
+go build -o ../bin/kube-vm-builder ./cmd/kube-vm-builder
+</code></pre>
+<p>Operator setup (use an owner-only directory whose parents are not
+group/world-writable):</p>
+<pre><code class="language-sh"># Offline operator operation; creates new files only, never overwrites keys.
+bin/kube-vm-builder local-image keygen \
+  --private-key /secure/image.key --public-key /secure/image.key.pub
+
+# Run explicitly with Docker + loop-mount privileges. Never install setuid.
+# Supply a secret, randomly generated token of at least 32 characters through
+# the environment; don't put tokens in URLs, Dockerfiles, or shell history.
+export KUBEVM_BUILDER_TOKEN
+bin/kube-vm-builder serve --signing-key /secure/image.key \
+  --work-dir /var/lib/kube-vm-builder --image-dir /var/lib/kube-vm/base-disks \
+  --socket /run/kube-vm-builder/builder.sock
+</code></pre>
+<p>If startup reports an existing socket, do not delete it while a builder is
+running. A live socket now produces an "already accepting connections" error;
+use the existing service or stop it before starting a foreground instance.
+For a socket left after a crash, stop the builder service first, then retry with
+<code>sudo bin/kube-vm-builder serve --config /etc/kube-vm/config.json --remove-stale-socket</code>.
+This explicit recovery requires an operator-owned socket in a secure directory
+and a refused connection; it rejects live sockets, regular files, symlinks, and
+ambiguous failures. Do not recover concurrently with another builder startup.
+Normal startup still never removes existing entries automatically.</p>
+<p>The UI is at <strong>http://127.0.0.1:9091</strong>. Paste the token into its password field,
+edit/paste a Dockerfile, select a tag, artifact name and disk size, and optionally
+sign the completed image. Docker and ext4 command output streams live, with
+explicit terminal success/error events. Download the disk and detached sidecars
+using the result buttons. The standalone page keeps its builder token only in
+memory; the integrated page reuses the VM UI's existing origin-local token storage.
+Neither page stores signing keys;
+private signing keys never enter API requests, responses, or the browser.
+Use the CLI for large image downloads (the browser assembles a download Blob
+in memory). No relative <code>COPY</code>/<code>ADD</code> files or build-context directory are uploaded:
+only Dockerfile contents are sent. Such Dockerfiles must be context-free;
+network <code>ADD</code> sources and <code>RUN</code> commands remain Docker operations. An empty
+Dockerfile exports an existing daemon-local image. Base images must already
+be available to Docker, or be resolved during a Dockerfile build. Dockerfile
+builds use the daemon's BuildKit builder through the Docker Engine API, so
+multiline <code>RUN</code> heredocs are supported without a local Docker CLI.
+BuildKit step progress, cache hits, and stdout/stderr stream live to both CLI
+clients and the web UI. To bypass Docker's layer cache, pass <code>--no-cache</code> to
+either client's <code>build-disk</code> command, select <strong>Build Dockerfile without cache</strong>
+in either web UI, or set <code>NO_CACHE=true</code> with <code>make build-disk</code>.
+The API equivalent is <code>"no_cache": true</code> on a build request. Caching remains
+enabled by default; this option has no effect when exporting an existing image
+without a Dockerfile and does not force pulling newer base images.</p>
+<p>Dockerfile builds automatically update the selected Docker tag, so tags can be
+reused. In either builder UI, select <strong>Replace existing disk image and its signing
+sidecars</strong> to rebuild an existing artifact name (API: <code>"replace": true</code>).
+Without this opt-in, existing disk images and sidecars remain protected.
+Replacement also works for disks from a previous builder session. The new image
+is built and, if requested, signed before publication; failed builds leave the
+previous disk intact. Unsigned replacements remove stale signing sidecars.
+Stop VMs using the base disk before replacing it. Updating a Docker tag happens
+during the Dockerfile build and is not rolled back if later disk creation fails.</p>
+<pre><code class="language-sh">bin/kube-vm-builder --builder-socket /run/kube-vm-builder/builder.sock build-disk \
+  --tag guest:latest --dockerfile ./Dockerfile --disk-image guest.img --sign
+
+# kube-vmctl is a handoff client, not a local privileged builder.
+bin/kube-vmctl --builder-socket /run/kube-vm-builder/builder.sock build-disk \
+  --tag guest:latest --dockerfile - --disk-image second.img &lt; Dockerfile
+bin/kube-vmctl --builder-socket /run/kube-vm-builder/builder.sock image sign second.img
+bin/kube-vmctl image download second.img.manifest
+bin/kube-vmctl image download second.img.sig
+
+# Optional: generate the single operator-configured daemon key if absent.
+# No key paths are accepted from clients; only its public hex value is returned.
+bin/kube-vmctl image keygen
+
+# Explicit offline signing / verification, without any VM policy change:
+bin/kube-vm-builder local-image sign ./guest.img --key /secure/image.key
+bin/kube-vm-builder local-image verify ./guest.img \
+  --public-key /secure/image.key.pub
+</code></pre>
+<p><code>--socket</code> remains the <strong>VM</strong> socket in <code>kube-vmctl</code>; <code>--builder-socket</code> is
+independent. Builder commands refuse elevated setuid/setgid clients; rebuild old
+setuid <code>kube-vmctl</code> installations before using them. Client Dockerfile paths are
+read locally; <code>--disk-dir</code> is used locally only. Existing downloads, artifacts,
+keys, and sidecars are never overwritten.</p>
+<p>The service is privileged host access, not a multi-tenant sandbox. Treat token
+holders and Unix-socket users as trusted host administrators; Dockerfiles can
+execute arbitrary build commands and contact networks. The builder defaults to
+<code>127.0.0.1:9091</code>; plaintext HTTP is allowed only on loopback. Non-loopback binding
+(including <code>serve --http=0.0.0.0:9091</code>) requires HTTPS via <code>--tls-cert</code> and
+<code>--tls-key</code> or the protected configuration generated by <code>kube-vm config init</code>.
+All TCP bindings <strong>refuse startup without a token of at least 32 random
+characters</strong>, even with HTTPS or on localhost. Disable TCP with
+<code>serve --http=''</code> for socket-only operation. The Unix socket is <code>0600</code>, and a
+pre-existing socket/path is never blindly unlinked. Use HTTPS with a certificate
+valid for the remote hostname/IP, a trusted TLS proxy, or an SSH tunnel for remote
+administration; don't expose the plaintext HTTP port. Generated bootstrap
+certificates cover localhost only, not remote addresses.
+All API routes (including downloads) require bearer auth on TCP and reject
+cross-origin requests. Use a supported patched Docker <strong>Engine</strong>: the v27 Docker
+SDK dependency is client-only, not an embedded Docker daemon; old Engine
+authorization/archive vulnerabilities are not fixed by this extraction.</p>
+<p>The same API is available over HTTP and the Unix socket:
+<code>POST /api/operate</code> accepts <code>{"action":"build","name":"guest.img","tag":"guest:latest","size":"2500M","dockerfile":"FROM ubuntu:24.04\n","sign":true}</code>.
+Actions <code>sign</code> (with <code>name</code>) and <code>keygen</code> use only the preconfigured daemon key.
+Responses stream NDJSON <code>log</code> events followed by exactly one <code>result</code> or <code>error</code>;
+clients must check the terminal event, not just HTTP status.
+<code>GET /api/artifacts/NAME</code> downloads an owned disk or sidecar. On TCP, use the
+standard HTTP bearer-token authentication header. Socket access
+is authorized by filesystem permissions.</p>
+<p>The daemon owns a <code>0700</code> workspace and per-job subdirectories, serializes
+build/sign/keygen operations, limits requests to 1 MiB and streamed logs to
+4 MiB, and caps disk sizes at <code>--max-size</code> (default <code>64G</code>, minimum <code>16M</code>).
+Completed disks and detached sidecars are published exclusively into the
+operator-configured shared image directory, outside the job workspace. New image
+directories are <code>0700</code>; existing root/daemon-owned <code>0755</code> directories are allowed,
+but symlinks and group/world-writable ancestors are rejected. Published files
+are <code>0600</code>; run the VM daemon under an identity able to read them. Sidecars are
+published before the disk, so incomplete builds/copies never become selectable.
+Cross-filesystem publication stages a full logical copy privately before atomic,
+no-overwrite publication; allow enough free space for nonsparse copies.
+At most 32 job/session-output entries are accepted (signed sidecars also consume
+entries); unrelated preexisting base disks do not consume this limit.
+Operations time out after 30 minutes; cancellation kills disk
+commands and cancels Docker requests. Unmount/fsck failures prevent signing;
+<code>e2fsck</code> exit status 1 is corrected success, while status 2 fails.
+Failed workspaces are deliberately retained, because recursively deleting a
+still-mounted rootfs is unsafe. An operator must inspect/unmount them before
+cleanup. Completed artifacts persist but API download/sign ownership is limited
+to artifacts built during the <strong>current server session</strong>; after restart, archive
+or remove old outputs offline before reusing names. No remote deletion, arbitrary
+path signing, or VM runtime verification policy is exposed.</p>
+<p>Signing reuses <strong>PR #9's exact format</strong>: hex Ed25519 key files (64-byte private,
+32-byte public), a 60-byte <code>.manifest</code> (16-byte magic, little-endian version 1
+and logical image length, then SHA-256), and a raw 64-byte detached <code>.sig</code>.
+The digest covers the entire logical disk, including sparse zero regions.
+<strong>Runtime verification/enforcement remains in unmerged PR #9</strong>; building or
+signing here does not make the current kube-vm runtime enforce signatures.</p>
+            <nav class="next-page" aria-label="Guide navigation">
+                <a href="index.html#guides">← All guides</a><a href="howto-running.html">Next: Run &amp; control VMs →</a>
+            </nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Practical guides · Linux + KVM + Go</footer>
+</body>
+</html>

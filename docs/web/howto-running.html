@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Run &amp; control VMs | kube-vm guides</title>
+    <meta name="description" content="Boot directly, manage a daemon with kube-vmctl, attach consoles, and connect by SSH or vsock." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / guides</span></a>
+    <div><a href="index.html#guides">All guides</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">04 / Practical guide</p>
+        <h1>Run &amp; control VMs</h1>
+        <p>Boot directly, manage a daemon with kube-vmctl, attach consoles, and connect by SSH or vsock.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Practical guides">
+            <h2>Get started &amp; use</h2>
+            <ol>
+                <li><a href="howto-install.html">Install &amp; build</a></li>
+<li><a href="howto-configuration.html">Configure the services</a></li>
+<li><a href="howto-images.html">Build &amp; sign images</a></li>
+<li><a href="howto-running.html" aria-current="page">Run &amp; control VMs</a></li>
+<li><a href="howto-provisioning.html">Provision guest files &amp; SSH</a></li>
+<li><a href="howto-lifecycle.html">Pause &amp; checkpoint</a></li>
+<li><a href="howto-storage.html">Storage &amp; boot options</a></li>
+<li><a href="howto-networking.html">Network VMs</a></li>
+<li><a href="howto-web-api.html">Web UI &amp; API</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article howto">
+
+
+<h2 id="running-kube-vm-directly">Running kube-vm Directly</h2>
+<p>Local mode (no daemon) example:</p>
+<pre><code class="language-sh">./bin/kube-vm -server=false \
+  -kernel ./bzImage \
+  -initrd ./initrd.cpio.gz \
+  -cmdline &quot;console=hvc0 reboot=t&quot;
+</code></pre>
+<p>Useful direct flags:</p>
+<ul>
+<li><code>-mem</code> MiB (default <code>1024</code>)</li>
+<li><code>-cpu</code> vCPUs (default <code>1</code>)</li>
+<li><code>-kernel</code> kernel path/URL</li>
+<li><code>-initrd</code> initrd path/URL</li>
+<li><code>-cmdline</code> guest kernel cmdline</li>
+<li><code>-firmware</code> firmware image path/URL (experimental firmware boot)</li>
+<li><code>-iso</code> ISO path/URL (attached as read-only block)</li>
+<li><code>-block</code> repeatable block device spec (supports <code>:ro</code>)</li>
+<li><code>-cow-block BASE=OVERLAY</code> repeatable writable copy-on-write block device</li>
+<li><code>-io-uring-block</code> opt in to experimental Linux io_uring for raw file-backed block devices</li>
+<li><code>-io-uring-queue-depth</code> maximum requests per block I/O batch (default <code>32</code>, range <code>1</code>–<code>256</code>; <code>0</code> selects the default)</li>
+<li><code>-tap</code> TAP interface name</li>
+<li><code>-nat</code> auto-create TAP with host NAT (Linux only, mutually exclusive with <code>-tap</code>)</li>
+<li><code>-vhost-net</code> request vhost-net acceleration for TAP networking (currently rejected; requires <code>-tap</code> and cannot be combined with <code>-nat</code>)</li>
+</ul>
+<h3 id="experimental-asynchronous-block-io">Experimental asynchronous block I/O</h3>
+<p><code>kube-vm</code> and <code>kube-vmctl start</code> / <code>run</code> accept <code>--io-uring-block</code> and
+<code>--io-uring-queue-depth</code>. Acceleration is disabled by default and changes only
+the host backend; guest virtio drivers and negotiated features are unchanged.
+The web UI exposes the same opt-in checkbox and queue depth under <strong>Show advanced</strong>
+in the VM launch form, including saved and recent launch configurations.
+For example:</p>
+<pre><code class="language-sh">./bin/kube-vmctl start --detach --kernel ./bzImage \
+  --block file:/var/lib/kube-vm/guest.img \
+  --io-uring-block --io-uring-queue-depth 32
+</code></pre>
+<p>The backend probes ring creation and required operations at runtime. Unsupported
+hosts, kernels, container policies, and storage backends retain synchronous I/O.
+Only raw file-backed disks (including file-backed read-only media) are candidates:
+COW overlays, memory disks, HTTP storage, TAP networking, console, and vsock keep
+their existing implementations. No additional host permissions should be granted
+solely to bypass an io_uring restriction.</p>
+<p>Requests use host-owned buffers and bounded batches, with completions published
+in submission order. Flushes and conflicting accesses preserve ordering.
+Pause, snapshots, and shutdown wait for outstanding batch I/O before proceeding;
+slow backing storage can therefore delay these operations. Acceleration is a
+host launch choice, not a saved guest feature: request it again when launching
+from a snapshot.</p>
+<p>Performance improvements are workload-dependent, not guaranteed. Compare the
+default path and the opt-in path using identical guest workloads, request sizes,
+and queue depths; measure throughput, tail latency, host CPU, memory, and syscall
+counts. Low-depth and cached workloads may regress because batching and buffer
+copies add overhead. TAP and COW acceleration remain deferred until measurement
+justifies backend-specific changes.</p>
+<p>The backend microbenchmark compares synchronous, bounded-worker, and io_uring
+file reads (the io_uring cases skip when unavailable):</p>
+<pre><code class="language-sh">go test -run '^$' -bench BenchmarkBlockFileBackends -benchmem ./virtio
+</code></pre>
+<p>This measures backend overhead, not end-to-end guest performance.</p>
+<h2 id="daemon-mode">Daemon Mode</h2>
+<p>Start daemon and control socket:</p>
+<pre><code class="language-sh">./bin/kube-vm -server -socket /run/kube-vm/control.sock
+</code></pre>
+<p>Control socket default is <code>/run/kube-vm/control.sock</code>; the builder socket default
+is <code>/run/kube-vm-builder/builder.sock</code>. Explicit socket flags and configured
+socket paths remain supported. <code>KUBEVM_SOCKET</code> overrides the CLI's fallback
+control socket path.</p>
+<h2 id="kube-vmctl">kube-vmctl</h2>
+<p><code>kube-vmctl</code> controls the daemon over the Unix socket.</p>
+<p>General:</p>
+<pre><code class="language-sh">./bin/kube-vmctl -socket /run/kube-vm/control.sock &lt;command&gt; [flags]
+</code></pre>
+<p>Commands:</p>
+<ul>
+<li><code>status</code> / <code>info</code></li>
+<li><code>list</code></li>
+<li><code>start</code> / <code>run</code></li>
+<li><code>connect</code> / <code>attach</code></li>
+<li><code>shutdown</code> / <code>stop</code> / <code>quit</code></li>
+<li><code>provision-disk</code> (offline; no daemon required)</li>
+<li><code>template list|save|promote|start|delete</code> (daemon required)</li>
+</ul>
+<h3 id="guest-unix-sockets-over-vsock">Guest Unix sockets over vsock</h3>
+<p>With an initrd built from <code>kube-vm-init</code> that includes the vsock proxy and a
+kernel with <code>CONFIG_VIRTIO_VSOCKETS</code>, opt in when starting the VM:</p>
+<pre><code class="language-sh">./bin/kube-vmctl start --detach --uid app --kernel ./bzImage --initrd ./initrd.cpio.gz \
+  --block file:/var/lib/kube-vm/app.img --vsock 1024
+./bin/kube-vmctl vsock --uid app --listen /tmp/app.sock /run/app.sock
+</code></pre>
+<p>The start flag enables a guest virtio-vsock device (CID 3 by default) and
+passes <code>ginit.vsock_port=1024</code> to the guest init. The init listens on that port
+and connects each incoming stream to the requested absolute Unix socket path
+inside the mounted root filesystem. The second command runs until interrupted;
+local clients can connect to <code>/tmp/app.sock</code> as though they were connecting to
+<code>/run/app.sock</code> in the VM. The host listening socket is mode <code>0600</code>; only
+trusted local clients should be given access. A missing guest socket or disabled
+vsock reports an error rather than silently establishing a dead connection.
+For clients that accept a URI rather than a socket path, use three slashes before
+an absolute path (for example <code>unix:///tmp/app.sock</code>, not <code>unix://tmp/app.sock</code>).
+The forwarder prints a listening URI and logs each local connection, so a client
+error with no connection log means the request never reached the proxy.
+In the web launch form, set <strong>Guest vsock proxy port</strong> to the desired port;
+saved web configurations and <code>kubevmctl template save</code>
+preserve it. An explicit <code>ginit.vsock_port=1024</code> in the cmdline also enables
+the host bridge at port 1024 when the separate port field is blank; conflicting
+port values fail at launch.
+<code>kube-vmctl examine VM</code> reports <code>vsock_port=0</code> when the VM has no attached
+vsock device. A running VM without the device must be restarted with vsock
+enabled; changing the kernel command-line option cannot hot-plug hardware.
+The host and guest must use compatible builds of kube-vm and kube-vm-init.
+Live vsock devices do not support VM checkpoint or disk-backed pause.</p>
+<h3 id="shared-configuration-catalog">Shared configuration catalog</h3>
+<p><code>kube-vmctl template list</code> and the web UI configuration library use the same
+daemon-owned catalog, including <code>saved</code>, <code>template</code>, <code>recent</code>, and read-only
+<code>global</code> entries. The CLI's <code>TYPE</code> column corresponds to the GUI source column.
+Neither client guesses the store location: the daemon uses <code>kube_vm.vm_dir</code>
+(or its control socket directory when no VM directory is configured).</p>
+<p>Use the <strong>Template</strong> action beside a saved/recent GUI configuration, or
+<code>kube-vmctl template promote NAME-OR-ID</code>, to promote it in place. Its ID,
+creation timestamp, and boot settings are preserved. Saving through
+<code>template save</code> creates a template directly. Both interfaces see changes on
+their next refresh; restart the daemon as well as rebuilding the CLI when
+upgrading to the catalog protocol. An unavailable/older daemon produces an
+error rather than silently reading a different local file.</p>
+<p>Recent launches are now daemon-owned too. Existing browser-local recent history
+is imported on the next authenticated GUI refresh and removed locally only
+after a successful import. Replayed imports never overwrite shared entries.
+The global default is visible even when HTTP is disabled and cannot be deleted
+or overwritten.</p>
+<p><code>make build-disk</code> uses the shared builder configuration and canonical default;
+set <code>BUILDER_SOCKET</code> only to explicitly override that socket. Existing custom
+socket paths remain supported through configuration/flags. For older manual
+deployments using a temporary control socket, keep the explicit legacy socket
+until any socket-adjacent saved catalog has been moved to the configured VM
+directory; changing a socket path does not move data.</p>
+<p>Examples:</p>
+<pre><code class="language-sh"># Start and attach console immediately
+./bin/kube-vmctl start -kernel ./bzImage -initrd ./initrd.cpio.gz
+
+# Start detached
+./bin/kube-vmctl start -detach -kernel ./bzImage -initrd ./initrd.cpio.gz
+
+# Start with a writable copy-on-write disk overlay
+./bin/kube-vmctl start -detach \
+  --kernel ./bzImage \
+  --initrd ./initrd.cpio.gz \
+  --cow-block /var/lib/kube-vm/base.img=/var/lib/kube-vm/vm1.overlay
+
+# List VMs and their current state
+./bin/kube-vmctl list
+
+# Attach later
+./bin/kube-vmctl connect -uid abc123
+
+# SSH to a NATed guest by VM UID
+./bin/kube-vmctl ssh abc123
+
+# Run a remote command against a guest
+./bin/kube-vmctl ssh 10.0.2.15 -- uname -a
+
+# Pipe a local script into the guest shell
+./bin/kube-vmctl ssh abc123 -- sh -s &lt; setup.sh
+
+# Supply a password non-interactively for a script-driven SSH command
+KUBEVM_SSH_PASSWORD=secret ./bin/kube-vmctl ssh -l root abc123 -- sh -s &lt; setup.sh
+
+# Auto-accept a first-seen host key for non-interactive runs
+KUBEVM_SSH_ACCEPT_NEW_HOSTS=1 KUBEVM_SSH_PASSWORD=secret ./bin/kube-vmctl ssh -l root abc123 -- sh -s &lt; setup.sh
+
+# Disable SSH host key verification entirely
+KUBEVM_SSH_IGNORE_HOST_KEY=1 KUBEVM_SSH_PASSWORD=secret ./bin/kube-vmctl ssh -l root abc123
+
+# Stop VM
+./bin/kube-vmctl shutdown -uid abc123
+</code></pre>
+<p>Existing-VM commands (<code>stop</code>, <code>pause</code>, <code>resume</code>, <code>status</code>, <code>examine</code>, <code>console</code>,
+<code>ssh</code>, <code>save</code>, and <code>restore</code>) accept a full UID or a unique leading prefix,
+either positionally or through <code>--uid</code> where supported. For example,
+<code>kube-vmctl stop f</code> targets the only VM whose UID begins with <code>f</code>. If several
+UIDs match, the command lists the matches and refuses to act until more
+characters are supplied. An exact UID always wins over longer prefix matches.
+New UIDs supplied to <code>start</code> or template launch commands are used literally.</p>
+<p>The CLI (<code>list</code>, <code>status</code>, and <code>examine</code>) and webUI report <code>running</code>, <code>paused</code>,
+or <code>stopped</code>. Stopped VMs remain visible until the daemon exits, including after
+guest shutdown, with their last configuration and uptime. Starting a new VM
+with the same UID replaces the stopped entry once cleanup completes; supply
+the desired start options or a saved configuration as usual.</p>
+<h2 id="vm-ids-and-console-sockets">VM IDs and Console Sockets</h2>
+<ul>
+<li>VM UIDs are 6 characters if auto-generated.</li>
+<li>Per-VM console socket path is:</li>
+</ul>
+<pre><code class="language-text">&lt;socket&gt;.&lt;uid&gt;.console
+</code></pre>
+<p>Example with default socket:</p>
+<pre><code class="language-text">/run/kube-vm/control.sock.abc123.console
+</code></pre>
+            <nav class="next-page" aria-label="Guide navigation">
+                <a href="index.html#guides">← All guides</a><a href="howto-provisioning.html">Next: Provision guest files &amp; SSH →</a>
+            </nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Practical guides · Linux + KVM + Go</footer>
+</body>
+</html>

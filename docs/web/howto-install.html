@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Install &amp; build | kube-vm guides</title>
+    <meta name="description" content="Prepare a Linux host, build or install binaries, and start both services." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / guides</span></a>
+    <div><a href="index.html#guides">All guides</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">01 / Practical guide</p>
+        <h1>Install &amp; build</h1>
+        <p>Prepare a Linux host, build or install binaries, and start both services.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Practical guides">
+            <h2>Get started &amp; use</h2>
+            <ol>
+                <li><a href="howto-install.html" aria-current="page">Install &amp; build</a></li>
+<li><a href="howto-configuration.html">Configure the services</a></li>
+<li><a href="howto-images.html">Build &amp; sign images</a></li>
+<li><a href="howto-running.html">Run &amp; control VMs</a></li>
+<li><a href="howto-provisioning.html">Provision guest files &amp; SSH</a></li>
+<li><a href="howto-lifecycle.html">Pause &amp; checkpoint</a></li>
+<li><a href="howto-storage.html">Storage &amp; boot options</a></li>
+<li><a href="howto-networking.html">Network VMs</a></li>
+<li><a href="howto-web-api.html">Web UI &amp; API</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article howto">
+
+
+<h2 id="requirements">Requirements</h2>
+<ul>
+<li>Linux amd64 host</li>
+<li><code>/dev/kvm</code> available</li>
+<li>Go 1.26+</li>
+<li>for TAP networking: permissions to create/use TAP interfaces</li>
+<li>for NAT networking: <code>ip</code> and <code>iptables</code> available on host</li>
+<li>for image building: a separately operated <code>kube-vm-builder</code> daemon with a
+  supported, patched Docker Engine, <code>mkfs.ext4</code>, <code>e2fsck</code>, and loop mount
+  permissions (normally run explicitly as root; never setuid or automatic sudo)</li>
+</ul>
+<h2 id="build">Build</h2>
+<pre><code class="language-sh">make build
+</code></pre>
+<p>This creates:</p>
+<ul>
+<li><code>./bin/kube-vm</code></li>
+<li><code>./bin/kube-vmctl</code> (not setuid)</li>
+</ul>
+<p>Builds do not require sudo or apply setuid permissions. To build and install all
+three binaries (<code>kube-vm</code>, <code>kube-vmctl</code>, and <code>kube-vm-builder</code>):</p>
+<pre><code class="language-sh">sudo make install
+</code></pre>
+<p>Installation defaults to <code>/usr/local/bin</code> with mode <code>0755</code> for every binary.
+Run privileged daemons explicitly with sudo or through systemd; the installed
+binaries are never setuid. <code>make install</code> only installs binaries: it does not
+generate configuration, install service units, or start/restart services.</p>
+<p>Installation variables:</p>
+<ul>
+<li><code>PREFIX</code> defaults to <code>/usr/local</code>; <code>BINDIR</code> defaults to <code>$(PREFIX)/bin</code>.</li>
+<li><code>DESTDIR</code> optionally stages installation beneath a packaging root.</li>
+<li><code>OUTDIR</code> selects the build output directory (default <code>bin</code>).</li>
+<li><code>INSTALL</code> selects the installation utility (default <code>install</code>).</li>
+</ul>
+<p>For example, <code>make install PREFIX="$HOME/.local"</code> installs without sudo, and
+<code>make install DESTDIR=/tmp/kube-vm-package</code> stages the default installation under
+<code>/tmp/kube-vm-package/usr/local/bin</code>.</p>
+<h2 id="make-targets">Make Targets</h2>
+<ul>
+<li><code>make build</code>: build daemon and client</li>
+<li><code>make build-vm</code>: build <code>kube-vm</code></li>
+<li><code>make build-client</code>: build <code>kube-vmctl</code></li>
+<li><code>make build-builder</code>: build the separate <code>bin/kube-vm-builder</code> binary</li>
+<li><code>make install</code>: build and install all three binaries (requires write access to <code>BINDIR</code>)</li>
+<li><code>make clean</code>: remove binaries</li>
+<li><code>make demo</code>: start the demo screen session using installed binaries</li>
+<li><code>make exit-demo</code>: stop demo screen session</li>
+<li><code>make build-disk DOCKER_TAG=&lt;image&gt;</code>: create ext4 disk image from Docker image contents</li>
+</ul>
+<p><code>build-disk</code> variables:</p>
+<ul>
+<li><code>DOCKER_TAG</code> required</li>
+<li><code>DOCKERFILE</code> optional (if set, image is built first)</li>
+<li><code>NO_CACHE</code> default <code>false</code> (set <code>true</code> to rebuild Dockerfile layers without cache)</li>
+<li><code>DISK_IMG</code> default <code>kube-vm-disk.img</code></li>
+<li><code>DISK_DIR</code> default <code>disks</code> (a <strong>client-local download directory</strong>)</li>
+<li><code>DISK_SIZE</code> default <code>2500M</code></li>
+<li><code>BUILDER_SOCKET</code> default <code>/run/kube-vm-builder/builder.sock</code></li>
+<li><code>MOUNT_DIR</code> / <code>--mount-dir</code> are now rejected: mounts belong to the builder,
+  not to the client. No client-controlled host path is sent to the builder.</li>
+</ul>
+<p>Example:</p>
+<pre><code class="language-sh">make build-disk DOCKER_TAG=my-rootfs DOCKERFILE=./Dockerfile DISK_IMG=guest.img
+</code></pre>
+<h2 id="start-the-services">Start the services</h2>
+<p>Install and start both services together:</p>
+<pre><code class="language-sh">sudo make install
+sudo kube-vm config init
+sudo install -m 0644 deploy/systemd/kube-vm.* deploy/systemd/kube-vm-builder.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kube-vm.target
+</code></pre>
+<p>The units create private runtime directories and the generated builder's persistent
+workspace. Use the generated paths when installing these units; for custom paths,
+provision equally protected directories yourself. Each service also runs
+independently (<code>systemctl start kube-vm-builder.service</code> or <code>kube-vm.service</code>);
+stopping/restarting the VM does not stop/restart the builder. Stopping the target
+stops both. Docker and host image tools must already be installed/running.
+No privileged subprocess launcher is added to the VM. Changes require a service
+restart. After installation, <code>make demo</code> launches the installed VM and builder
+under screen using <code>/etc/kube-vm/config.json</code>, with no embedded password. Run
+the demo as your normal user; its daemon windows invoke sudo. Provision the
+configuration and its protected directories first, and stop the systemd services
+before starting the demo so they do not compete for sockets/ports.</p>
+<p>The demo does not build or install binaries automatically. It uses <code>BINDIR</code>
+(default <code>/usr/local/bin</code>) and <code>CONFIG</code> (default <code>/etc/kube-vm/config.json</code>), so
+custom installations can run with
+<code>make demo PREFIX=/opt/kube-vm CONFIG=/etc/kube-vm/demo.json</code>.
+The bundled systemd units still use
+<code>/usr/local/bin</code>; update their <code>ExecStart</code> paths for custom installations.
+A packaging <code>DESTDIR</code> is not a runtime prefix
+and is rejected by the demo. Use <code>make exit-demo</code> to stop the screen session.</p>
+            <nav class="next-page" aria-label="Guide navigation">
+                <a href="index.html#guides">← All guides</a><a href="howto-configuration.html">Next: Configure the services →</a>
+            </nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Practical guides · Linux + KVM + Go</footer>
+</body>
+</html>

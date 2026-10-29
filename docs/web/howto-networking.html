@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Network VMs | kube-vm guides</title>
+    <meta name="description" content="Configure TAP, NAT, multiple interfaces, DHCP and guest connectivity." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / guides</span></a>
+    <div><a href="index.html#guides">All guides</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">08 / Practical guide</p>
+        <h1>Network VMs</h1>
+        <p>Configure TAP, NAT, multiple interfaces, DHCP and guest connectivity.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Practical guides">
+            <h2>Get started &amp; use</h2>
+            <ol>
+                <li><a href="howto-install.html">Install &amp; build</a></li>
+<li><a href="howto-configuration.html">Configure the services</a></li>
+<li><a href="howto-images.html">Build &amp; sign images</a></li>
+<li><a href="howto-running.html">Run &amp; control VMs</a></li>
+<li><a href="howto-provisioning.html">Provision guest files &amp; SSH</a></li>
+<li><a href="howto-lifecycle.html">Pause &amp; checkpoint</a></li>
+<li><a href="howto-storage.html">Storage &amp; boot options</a></li>
+<li><a href="howto-networking.html" aria-current="page">Network VMs</a></li>
+<li><a href="howto-web-api.html">Web UI &amp; API</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article howto">
+
+
+<h2 id="networking-tap">Networking (TAP)</h2>
+<p>Attach virtio-net backed by TAP:</p>
+<pre><code class="language-sh">./bin/kube-vmctl start -kernel ./bzImage -initrd ./initrd.cpio.gz -tap tap0
+</code></pre>
+<p>If TAP does not exist, kube-vm attempts to create it via <code>/dev/net/tun</code>.</p>
+<p>The web UI's <strong>Network interfaces</strong> section can add or remove NIC rows before
+launch. Each row chooses NAT or TAP from a dropdown. TAP names default to
+<code>&lt;VM UID&gt;-&lt;interface number&gt;</code> (shortened with a hash if needed to fit Linux's
+15-character limit), and can be overridden with a custom name. vhost-net
+remains unavailable. The VM start API and saved configurations accept a <code>nics</code> array:</p>
+<pre><code class="language-json">{&quot;nics&quot;:[{&quot;nat&quot;:true},{&quot;tap&quot;:&quot;tap1&quot;}]}
+</code></pre>
+<p>Each active row becomes a separate virtio-MMIO NIC in the guest. The existing
+<code>-nat</code>/<code>-tap</code> flags and top-level API fields still configure a single NIC when
+<code>nics</code> is omitted. This is boot-time configuration, not device hotplug. Guest
+images must configure each additional interface (for example via DHCP or
+static addressing). VM details expose the interfaces in <code>network_interfaces</code>;
+<code>nics</code> in VM details remains the per-interface traffic counters.</p>
+<p><code>-vhost-net</code> is accepted by both <code>kube-vm</code> and <code>kube-vmctl</code>, but current builds reject it at runtime because kernel vhost queue wiring has not been implemented yet.</p>
+<h2 id="networking-nat">Networking (NAT)</h2>
+<p>Enable Linux host-side NAT with automatic TAP creation:</p>
+<pre><code class="language-sh">./bin/kube-vmctl start -kernel ./bzImage -initrd ./initrd.cpio.gz -nat
+</code></pre>
+<p>NAT mode configures:</p>
+<ul>
+<li>per-VM TAP interface</li>
+<li>host IPv4 forwarding</li>
+<li><code>iptables</code> forwarding and masquerade rules</li>
+</ul>
+<p>Notes:</p>
+<ul>
+<li><code>-nat</code> and <code>-tap</code> are mutually exclusive.</li>
+<li>NAT mode runs a DHCP service per NAT interface and hands out one lease on each.</li>
+<li>Additional NAT interfaces use distinct UID-derived subnets. The top-level
+  <code>nat_guest_ip</code> reports the first NAT interface; <code>network_interfaces</code> includes
+  each NAT interface's address and gateway.</li>
+<li>Guest IP hint and gateway are exposed in VM stats (<code>nat_guest_ip</code>, <code>nat_gateway</code>, <code>nat_subnet</code>).</li>
+</ul>
+            <nav class="next-page" aria-label="Guide navigation">
+                <a href="index.html#guides">← All guides</a><a href="howto-web-api.html">Next: Web UI &amp; API →</a>
+            </nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Practical guides · Linux + KVM + Go</footer>
+</body>
+</html>

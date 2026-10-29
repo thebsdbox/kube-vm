@@ -1,0 +1,246 @@
+# Run & control VMs
+
+Boot directly, manage a daemon with kube-vmctl, attach consoles, and connect by SSH or vsock.
+
+[Guide index](../README.md) · [Install & build](install.md) · [Configure the services](configuration.md) · [Build & sign images](images.md) · [Run & control VMs](running.md) · [Provision guest files & SSH](provisioning.md) · [Pause & checkpoint](lifecycle.md) · [Storage & boot options](storage.md) · [Network VMs](networking.md) · [Web UI & API](web-api.md)
+
+## Running kube-vm Directly
+
+Local mode (no daemon) example:
+
+```sh
+./bin/kube-vm -server=false \
+  -kernel ./bzImage \
+  -initrd ./initrd.cpio.gz \
+  -cmdline "console=hvc0 reboot=t"
+```
+
+Useful direct flags:
+
+- `-mem` MiB (default `1024`)
+- `-cpu` vCPUs (default `1`)
+- `-kernel` kernel path/URL
+- `-initrd` initrd path/URL
+- `-cmdline` guest kernel cmdline
+- `-firmware` firmware image path/URL (experimental firmware boot)
+- `-iso` ISO path/URL (attached as read-only block)
+- `-block` repeatable block device spec (supports `:ro`)
+- `-cow-block BASE=OVERLAY` repeatable writable copy-on-write block device
+- `-io-uring-block` opt in to experimental Linux io_uring for raw file-backed block devices
+- `-io-uring-queue-depth` maximum requests per block I/O batch (default `32`, range `1`–`256`; `0` selects the default)
+- `-tap` TAP interface name
+- `-nat` auto-create TAP with host NAT (Linux only, mutually exclusive with `-tap`)
+- `-vhost-net` request vhost-net acceleration for TAP networking (currently rejected; requires `-tap` and cannot be combined with `-nat`)
+
+### Experimental asynchronous block I/O
+
+`kube-vm` and `kube-vmctl start` / `run` accept `--io-uring-block` and
+`--io-uring-queue-depth`. Acceleration is disabled by default and changes only
+the host backend; guest virtio drivers and negotiated features are unchanged.
+The web UI exposes the same opt-in checkbox and queue depth under **Show advanced**
+in the VM launch form, including saved and recent launch configurations.
+For example:
+
+```sh
+./bin/kube-vmctl start --detach --kernel ./bzImage \
+  --block file:/var/lib/kube-vm/guest.img \
+  --io-uring-block --io-uring-queue-depth 32
+```
+
+The backend probes ring creation and required operations at runtime. Unsupported
+hosts, kernels, container policies, and storage backends retain synchronous I/O.
+Only raw file-backed disks (including file-backed read-only media) are candidates:
+COW overlays, memory disks, HTTP storage, TAP networking, console, and vsock keep
+their existing implementations. No additional host permissions should be granted
+solely to bypass an io_uring restriction.
+
+Requests use host-owned buffers and bounded batches, with completions published
+in submission order. Flushes and conflicting accesses preserve ordering.
+Pause, snapshots, and shutdown wait for outstanding batch I/O before proceeding;
+slow backing storage can therefore delay these operations. Acceleration is a
+host launch choice, not a saved guest feature: request it again when launching
+from a snapshot.
+
+Performance improvements are workload-dependent, not guaranteed. Compare the
+default path and the opt-in path using identical guest workloads, request sizes,
+and queue depths; measure throughput, tail latency, host CPU, memory, and syscall
+counts. Low-depth and cached workloads may regress because batching and buffer
+copies add overhead. TAP and COW acceleration remain deferred until measurement
+justifies backend-specific changes.
+
+The backend microbenchmark compares synchronous, bounded-worker, and io_uring
+file reads (the io_uring cases skip when unavailable):
+
+```sh
+go test -run '^$' -bench BenchmarkBlockFileBackends -benchmem ./virtio
+```
+
+This measures backend overhead, not end-to-end guest performance.
+
+## Daemon Mode
+
+Start daemon and control socket:
+
+```sh
+./bin/kube-vm -server -socket /run/kube-vm/control.sock
+```
+
+Control socket default is `/run/kube-vm/control.sock`; the builder socket default
+is `/run/kube-vm-builder/builder.sock`. Explicit socket flags and configured
+socket paths remain supported. `KUBEVM_SOCKET` overrides the CLI's fallback
+control socket path.
+
+## kube-vmctl
+
+`kube-vmctl` controls the daemon over the Unix socket.
+
+General:
+
+```sh
+./bin/kube-vmctl -socket /run/kube-vm/control.sock <command> [flags]
+```
+
+Commands:
+
+- `status` / `info`
+- `list`
+- `start` / `run`
+- `connect` / `attach`
+- `shutdown` / `stop` / `quit`
+- `provision-disk` (offline; no daemon required)
+- `template list|save|promote|start|delete` (daemon required)
+
+### Guest Unix sockets over vsock
+
+With an initrd built from `kube-vm-init` that includes the vsock proxy and a
+kernel with `CONFIG_VIRTIO_VSOCKETS`, opt in when starting the VM:
+
+```sh
+./bin/kube-vmctl start --detach --uid app --kernel ./bzImage --initrd ./initrd.cpio.gz \
+  --block file:/var/lib/kube-vm/app.img --vsock 1024
+./bin/kube-vmctl vsock --uid app --listen /tmp/app.sock /run/app.sock
+```
+
+The start flag enables a guest virtio-vsock device (CID 3 by default) and
+passes `ginit.vsock_port=1024` to the guest init. The init listens on that port
+and connects each incoming stream to the requested absolute Unix socket path
+inside the mounted root filesystem. The second command runs until interrupted;
+local clients can connect to `/tmp/app.sock` as though they were connecting to
+`/run/app.sock` in the VM. The host listening socket is mode `0600`; only
+trusted local clients should be given access. A missing guest socket or disabled
+vsock reports an error rather than silently establishing a dead connection.
+For clients that accept a URI rather than a socket path, use three slashes before
+an absolute path (for example `unix:///tmp/app.sock`, not `unix://tmp/app.sock`).
+The forwarder prints a listening URI and logs each local connection, so a client
+error with no connection log means the request never reached the proxy.
+In the web launch form, set **Guest vsock proxy port** to the desired port;
+saved web configurations and `kubevmctl template save`
+preserve it. An explicit `ginit.vsock_port=1024` in the cmdline also enables
+the host bridge at port 1024 when the separate port field is blank; conflicting
+port values fail at launch.
+`kube-vmctl examine VM` reports `vsock_port=0` when the VM has no attached
+vsock device. A running VM without the device must be restarted with vsock
+enabled; changing the kernel command-line option cannot hot-plug hardware.
+The host and guest must use compatible builds of kube-vm and kube-vm-init.
+Live vsock devices do not support VM checkpoint or disk-backed pause.
+
+### Shared configuration catalog
+
+`kube-vmctl template list` and the web UI configuration library use the same
+daemon-owned catalog, including `saved`, `template`, `recent`, and read-only
+`global` entries. The CLI's `TYPE` column corresponds to the GUI source column.
+Neither client guesses the store location: the daemon uses `kube_vm.vm_dir`
+(or its control socket directory when no VM directory is configured).
+
+Use the **Template** action beside a saved/recent GUI configuration, or
+`kube-vmctl template promote NAME-OR-ID`, to promote it in place. Its ID,
+creation timestamp, and boot settings are preserved. Saving through
+`template save` creates a template directly. Both interfaces see changes on
+their next refresh; restart the daemon as well as rebuilding the CLI when
+upgrading to the catalog protocol. An unavailable/older daemon produces an
+error rather than silently reading a different local file.
+
+Recent launches are now daemon-owned too. Existing browser-local recent history
+is imported on the next authenticated GUI refresh and removed locally only
+after a successful import. Replayed imports never overwrite shared entries.
+The global default is visible even when HTTP is disabled and cannot be deleted
+or overwritten.
+
+`make build-disk` uses the shared builder configuration and canonical default;
+set `BUILDER_SOCKET` only to explicitly override that socket. Existing custom
+socket paths remain supported through configuration/flags. For older manual
+deployments using a temporary control socket, keep the explicit legacy socket
+until any socket-adjacent saved catalog has been moved to the configured VM
+directory; changing a socket path does not move data.
+
+Examples:
+
+```sh
+# Start and attach console immediately
+./bin/kube-vmctl start -kernel ./bzImage -initrd ./initrd.cpio.gz
+
+# Start detached
+./bin/kube-vmctl start -detach -kernel ./bzImage -initrd ./initrd.cpio.gz
+
+# Start with a writable copy-on-write disk overlay
+./bin/kube-vmctl start -detach \
+  --kernel ./bzImage \
+  --initrd ./initrd.cpio.gz \
+  --cow-block /var/lib/kube-vm/base.img=/var/lib/kube-vm/vm1.overlay
+
+# List VMs and their current state
+./bin/kube-vmctl list
+
+# Attach later
+./bin/kube-vmctl connect -uid abc123
+
+# SSH to a NATed guest by VM UID
+./bin/kube-vmctl ssh abc123
+
+# Run a remote command against a guest
+./bin/kube-vmctl ssh 10.0.2.15 -- uname -a
+
+# Pipe a local script into the guest shell
+./bin/kube-vmctl ssh abc123 -- sh -s < setup.sh
+
+# Supply a password non-interactively for a script-driven SSH command
+KUBEVM_SSH_PASSWORD=secret ./bin/kube-vmctl ssh -l root abc123 -- sh -s < setup.sh
+
+# Auto-accept a first-seen host key for non-interactive runs
+KUBEVM_SSH_ACCEPT_NEW_HOSTS=1 KUBEVM_SSH_PASSWORD=secret ./bin/kube-vmctl ssh -l root abc123 -- sh -s < setup.sh
+
+# Disable SSH host key verification entirely
+KUBEVM_SSH_IGNORE_HOST_KEY=1 KUBEVM_SSH_PASSWORD=secret ./bin/kube-vmctl ssh -l root abc123
+
+# Stop VM
+./bin/kube-vmctl shutdown -uid abc123
+```
+
+Existing-VM commands (`stop`, `pause`, `resume`, `status`, `examine`, `console`,
+`ssh`, `save`, and `restore`) accept a full UID or a unique leading prefix,
+either positionally or through `--uid` where supported. For example,
+`kube-vmctl stop f` targets the only VM whose UID begins with `f`. If several
+UIDs match, the command lists the matches and refuses to act until more
+characters are supplied. An exact UID always wins over longer prefix matches.
+New UIDs supplied to `start` or template launch commands are used literally.
+
+The CLI (`list`, `status`, and `examine`) and webUI report `running`, `paused`,
+or `stopped`. Stopped VMs remain visible until the daemon exits, including after
+guest shutdown, with their last configuration and uptime. Starting a new VM
+with the same UID replaces the stopped entry once cleanup completes; supply
+the desired start options or a saved configuration as usual.
+
+## VM IDs and Console Sockets
+
+- VM UIDs are 6 characters if auto-generated.
+- Per-VM console socket path is:
+
+```text
+<socket>.<uid>.console
+```
+
+Example with default socket:
+
+```text
+/run/kube-vm/control.sock.abc123.console
+```
