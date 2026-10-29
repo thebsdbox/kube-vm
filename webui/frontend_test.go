@@ -61,13 +61,14 @@ const startFormEl = new Element(), startConnectEl = {checked: false};
 startFormEl.elements = {namedItem: () => null};
 function revealPanel() {}
 function refreshNetworkModeUI() {}
+function syncAutoTAPNames() {}
 const natModeEl = {checked: false}, cmdlineInputEl = {};
 const serialConsoleEl = {checked: false}, vhostNetEl = {checked: false};
 const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
 const nicRowsEl = {children: [], replaceChildren() { this.children = []; }};
 function addNICRow(nic) { nicRowsEl.children.push({querySelector: selector => {
 	const key = selector.match(/data-nic="([^"]+)"/)[1];
-	return key === 'tap' ? {value: nic.tap || ''} : {checked: !!nic[key]};
+	return key === 'tap' ? {value: nic.tap || '', dataset: {autoTap: 'false'}} : {value: nic.nat ? 'nat' : nic.vhost ? 'tap-vhost' : nic.tap ? 'tap' : 'none'};
 }}); }
 const container = document.getElementById('provision-rows');
 let config = {base_disk: '/base.img', uid: 'test'};
@@ -200,6 +201,10 @@ const sshHome = document.getElementById('ssh-access-home');
 	assert.equal(multiNICStart.tap, '');
 	assert.match(multiNICStart.cmdline, /ip=dhcp/);
 	assert.deepEqual(remembered.at(-1).nics, config.nics);
+	config.nics = [{tap: 'myvm-1', nat: false, vhost: false, auto_tap: true}];
+	await submit();
+	assert.deepEqual(JSON.parse(requests.at(-1).options.body).nics, [{tap: 'myvm-1', nat: false, vhost: false}]);
+	assert.equal(remembered.at(-1).nics[0].auto_tap, true);
 	config.nics = [];
 	await submit();
 	assert.deepEqual(JSON.parse(requests.at(-1).options.body).nics, []);
@@ -207,7 +212,7 @@ const sshHome = document.getElementById('ssh-access-home');
 	delete config.nics;
 	config.io_uring_block = false;
 	assert.equal(container.children.length, 0);
-	assert.equal(remembered.length, 4);
+	assert.equal(remembered.length, 5);
 	config.vsock = ''; config['vsock-cid'] = '';
 	config.cmdline = 'console=hvc0 ginit.vsock_port=1024';
 	await submit();
@@ -487,7 +492,7 @@ const natModeEl = {checked: false}, vhostNetEl = {checked: false}, serialConsole
 const nicRowsEl = {children: [], replaceChildren() { this.children = []; }};
 function addNICRow(nic) { nicRowsEl.children.push({querySelector: selector => {
 	const key = selector.match(/data-nic="([^"]+)"/)[1];
-	return key === 'tap' ? {value: nic.tap || ''} : {checked: !!nic[key]};
+	return key === 'tap' ? {value: nic.tap || '', dataset: {autoTap: 'false'}} : {value: nic.nat ? 'nat' : nic.vhost ? 'tap-vhost' : nic.tap ? 'tap' : 'none'};
 }}); }
 const fields = new Map([['vsock', {value: ''}], ['vsock-cid', {value: ''}]]);
 const startFormEl = {elements: {namedItem: key => fields.get(key)}};
@@ -496,6 +501,7 @@ function revealPanel() {}
 function clearProvisionRows() {}
 function clearSSHAccess() {}
 function refreshNetworkModeUI() {}
+function syncAutoTAPNames() {}
 class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepthEl.value : (fields.get(key)?.value || ''); } }
 ` + section("function guestVSockPortFromCmdline(", "function addProvisionRow(") +
 		section("function collectFormConfig(", "function newConfigID(") + `
@@ -596,7 +602,7 @@ const document = {
 };
 const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
 const serialConsoleEl = {checked: false};
-const fields = new Map([['vsock', {value: ''}], ['vsock-cid', {value: ''}]]);
+const fields = new Map([['uid', document.getElementById('start-uid')], ['vsock', {value: ''}], ['vsock-cid', {value: ''}]]);
 const startFormEl = {elements: {namedItem: key => fields.get(key)}};
 function revealPanel() {}
 function clearProvisionRows() {}
@@ -611,29 +617,43 @@ let cfg = collectFormConfig();
 assert.deepEqual(cfg.nics, []);
 assert.equal(cfg.nat, false);
 const first = nicRowsEl.children[0];
-first.querySelector('[data-nic="nat"]').checked = true;
+first.querySelector('[data-nic="mode"]').value = 'nat';
+first.querySelector('[data-nic="mode"]').events.change();
 addButton.events.click();
 const second = nicRowsEl.children[1];
+second.querySelector('[data-nic="mode"]').value = 'tap';
+second.querySelector('[data-nic="mode"]').events.change();
+const generatedUID = fields.get('uid').value;
+assert.match(generatedUID, /^[a-z0-9]{6}$/);
+assert.equal(second.querySelector('[data-nic="tap"]').value, generatedUID + '-2');
+assert.equal(second.querySelector('[data-nic="tap"]').dataset.autoTap, 'true');
+cfg = collectFormConfig();
+assert.deepEqual(cfg.nics, [{tap: '', nat: true, vhost: false}, {tap: generatedUID + '-2', nat: false, vhost: false, auto_tap: true}]);
+assert.equal(cfg.uid, generatedUID);
+fields.get('uid').value = 'renamed-vm';
+fields.get('uid').events.input();
+assert.equal(second.querySelector('[data-nic="tap"]').value, 'renamed-vm-2');
+fields.get('uid').value = 'very-long-vm-identifier';
+fields.get('uid').events.input();
+assert.ok(second.querySelector('[data-nic="tap"]').value.length <= 15);
+assert.match(second.querySelector('[data-nic="tap"]').value, /-2$/);
 second.querySelector('[data-nic="tap"]').value = ' tap1 ';
-second.querySelector('[data-nic="vhost"]').checked = true;
+second.querySelector('[data-nic="tap"]').events.input();
+second.querySelector('[data-nic="mode"]').value = 'tap-vhost';
+second.querySelector('[data-nic="mode"]').events.change();
 cfg = collectFormConfig();
 assert.deepEqual(cfg.nics, [{tap: '', nat: true, vhost: false}, {tap: 'tap1', nat: false, vhost: true}]);
 assert.equal(cfg.nat, true);
 assert.match(configSummary(cfg), /nat, tap:tap1 vhost/);
-first.querySelector('[data-nic="tap"]').value = 'tap0';
-assert.throws(collectFormConfig, /Interface 1: NAT cannot/);
-first.querySelector('[data-nic="tap"]').value = '';
-first.querySelector('[data-nic="vhost"]').checked = true;
-assert.throws(collectFormConfig, /Interface 1: NAT cannot/);
-first.querySelector('[data-nic="nat"]').checked = false;
-assert.throws(collectFormConfig, /Interface 1: vhost-net requires/);
-first.querySelector('[data-nic="vhost"]').checked = false;
+first.querySelector('[data-nic="mode"]').value = 'none';
+first.querySelector('[data-nic="mode"]').events.change();
+assert.equal(first.querySelector('[data-nic="tap"]').disabled, true);
 assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true}]);
 applyFormConfig(cfg);
 assert.deepEqual(collectFormConfig().nics, cfg.nics);
-nicRowsEl.children[0].children[1].events.click();
+nicRowsEl.children[0].children[0].children[2].events.click();
 assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true}]);
-nicRowsEl.children[0].children[1].events.click();
+nicRowsEl.children[0].children[0].children[2].events.click();
 assert.deepEqual(collectFormConfig().nics, []);
 assert.equal(nicRowsEl.children.length, 0);
 applyFormConfig({tap: 'legacy0', vhost: true});
@@ -641,6 +661,14 @@ assert.deepEqual(collectFormConfig().nics, [{tap: 'legacy0', nat: false, vhost: 
 applyFormConfig({nics: [], tap: 'stale'});
 assert.deepEqual(collectFormConfig().nics, []);
 assert.deepEqual(normalizeConfigPayload({nics: cfg.nics, tap: 'stale'}).nics, cfg.nics);
+applyFormConfig({uid: 'myvm', nics: [{tap: 'myvm-1', nat: false, vhost: false, auto_tap: true}]});
+assert.equal(nicRowsEl.children[0].querySelector('[data-nic="tap"]').value, 'myvm-1');
+assert.equal(collectFormConfig().nics[0].auto_tap, true);
+applyFormConfig({uid: 'myvm', nics: [
+	{tap: 'myvm-1', auto_tap: true}, {tap: 'myvm-2', auto_tap: true}
+]});
+nicRowsEl.children[0].children[0].children[2].events.click();
+assert.equal(nicRowsEl.children[0].querySelector('[data-nic="tap"]').value, 'myvm-1');
 assert.equal(networkLabel({network_interfaces: [{tap: 'tap0', nat: false, vhost: true}, {tap: 'nat1', nat: true, nat_guest_ip: '10.0.0.2'}], nics: [{name: 'counter'}]}), 'tap tap0 vhost, nat ip:10.0.0.2 tap:nat1');
 assert.equal(networkLabel({network_interfaces: [], tap: 'stale'}), 'none');
 assert.match(networkLabel({nat: true, tap: 'legacy0'}), /^nat /);

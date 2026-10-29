@@ -1120,8 +1120,10 @@ Attach virtio-net backed by TAP:
 If TAP does not exist, kube-vm attempts to create it via `/dev/net/tun`.
 
 The web UI's **Network interfaces** section can add or remove NIC rows before
-launch. Each row selects NAT or a distinct TAP name; vhost-net remains
-unavailable. The VM start API and saved configurations accept a `nics` array:
+launch. Each row chooses NAT or TAP from a dropdown. TAP names default to
+`<VM UID>-<interface number>` (shortened with a hash if needed to fit Linux's
+15-character limit), and can be overridden with a custom name. vhost-net
+remains unavailable. The VM start API and saved configurations accept a `nics` array:
 
 ```json
 {"nics":[{"nat":true},{"tap":"tap1"}]}

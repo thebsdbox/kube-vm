@@ -175,12 +175,10 @@ const frontendHTML = `<!doctype html>
 	.config-tools .actions { margin: 0; }
 	.nic-rows { display: grid; gap: 12px; margin-top: 10px; }
 	.nic-row { border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-	.nic-row .actions { margin-top: 0; align-items: end; }
-	.nic-row .actions button { min-width: 44px; }
-	.nic-row label { display: flex; align-items: center; gap: 8px; margin: 0; }
-	.nic-row label input[type="checkbox"] { flex: none; }
+	.nic-row .nic-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 12px; }
+	.nic-row .nic-controls label { min-width: 0; margin: 0; }
 	@media (max-width: 960px) { .two { grid-template-columns: 1fr; } .console-tools { max-width: none; } }
-	@media (max-width: 600px) { body { padding: 16px; } .wrap { gap: 18px; } .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .vm-card { padding: 18px; } }
+	@media (max-width: 600px) { body { padding: 16px; } .wrap { gap: 18px; } .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .nic-row .nic-controls { grid-template-columns: minmax(0, 1fr) auto; } .nic-row .nic-controls label:first-child { grid-column: 1 / -1; } .vm-card { padding: 18px; } }
 	@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } body { animation: none; } button { transition: none; } }
   </style>
 </head>
@@ -295,7 +293,7 @@ const frontendHTML = `<!doctype html>
           </div>
 					<fieldset style="margin-top:20px;">
 						<legend>Network interfaces</legend>
-						<p class="section-note">Add NAT for automatic guest networking, or enter a custom TAP interface. Leave a row empty for no network; remove every row for a VM without NICs.</p>
+						<p class="section-note">Choose NAT or TAP for each interface. TAP names default to the machine ID and interface number; custom names are optional. Remove every row for a VM without NICs.</p>
 						<div id="nic-rows" class="nic-rows"></div>
 						<div class="actions"><button class="ghost" id="nic-add" type="button" aria-label="Add network interface">+ Add interface</button></div>
 					</fieldset>
@@ -450,41 +448,72 @@ const frontendHTML = `<!doctype html>
 			const row = document.createElement('div');
 			row.className = 'nic-row';
 			const controls = document.createElement('div');
-			controls.className = 'grid compact-grid';
+			controls.className = 'nic-controls';
+			const modeLabel = document.createElement('label');
+			modeLabel.textContent = 'Network type';
+			const mode = document.createElement('select');
+			mode.dataset.nic = 'mode';
+			for (const [value, title] of [['none', 'None'], ['nat', 'NAT'], ['tap', 'TAP'], ['tap-vhost', 'TAP + vhost-net (unavailable)']]) {
+				const option = document.createElement('option');
+				option.value = value;
+				option.textContent = title;
+				mode.appendChild(option);
+			}
+			mode.value = nic.nat ? 'nat' : nic.vhost ? 'tap-vhost' : (nic.tap || nic.auto_tap) ? 'tap' : 'none';
+			modeLabel.appendChild(mode);
+			controls.appendChild(modeLabel);
 			const tapLabel = document.createElement('label');
-			tapLabel.textContent = 'Custom TAP interface';
+			tapLabel.textContent = 'TAP interface name (optional)';
 			const tap = document.createElement('input');
 			tap.type = 'text';
 			tap.value = nic.tap || '';
 			tap.dataset.nic = 'tap';
+			tap.dataset.autoTap = nic.auto_tap ? 'true' : 'false';
+			tap.disabled = mode.value !== 'tap' && mode.value !== 'tap-vhost';
+			tap.addEventListener('input', () => { tap.dataset.autoTap = 'false'; });
 			tapLabel.appendChild(tap);
 			controls.appendChild(tapLabel);
-			const options = document.createElement('div');
-			options.className = 'actions';
-			function checkbox(title, key) {
-				const label = document.createElement('label');
-				const input = document.createElement('input');
-				input.type = 'checkbox';
-				input.checked = !!nic[key];
-				input.dataset.nic = key;
-				label.appendChild(input);
-				label.appendChild(document.createTextNode(title));
-				options.appendChild(label);
-				return input;
-			}
-			const nat = checkbox('NAT', 'nat');
-			const vhost = checkbox('vhost-net (currently unavailable)', 'vhost');
-			controls.appendChild(options);
-			row.appendChild(controls);
 			const remove = document.createElement('button');
 			remove.type = 'button';
 			remove.className = 'ghost';
 			remove.textContent = '− Remove interface';
 			remove.setAttribute('aria-label', 'Remove network interface');
-			remove.addEventListener('click', () => row.remove());
-			row.appendChild(remove);
+			remove.addEventListener('click', () => { row.remove(); syncAutoTAPNames(); });
+			controls.appendChild(remove);
+			row.appendChild(controls);
 			nicRowsEl.appendChild(row);
+			mode.addEventListener('change', () => {
+				tap.disabled = mode.value !== 'tap' && mode.value !== 'tap-vhost';
+				if (!tap.disabled && !tap.value.trim()) tap.dataset.autoTap = 'true';
+				syncAutoTAPNames();
+			});
+			syncAutoTAPNames();
 		}
+		function syncAutoTAPNames() {
+			const uidInput = document.getElementById('start-uid');
+			for (const [index, row] of Array.from(nicRowsEl.children).entries()) {
+				const mode = row.querySelector('[data-nic="mode"]').value;
+				const tap = row.querySelector('[data-nic="tap"]');
+				if ((mode !== 'tap' && mode !== 'tap-vhost') || (tap.value.trim() && tap.dataset.autoTap !== 'true')) continue;
+				if (!uidInput.value.trim()) {
+					const random = crypto.getRandomValues(new Uint8Array(6));
+					uidInput.value = Array.from(random, value => 'abcdefghijklmnopqrstuvwxyz0123456789'[value % 36]).join('');
+				}
+				const uid = uidInput.value.trim();
+				const suffix = '-' + (index + 1);
+				const safeUID = uid.replace(/[^a-zA-Z0-9_-]/g, '-');
+				let name = safeUID + suffix;
+				if (name.length > 15) {
+					let hash = 2166136261;
+					for (const char of uid) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+					const end = '-' + (hash >>> 0).toString(16).padStart(8, '0') + suffix;
+					name = safeUID.slice(0, 15 - end.length) + end;
+				}
+				tap.value = name;
+				tap.dataset.autoTap = 'true';
+			}
+		}
+		document.getElementById('start-uid').addEventListener('input', syncAutoTAPNames);
 		document.getElementById('nic-add').addEventListener('click', () => addNICRow());
 		addNICRow();
 		if (serialConsoleEl && cmdlineInputEl) {
@@ -630,7 +659,8 @@ const frontendHTML = `<!doctype html>
 				return cfg.nics.map(nic => ({
 					tap: String((nic && nic.tap) || '').trim(),
 					nat: !!(nic && nic.nat),
-					vhost: !!(nic && nic.vhost)
+					vhost: !!(nic && nic.vhost),
+					...(nic && nic.auto_tap ? {auto_tap: true} : {})
 				}));
 			}
 			return cfg.tap || cfg.nat || cfg.vhost
@@ -853,16 +883,15 @@ const frontendHTML = `<!doctype html>
 			}
 			const nics = Array.from(nicRowsEl.children, (row, index) => {
 				const value = key => row.querySelector('[data-nic="' + key + '"]');
-				const tap = value('tap').value.trim();
-				const nat = value('nat').checked;
-				const vhost = value('vhost').checked;
-				if (nat && (tap || vhost)) {
-					throw new Error('Interface ' + (index + 1) + ': NAT cannot be combined with a TAP interface or vhost-net.');
+				const mode = value('mode').value;
+				const tapInput = value('tap');
+				if ((mode === 'tap' || mode === 'tap-vhost') && !tapInput.value.trim()) {
+					tapInput.dataset.autoTap = 'true';
+					syncAutoTAPNames();
 				}
-				if (vhost && !tap) {
-					throw new Error('Interface ' + (index + 1) + ': vhost-net requires a TAP interface.');
-				}
-				return {tap, nat, vhost};
+				const tap = mode === 'tap' || mode === 'tap-vhost' ? tapInput.value.trim() : '';
+				return {tap, nat: mode === 'nat', vhost: mode === 'tap-vhost',
+					...(tap && tapInput.dataset.autoTap === 'true' ? {auto_tap: true} : {})};
 			}).filter(nic => nic.tap || nic.nat || nic.vhost);
 			return normalizeConfigPayload({
 				uid: fd.get('uid'),
@@ -903,6 +932,7 @@ const frontendHTML = `<!doctype html>
 			}
 			nicRowsEl.replaceChildren();
 			for (const nic of configNICs(cfg)) addNICRow(nic);
+			syncAutoTAPNames();
 			if (ioUringEl) {
 				ioUringEl.checked = !!cfg.io_uring_block;
 			}
@@ -2488,7 +2518,7 @@ const frontendHTML = `<!doctype html>
         for (const pair of fd.entries()) {
           if (typeof pair[1] === 'string' && pair[1].trim() !== '') payload[pair[0]] = pair[1];
         }
-        payload.nics = runConfig.nics;
+        payload.nics = runConfig.nics.map(({auto_tap, ...nic}) => nic);
         if (runConfig.nics.length) {
           payload.tap = runConfig.tap;
           payload.nat = runConfig.nat;
