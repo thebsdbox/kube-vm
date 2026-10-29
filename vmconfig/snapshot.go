@@ -48,19 +48,26 @@ func ValidateSnapshotAssets(path string, state *vmm.VMSnapshot) error {
 
 func snapshotOptions(opts Options, state *vmm.VMSnapshot) (Options, error) {
 	saved := state.Config
+	var interfaces []virtio.NetworkConfig
+	if saved.NetworkInterfaces != nil {
+		interfaces = append([]virtio.NetworkConfig{}, saved.NetworkInterfaces...)
+	}
+	if interfaces == nil && (saved.NATMode || saved.TapName != "" || saved.VhostNet) {
+		interfaces = []virtio.NetworkConfig{{Tap: saved.TapName, NAT: saved.NATMode, Vhost: saved.VhostNet}}
+	}
 	// TapName is an optional destination override, never a change of network mode.
 	tapOverride := opts.RestoreTapName
 	if tapOverride == "" {
 		tapOverride = opts.TapName
 	}
-	if tapOverride != "" && (saved.NATMode || saved.TapName == "") {
+	if tapOverride != "" && (len(interfaces) == 0 || interfaces[0].NAT || interfaces[0].Tap == "") {
 		return Options{}, fmt.Errorf("kube-vm: TAP override requires a TAP-mode snapshot")
 	}
 	identity := saved.NetworkUID
 	if identity == "" {
 		identity = saved.UID
 	}
-	if saved.NATMode && identity == "" {
+	if hasNAT(interfaces) && identity == "" {
 		return Options{}, fmt.Errorf("kube-vm: NAT snapshot is missing its network identity")
 	}
 	restored := Options{
@@ -76,6 +83,7 @@ func snapshotOptions(opts Options, state *vmm.VMSnapshot) (Options, error) {
 		TapName:           saved.TapName,
 		NATMode:           saved.NATMode,
 		VhostNet:          saved.VhostNet,
+		NetworkInterfaces: interfaces,
 		VSOCKCID:          saved.VSOCKCID,
 		VSOCKPort:         saved.VSOCKPort,
 		VSOCKSocket:       opts.VSOCKSocket,
@@ -87,6 +95,7 @@ func snapshotOptions(opts Options, state *vmm.VMSnapshot) (Options, error) {
 	}
 	if tapOverride != "" {
 		restored.TapName = tapOverride
+		restored.NetworkInterfaces[0].Tap = tapOverride
 	}
 	return restored, nil
 }

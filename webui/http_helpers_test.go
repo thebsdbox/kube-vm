@@ -275,6 +275,30 @@ func TestParseStartRequestFormIncludesVhost(t *testing.T) {
 	}
 }
 
+func TestStartRequestPreservesNetworkInterfaces(t *testing.T) {
+	want := []any{
+		map[string]any{"tap": "", "nat": true, "vhost": false},
+		map[string]any{"tap": "tap1", "nat": false, "vhost": true},
+	}
+	handler := newHandler(Service{Start: func(uid string, payload map[string]any) (string, error) {
+		if uid != "multi" || !reflect.DeepEqual(payload["nics"], want) {
+			t.Errorf("start uid=%q nics=%#v, want %q %#v", uid, payload["nics"], "multi", want)
+		}
+		if payload["nat"] != true {
+			t.Errorf("legacy NAT = %#v, want true", payload["nat"])
+		}
+		return uid, nil
+	}}, "", newConsoleManager())
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/vms/start", strings.NewReader(
+		`{"uid":"multi","nics":[{"tap":"","nat":true,"vhost":false},{"tap":"tap1","nat":false,"vhost":true}],"nat":true}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("start status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+}
+
 func TestParseStartRequestFormBuildsCOWBlockSpec(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/v1/vms/start", strings.NewReader("cow_base=/var/lib/base.img&cow_overlay=/var/lib/vm.overlay&block=/data/seed.img:ro"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

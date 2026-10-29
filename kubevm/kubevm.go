@@ -379,7 +379,59 @@ func (s *vmServer) Examine(uid string) (control.VMDetails, error) {
 	return vmDetailsFromSnapshot(vm.snapshot(time.Now())), nil
 }
 
+func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
+	raw, exists := payload["nics"]
+	if !exists {
+		return nil, nil
+	}
+	rows, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New("vm: nics must be an array")
+	}
+	interfaces := make([]virtio.NetworkConfig, 0, len(rows))
+	seenTAPs := make(map[string]bool)
+	for i, row := range rows {
+		values, ok := row.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("vm: nic %d must be an object", i+1)
+		}
+		var nic virtio.NetworkConfig
+		if tap, exists := values["tap"]; exists {
+			nic.Tap, ok = tap.(string)
+			if !ok {
+				return nil, fmt.Errorf("vm: nic %d tap must be a string", i+1)
+			}
+			nic.Tap = strings.TrimSpace(nic.Tap)
+		}
+		if nat, exists := values["nat"]; exists {
+			nic.NAT, ok = nat.(bool)
+			if !ok {
+				return nil, fmt.Errorf("vm: nic %d nat must be a boolean", i+1)
+			}
+		}
+		if vhost, exists := values["vhost"]; exists {
+			nic.Vhost, ok = vhost.(bool)
+			if !ok {
+				return nil, fmt.Errorf("vm: nic %d vhost must be a boolean", i+1)
+			}
+		}
+		if nic.NAT && nic.Tap != "" || nic.Vhost && nic.Tap == "" {
+			return nil, fmt.Errorf("vm: nic %d requires either NAT or TAP (vhost requires TAP)", i+1)
+		}
+		if nic.Tap != "" && seenTAPs[nic.Tap] {
+			return nil, fmt.Errorf("vm: nic %d duplicates TAP %q", i+1, nic.Tap)
+		}
+		seenTAPs[nic.Tap] = true
+		interfaces = append(interfaces, nic)
+	}
+	return interfaces, nil
+}
+
 func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
+	interfaces, err := networkInterfaces(payload)
+	if err != nil {
+		return "", err
+	}
 	ioUring, ioUringDepth, err := control.ParseIOUringOptions(payload)
 	if err != nil {
 		return "", err
@@ -531,6 +583,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		TapName:           asString(payload, "tap", ""),
 		NATMode:           asBool(payload, "nat", false),
 		VhostNet:          asBool(payload, "vhost", false),
+		NetworkInterfaces: interfaces,
 		VSOCKCID:          uint64(asInt(payload, "vsock-cid", 0)),
 		VSOCKPort:         uint32(asInt(payload, "vsock", 0)),
 		VSOCKSocket:       vmconfig.VSockSocketPath(s.socketPath, uid),
@@ -555,6 +608,22 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	vmc.firmware, vmc.kernel, vmc.initrd = cfg.SnapshotConfig.FirmwarePath, cfg.SnapshotConfig.KernelPath, cfg.SnapshotConfig.InitrdPath
 	vmc.iso, vmc.cmdline, vmc.serialConsole = cfg.SnapshotConfig.ISOPath, cfg.SnapshotConfig.Cmdline, cfg.SnapshotConfig.SerialConsole
 	vmc.tap, vmc.nat, vmc.vhost = cfg.SnapshotConfig.TapName, cfg.SnapshotConfig.NATMode, cfg.SnapshotConfig.VhostNet
+	configuredNICs := cfg.SnapshotConfig.NetworkInterfaces
+	if configuredNICs == nil && (cfg.SnapshotConfig.TapName != "" || cfg.SnapshotConfig.NATMode) {
+		configuredNICs = []virtio.NetworkConfig{{Tap: cfg.SnapshotConfig.TapName, NAT: cfg.SnapshotConfig.NATMode, Vhost: cfg.SnapshotConfig.VhostNet}}
+	}
+	for _, nic := range configuredNICs {
+		if nic.Tap == "" && !nic.NAT {
+			continue
+		}
+		info := control.VMNetworkInterface{NetworkConfig: nic}
+		if i := len(vmc.networkInterfaces); i < len(netCfg.Interfaces) {
+			attached := netCfg.Interfaces[i]
+			info.Tap = attached.TapName
+			info.NATSubnet, info.NATGateway, info.NATGuestIP = attached.NATSubnet, attached.NATGateway, attached.NATGuestIP
+		}
+		vmc.networkInterfaces = append(vmc.networkInterfaces, info)
+	}
 	vmc.vsockCID, vmc.vsockPort = cfg.SnapshotConfig.VSOCKCID, cfg.SnapshotConfig.VSOCKPort
 	if vmc.vsockPort != 0 && vmc.vsockCID == 0 {
 		vmc.vsockCID = 3
@@ -568,9 +637,10 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}
 	if netCfg.NAT {
 		vmc.nat = true
-		vmc.natSubnet = netCfg.NATSubnet
-		vmc.natGateway = netCfg.NATGateway
-		vmc.natGuestIP = netCfg.NATGuestIP
+	}
+	if netCfg.NATGuestIP != "" {
+		vmc.nat = true
+		vmc.natSubnet, vmc.natGateway, vmc.natGuestIP = netCfg.NATSubnet, netCfg.NATGateway, netCfg.NATGuestIP
 	}
 	if len(netCfg.NICs) > 0 {
 		vmc.nics = append(vmc.nics[:0], netCfg.NICs...)
@@ -795,76 +865,78 @@ func waitForConsoleSocket(ctx context.Context, socketPath string, errC <-chan er
 // readURL reads body from a file path or URL.
 // It supports file, http, and https schemes.
 type vmController struct {
-	closeDisks     func()
-	mu             sync.Mutex
-	ctx            context.Context
-	cancel         context.CancelFunc
-	uid            string
-	startedAt      time.Time
-	stoppedAt      time.Time
-	memMiB         int
-	numCPU         int
-	firmware       string
-	kernel         string
-	initrd         string
-	iso            string
-	cmdline        string
-	tap            string
-	nat            bool
-	vhost          bool
-	vsockCID       uint64
-	vsockPort      uint32
-	serialConsole  bool
-	natSubnet      string
-	natGateway     string
-	natGuestIP     string
-	sshPrivateKey  string
-	sshPublicKey   string
-	sshUser        string
-	nics           []vmnet.NICStatsSource
-	storage        []*virtio.BlockMetrics
-	block          []string
-	lastError      string
-	hostCPUSec     float64
-	hostCPUPercent float64
-	lastCPUAt      time.Time
-	lastCPUSec     float64
-	consoleSession *control.ConsoleSession
-	vm             *vmm.VM
-	shuttingDown   bool
-	runDone        chan struct{}
+	closeDisks        func()
+	mu                sync.Mutex
+	ctx               context.Context
+	cancel            context.CancelFunc
+	uid               string
+	startedAt         time.Time
+	stoppedAt         time.Time
+	memMiB            int
+	numCPU            int
+	firmware          string
+	kernel            string
+	initrd            string
+	iso               string
+	cmdline           string
+	tap               string
+	nat               bool
+	vhost             bool
+	vsockCID          uint64
+	vsockPort         uint32
+	serialConsole     bool
+	natSubnet         string
+	natGateway        string
+	natGuestIP        string
+	sshPrivateKey     string
+	sshPublicKey      string
+	sshUser           string
+	nics              []vmnet.NICStatsSource
+	networkInterfaces []control.VMNetworkInterface
+	storage           []*virtio.BlockMetrics
+	block             []string
+	lastError         string
+	hostCPUSec        float64
+	hostCPUPercent    float64
+	lastCPUAt         time.Time
+	lastCPUSec        float64
+	consoleSession    *control.ConsoleSession
+	vm                *vmm.VM
+	shuttingDown      bool
+	runDone           chan struct{}
 }
 
 type vmStats struct {
-	UID           string              `json:"uid"`
-	State         string              `json:"state"`
-	StartedAt     string              `json:"started_at,omitempty"`
-	UptimeSec     int64               `json:"uptime_sec,omitempty"`
-	MemMiB        int                 `json:"mem_mib,omitempty"`
-	NumCPU        int                 `json:"num_cpu,omitempty"`
-	Firmware      string              `json:"firmware,omitempty"`
-	Kernel        string              `json:"kernel,omitempty"`
-	Initrd        string              `json:"initrd,omitempty"`
-	ISO           string              `json:"iso,omitempty"`
-	Cmdline       string              `json:"cmdline,omitempty"`
-	Tap           string              `json:"tap,omitempty"`
-	NAT           bool                `json:"nat,omitempty"`
-	VhostNet      bool                `json:"vhost_net,omitempty"`
-	VSOCKCID      uint64              `json:"vsock_cid,omitempty"`
-	VSOCKPort     uint32              `json:"vsock_port,omitempty"`
-	NATSubnet     string              `json:"nat_subnet,omitempty"`
-	NATGateway    string              `json:"nat_gateway,omitempty"`
-	NATGuestIP    string              `json:"nat_guest_ip,omitempty"`
-	SSHPrivateKey string              `json:"ssh_private_key,omitempty"`
-	SSHPublicKey  string              `json:"ssh_public_key,omitempty"`
-	SSHUser       string              `json:"ssh_user,omitempty"`
-	NICs          []nicStats          `json:"nics,omitempty"`
-	Block         []string            `json:"block,omitempty"`
-	Storage       []virtio.BlockStats `json:"storage,omitempty"`
-	HostMemBytes  uint64              `json:"host_mem_bytes,omitempty"`
-	HostCPUSec    float64             `json:"host_cpu_sec,omitempty"`
-	HostCPUPct    float64             `json:"host_cpu_pct,omitempty"`
-	LastError     string              `json:"last_error,omitempty"`
+	UID               string                       `json:"uid"`
+	State             string                       `json:"state"`
+	StartedAt         string                       `json:"started_at,omitempty"`
+	UptimeSec         int64                        `json:"uptime_sec,omitempty"`
+	MemMiB            int                          `json:"mem_mib,omitempty"`
+	NumCPU            int                          `json:"num_cpu,omitempty"`
+	Firmware          string                       `json:"firmware,omitempty"`
+	Kernel            string                       `json:"kernel,omitempty"`
+	Initrd            string                       `json:"initrd,omitempty"`
+	ISO               string                       `json:"iso,omitempty"`
+	Cmdline           string                       `json:"cmdline,omitempty"`
+	Tap               string                       `json:"tap,omitempty"`
+	NAT               bool                         `json:"nat,omitempty"`
+	VhostNet          bool                         `json:"vhost_net,omitempty"`
+	VSOCKCID          uint64                       `json:"vsock_cid,omitempty"`
+	VSOCKPort         uint32                       `json:"vsock_port,omitempty"`
+	NATSubnet         string                       `json:"nat_subnet,omitempty"`
+	NATGateway        string                       `json:"nat_gateway,omitempty"`
+	NATGuestIP        string                       `json:"nat_guest_ip,omitempty"`
+	SSHPrivateKey     string                       `json:"ssh_private_key,omitempty"`
+	SSHPublicKey      string                       `json:"ssh_public_key,omitempty"`
+	SSHUser           string                       `json:"ssh_user,omitempty"`
+	NICs              []nicStats                   `json:"nics,omitempty"`
+	NetworkInterfaces []control.VMNetworkInterface `json:"network_interfaces,omitempty"`
+	Block             []string                     `json:"block,omitempty"`
+	Storage           []virtio.BlockStats          `json:"storage,omitempty"`
+	HostMemBytes      uint64                       `json:"host_mem_bytes,omitempty"`
+	HostCPUSec        float64                      `json:"host_cpu_sec,omitempty"`
+	HostCPUPct        float64                      `json:"host_cpu_pct,omitempty"`
+	LastError         string                       `json:"last_error,omitempty"`
 }
 
 type nicStats struct {
@@ -896,33 +968,34 @@ type daemonStats struct {
 
 func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 	out := control.VMDetails{
-		UID:           snap.UID,
-		State:         snap.State,
-		StartedAt:     snap.StartedAt,
-		UptimeSec:     snap.UptimeSec,
-		MemMiB:        snap.MemMiB,
-		NumCPU:        snap.NumCPU,
-		Firmware:      snap.Firmware,
-		Kernel:        snap.Kernel,
-		Initrd:        snap.Initrd,
-		ISO:           snap.ISO,
-		Cmdline:       snap.Cmdline,
-		Tap:           snap.Tap,
-		NAT:           snap.NAT,
-		VhostNet:      snap.VhostNet,
-		VSOCKCID:      snap.VSOCKCID,
-		VSOCKPort:     snap.VSOCKPort,
-		NATSubnet:     snap.NATSubnet,
-		NATGateway:    snap.NATGateway,
-		NATGuestIP:    snap.NATGuestIP,
-		SSHPrivateKey: snap.SSHPrivateKey,
-		SSHPublicKey:  snap.SSHPublicKey,
-		SSHUser:       snap.SSHUser,
-		HostMemBytes:  snap.HostMemBytes,
-		HostCPUSec:    snap.HostCPUSec,
-		HostCPUPct:    snap.HostCPUPct,
-		LastError:     snap.LastError,
-		Storage:       append([]virtio.BlockStats(nil), snap.Storage...),
+		UID:               snap.UID,
+		State:             snap.State,
+		StartedAt:         snap.StartedAt,
+		UptimeSec:         snap.UptimeSec,
+		MemMiB:            snap.MemMiB,
+		NumCPU:            snap.NumCPU,
+		Firmware:          snap.Firmware,
+		Kernel:            snap.Kernel,
+		Initrd:            snap.Initrd,
+		ISO:               snap.ISO,
+		Cmdline:           snap.Cmdline,
+		Tap:               snap.Tap,
+		NAT:               snap.NAT,
+		VhostNet:          snap.VhostNet,
+		VSOCKCID:          snap.VSOCKCID,
+		VSOCKPort:         snap.VSOCKPort,
+		NATSubnet:         snap.NATSubnet,
+		NATGateway:        snap.NATGateway,
+		NATGuestIP:        snap.NATGuestIP,
+		SSHPrivateKey:     snap.SSHPrivateKey,
+		SSHPublicKey:      snap.SSHPublicKey,
+		SSHUser:           snap.SSHUser,
+		HostMemBytes:      snap.HostMemBytes,
+		HostCPUSec:        snap.HostCPUSec,
+		HostCPUPct:        snap.HostCPUPct,
+		LastError:         snap.LastError,
+		NetworkInterfaces: append([]control.VMNetworkInterface(nil), snap.NetworkInterfaces...),
+		Storage:           append([]virtio.BlockStats(nil), snap.Storage...),
 	}
 	if len(snap.Block) > 0 {
 		out.Block = append([]string(nil), snap.Block...)
@@ -1074,30 +1147,31 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 	c.updateHostCPULocked(now)
 
 	out := vmStats{
-		UID:           c.uid,
-		State:         c.stateLocked(),
-		MemMiB:        c.memMiB,
-		NumCPU:        c.numCPU,
-		Firmware:      c.firmware,
-		Kernel:        c.kernel,
-		Initrd:        c.initrd,
-		ISO:           c.iso,
-		Cmdline:       c.cmdline,
-		Tap:           c.tap,
-		NAT:           c.nat,
-		VhostNet:      c.vhost,
-		VSOCKCID:      c.vsockCID,
-		VSOCKPort:     c.vsockPort,
-		NATSubnet:     c.natSubnet,
-		NATGateway:    c.natGateway,
-		NATGuestIP:    c.natGuestIP,
-		SSHPrivateKey: c.sshPrivateKey,
-		SSHPublicKey:  c.sshPublicKey,
-		SSHUser:       c.sshUser,
-		HostMemBytes:  uint64(c.memMiB) << 20,
-		HostCPUSec:    c.hostCPUSec,
-		HostCPUPct:    c.hostCPUPercent,
-		LastError:     c.lastError,
+		UID:               c.uid,
+		State:             c.stateLocked(),
+		MemMiB:            c.memMiB,
+		NumCPU:            c.numCPU,
+		Firmware:          c.firmware,
+		Kernel:            c.kernel,
+		Initrd:            c.initrd,
+		ISO:               c.iso,
+		Cmdline:           c.cmdline,
+		Tap:               c.tap,
+		NAT:               c.nat,
+		VhostNet:          c.vhost,
+		VSOCKCID:          c.vsockCID,
+		VSOCKPort:         c.vsockPort,
+		NATSubnet:         c.natSubnet,
+		NATGateway:        c.natGateway,
+		NATGuestIP:        c.natGuestIP,
+		SSHPrivateKey:     c.sshPrivateKey,
+		SSHPublicKey:      c.sshPublicKey,
+		SSHUser:           c.sshUser,
+		HostMemBytes:      uint64(c.memMiB) << 20,
+		HostCPUSec:        c.hostCPUSec,
+		HostCPUPct:        c.hostCPUPercent,
+		LastError:         c.lastError,
+		NetworkInterfaces: append([]control.VMNetworkInterface(nil), c.networkInterfaces...),
 	}
 	if c.vm == nil {
 		out.HostMemBytes = 0

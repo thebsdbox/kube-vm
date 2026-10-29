@@ -73,6 +73,11 @@ func (s *VMSnapshot) ValidateRestore() error {
 	if s.Config.VSOCKPort != 0 || s.Config.VhostNet {
 		return errors.New("snapshots with vhost-net or live VSock devices are not supported")
 	}
+	for _, nic := range s.Config.NetworkInterfaces {
+		if nic.Vhost {
+			return errors.New("snapshots with vhost-net devices are not supported")
+		}
+	}
 	if s.Config.SerialConsole != (s.Serial != nil) {
 		return errors.New("snapshot serial console state disagrees with launch metadata")
 	}
@@ -159,6 +164,11 @@ func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
 	}
 	if state.Config.VhostNet || state.Config.VSOCKPort != 0 {
 		return nil, errors.New("vhost-net and VSock snapshots are not supported")
+	}
+	for _, nic := range state.Config.NetworkInterfaces {
+		if nic.Vhost {
+			return nil, errors.New("vhost-net snapshots are not supported")
+		}
 	}
 	state.Hardware, err = kvm.CaptureVMState(m.fd)
 	if err != nil {

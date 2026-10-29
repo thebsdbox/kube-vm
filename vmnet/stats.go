@@ -1,9 +1,73 @@
 package vmnet
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"sync/atomic"
+
+	"kube-vm/virtio"
+	"kube-vm/vmm"
 )
+
+type InterfaceConfig struct {
+	TapName    string
+	NAT        bool
+	VhostNet   bool
+	NATSubnet  string
+	NATGateway string
+	NATGuestIP string
+}
+
+// AttachDevices installs network interfaces in guest device order.
+func AttachDevices(cfg *vmm.Config, uid string, interfaces []virtio.NetworkConfig) (Config, error) {
+	return attachDevices(cfg, uid, interfaces, AttachDevice)
+}
+
+func attachDevices(cfg *vmm.Config, uid string, interfaces []virtio.NetworkConfig, attach func(*vmm.Config, string, string, bool, bool) (Config, error)) (Config, error) {
+	var result Config
+	seenTAPs := make(map[string]bool)
+	for i, nic := range interfaces {
+		if nic.NAT && nic.Tap != "" {
+			return Config{}, fmt.Errorf("network interface %d: NAT and TAP are mutually exclusive", i+1)
+		}
+		if nic.Vhost && nic.Tap == "" {
+			return Config{}, fmt.Errorf("network interface %d: vhost-net requires TAP", i+1)
+		}
+		if nic.Tap != "" && seenTAPs[nic.Tap] {
+			return Config{}, fmt.Errorf("network interface %d: duplicate TAP %q", i+1, nic.Tap)
+		}
+		seenTAPs[nic.Tap] = true
+	}
+	for i, nic := range interfaces {
+		if !nic.NAT && nic.Tap == "" {
+			continue
+		}
+		networkUID := uid
+		if nic.NAT && i > 0 {
+			networkUID = fmt.Sprintf("%s-nic-%d", uid, i)
+		}
+		one, err := attach(cfg, networkUID, nic.Tap, nic.NAT, nic.Vhost)
+		if err != nil {
+			return Config{}, fmt.Errorf("network interface %d: %w", i+1, err)
+		}
+		if len(one.NICs) != 1 {
+			return Config{}, errors.New("network: backend did not provide one interface")
+		}
+		result.Interfaces = append(result.Interfaces, InterfaceConfig{
+			TapName: one.TapName, NAT: one.NAT, VhostNet: one.VhostNet,
+			NATSubnet: one.NATSubnet, NATGateway: one.NATGateway, NATGuestIP: one.NATGuestIP,
+		})
+		result.NICs = append(result.NICs, one.NICs...)
+		if one.NAT && result.NATGuestIP == "" {
+			result.NATSubnet, result.NATGateway, result.NATGuestIP = one.NATSubnet, one.NATGateway, one.NATGuestIP
+		}
+		if len(result.Interfaces) == 1 {
+			result.TapName, result.NAT, result.VhostNet = one.TapName, one.NAT, one.VhostNet
+		}
+	}
+	return result, nil
+}
 
 // NICStats describes host-side packet counters for a VM network interface.
 type NICStats struct {

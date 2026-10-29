@@ -336,6 +336,44 @@ func TestSnapshotNetworkIdentityAndTapOverrides(t *testing.T) {
 	}
 }
 
+func TestSnapshotOptionsRetainsMultipleInterfaces(t *testing.T) {
+	_, state := snapshotFixture(t)
+	state.Config.NetworkInterfaces = []virtio.NetworkConfig{
+		{Tap: "saved0"}, {NAT: true}, {Tap: "saved1"},
+	}
+	restored, err := snapshotOptions(Options{RestoreTapName: "target0"}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []virtio.NetworkConfig{{Tap: "target0"}, {NAT: true}, {Tap: "saved1"}}
+	if !reflect.DeepEqual(restored.NetworkInterfaces, want) || restored.NetworkUID != "original-network" {
+		t.Fatalf("restored interfaces: %+v", restored)
+	}
+	if state.Config.NetworkInterfaces[0].Tap != "saved0" {
+		t.Fatal("restore modified saved topology")
+	}
+	state.Config.NetworkInterfaces[0] = virtio.NetworkConfig{NAT: true}
+	if _, err := snapshotOptions(Options{RestoreTapName: "target0"}, state); err == nil {
+		t.Fatal("allowed TAP override of NAT interface")
+	}
+}
+
+func TestSnapshotDeviceOrderRetainsMultipleNICs(t *testing.T) {
+	first := &virtio.NetDevice{}
+	second := &virtio.NetDevice{}
+	block := &virtio.BlockDevice{}
+	state := &vmm.VMSnapshot{DeviceState: []mmio.DeviceState{
+		{Type: virtio.NetworkDeviceID}, {Type: virtio.BlockDeviceID}, {Type: virtio.NetworkDeviceID},
+	}}
+	ordered, err := snapshotDeviceOrder([]virtio.DeviceConfig{block, first, second}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ordered[0] != first || ordered[1] != block || ordered[2] != second {
+		t.Fatalf("NIC order changed: %v", ordered)
+	}
+}
+
 func TestBuildSnapshotFailureRemovesPrivateCopies(t *testing.T) {
 	t.Parallel()
 	path, state := snapshotFixture(t)
