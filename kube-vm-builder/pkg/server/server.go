@@ -19,12 +19,13 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"kube-vm-builder/pkg/builder"
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm-builder/pkg/frontend"
 	"kube-vm-builder/pkg/imageauth"
 	"kube-vm-builder/pkg/protocol"
+
+	"golang.org/x/sys/unix"
 )
 
 type Config struct {

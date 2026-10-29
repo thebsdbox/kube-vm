@@ -115,33 +115,33 @@ type VMNIC struct {
 }
 
 type VMDetails struct {
-	UID          string              `json:"uid,omitempty"`
-	State        string              `json:"state,omitempty"`
-	StartedAt    string              `json:"started_at,omitempty"`
-	UptimeSec    int64               `json:"uptime_sec,omitempty"`
-	MemMiB       int                 `json:"mem_mib,omitempty"`
-	NumCPU       int                 `json:"num_cpu,omitempty"`
-	Firmware     string              `json:"firmware,omitempty"`
-	Kernel       string              `json:"kernel,omitempty"`
-	Initrd       string              `json:"initrd,omitempty"`
-	ISO          string              `json:"iso,omitempty"`
-	Cmdline      string              `json:"cmdline,omitempty"`
-	Tap          string              `json:"tap,omitempty"`
-	NAT          bool                `json:"nat,omitempty"`
-	VhostNet     bool                `json:"vhost_net,omitempty"`
-	NATSubnet    string              `json:"nat_subnet,omitempty"`
-	NATGateway   string              `json:"nat_gateway,omitempty"`
-	NATGuestIP   string              `json:"nat_guest_ip,omitempty"`
-	SSHPrivateKey string            `json:"ssh_private_key,omitempty"`
-	SSHPublicKey  string            `json:"ssh_public_key,omitempty"`
-	SSHUser       string            `json:"ssh_user,omitempty"`
-	Block        []string            `json:"block,omitempty"`
-	HostMemBytes uint64              `json:"host_mem_bytes,omitempty"`
-	HostCPUSec   float64             `json:"host_cpu_sec,omitempty"`
-	HostCPUPct   float64             `json:"host_cpu_pct,omitempty"`
-	LastError    string              `json:"last_error,omitempty"`
-	NICs         []VMNIC             `json:"nics,omitempty"`
-	Storage      []virtio.BlockStats `json:"storage,omitempty"`
+	UID           string              `json:"uid,omitempty"`
+	State         string              `json:"state,omitempty"`
+	StartedAt     string              `json:"started_at,omitempty"`
+	UptimeSec     int64               `json:"uptime_sec,omitempty"`
+	MemMiB        int                 `json:"mem_mib,omitempty"`
+	NumCPU        int                 `json:"num_cpu,omitempty"`
+	Firmware      string              `json:"firmware,omitempty"`
+	Kernel        string              `json:"kernel,omitempty"`
+	Initrd        string              `json:"initrd,omitempty"`
+	ISO           string              `json:"iso,omitempty"`
+	Cmdline       string              `json:"cmdline,omitempty"`
+	Tap           string              `json:"tap,omitempty"`
+	NAT           bool                `json:"nat,omitempty"`
+	VhostNet      bool                `json:"vhost_net,omitempty"`
+	NATSubnet     string              `json:"nat_subnet,omitempty"`
+	NATGateway    string              `json:"nat_gateway,omitempty"`
+	NATGuestIP    string              `json:"nat_guest_ip,omitempty"`
+	SSHPrivateKey string              `json:"ssh_private_key,omitempty"`
+	SSHPublicKey  string              `json:"ssh_public_key,omitempty"`
+	SSHUser       string              `json:"ssh_user,omitempty"`
+	Block         []string            `json:"block,omitempty"`
+	HostMemBytes  uint64              `json:"host_mem_bytes,omitempty"`
+	HostCPUSec    float64             `json:"host_cpu_sec,omitempty"`
+	HostCPUPct    float64             `json:"host_cpu_pct,omitempty"`
+	LastError     string              `json:"last_error,omitempty"`
+	NICs          []VMNIC             `json:"nics,omitempty"`
+	Storage       []virtio.BlockStats `json:"storage,omitempty"`
 }
 
 // Request is a JSON request sent over the control socket.
@@ -154,13 +154,13 @@ type Request struct {
 type Response struct {
 	Configs []map[string]any `json:"configs,omitempty"`
 	Config  map[string]any   `json:"config,omitempty"`
-	OK      bool        `json:"ok"`
-	UID     string      `json:"uid,omitempty"`
-	State   string      `json:"state,omitempty"`
-	VMs     []VMSummary `json:"vms,omitempty"`
-	VM      *VMDetails  `json:"vm,omitempty"`
-	Message string      `json:"message,omitempty"`
-	Error   string      `json:"error,omitempty"`
+	OK      bool             `json:"ok"`
+	UID     string           `json:"uid,omitempty"`
+	State   string           `json:"state,omitempty"`
+	VMs     []VMSummary      `json:"vms,omitempty"`
+	VM      *VMDetails       `json:"vm,omitempty"`
+	Message string           `json:"message,omitempty"`
+	Error   string           `json:"error,omitempty"`
 }
 
 // Dial sends a request to the server at socketPath and decodes the response.

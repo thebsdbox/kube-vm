@@ -11,13 +11,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/spf13/cobra"
 	"kube-vm-builder/pkg/builder"
 	"kube-vm-builder/pkg/client"
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm-builder/pkg/imageauth"
 	"kube-vm-builder/pkg/protocol"
 	"kube-vm-builder/pkg/server"
+
+	"github.com/spf13/cobra"
 )
 
 func newRoot() *cobra.Command {

@@ -229,9 +229,9 @@ func saveTemplate(socketPath, name string, payload map[string]any) (map[string]a
 		return nil, err
 	}
 	newItem := map[string]any{
-		"name":       name,
-		"payload":    payload,
-		"source":     "template",
+		"name":    name,
+		"payload": payload,
+		"source":  "template",
 	}
 	for _, item := range templates {
 		if item["source"] == "global" || !strings.EqualFold(strings.TrimSpace(fmt.Sprint(item["name"])), name) {
@@ -434,9 +434,9 @@ func newTemplateDeleteCmd() *cobra.Command {
 
 func newTemplatePromoteCmd() *cobra.Command {
 	return &cobra.Command{
-		Use: "promote <name-or-id>",
+		Use:   "promote <name-or-id>",
 		Short: "Turn a saved or recent configuration into a template",
-		Args: cobra.ExactArgs(1),
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			items, err := listTemplates(socketPath)
 			if err != nil {
@@ -575,7 +575,7 @@ func newListCmd() *cobra.Command {
 					uptime = 0
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", vm.UID, vm.State, ip,
-					(time.Duration(uptime)*time.Second).String(), baseDisk)
+					(time.Duration(uptime) * time.Second).String(), baseDisk)
 			}
 			return w.Flush()
 		},
@@ -1058,7 +1058,6 @@ func main() {
 		os.Exit(1)
 	}
 }
-
 
 func resolveSSHTarget(socketPath, target, user string) (string, error) {
 	host, _, err := resolveSSHConnection(socketPath, target)
