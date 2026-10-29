@@ -232,6 +232,7 @@ func runLocalVM(ctx context.Context, opts Options) error {
 		VhostNet:          opts.VhostNet,
 		VSOCKCID:          opts.VSOCKCID,
 		VSOCKPort:         opts.VSOCKPort,
+		VSOCKSocket:       vmconfig.VSockSocketPath(opts.SocketPath, "standalone"),
 		ConsoleIn:         os.Stdin,
 		ConsoleOut:        os.Stdout,
 	})
@@ -532,6 +533,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		VhostNet:          asBool(payload, "vhost", false),
 		VSOCKCID:          uint64(asInt(payload, "vsock-cid", 0)),
 		VSOCKPort:         uint32(asInt(payload, "vsock", 0)),
+		VSOCKSocket:       vmconfig.VSockSocketPath(s.socketPath, uid),
 		ConsoleIn:         consoleSession,
 		ConsoleOut:        consoleSession,
 	}, provisioned, vmconfig.Build)
@@ -553,6 +555,10 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	vmc.firmware, vmc.kernel, vmc.initrd = cfg.SnapshotConfig.FirmwarePath, cfg.SnapshotConfig.KernelPath, cfg.SnapshotConfig.InitrdPath
 	vmc.iso, vmc.cmdline, vmc.serialConsole = cfg.SnapshotConfig.ISOPath, cfg.SnapshotConfig.Cmdline, cfg.SnapshotConfig.SerialConsole
 	vmc.tap, vmc.nat, vmc.vhost = cfg.SnapshotConfig.TapName, cfg.SnapshotConfig.NATMode, cfg.SnapshotConfig.VhostNet
+	vmc.vsockCID, vmc.vsockPort = cfg.SnapshotConfig.VSOCKCID, cfg.SnapshotConfig.VSOCKPort
+	if vmc.vsockPort != 0 && vmc.vsockCID == 0 {
+		vmc.vsockCID = 3
+	}
 	vmc.block = append([]string(nil), cfg.SnapshotConfig.BlockSpecs...)
 	if netCfg.TapName != "" {
 		vmc.tap = netCfg.TapName
@@ -806,6 +812,8 @@ type vmController struct {
 	tap            string
 	nat            bool
 	vhost          bool
+	vsockCID       uint64
+	vsockPort      uint32
 	serialConsole  bool
 	natSubnet      string
 	natGateway     string
@@ -842,6 +850,8 @@ type vmStats struct {
 	Tap           string              `json:"tap,omitempty"`
 	NAT           bool                `json:"nat,omitempty"`
 	VhostNet      bool                `json:"vhost_net,omitempty"`
+	VSOCKCID      uint64              `json:"vsock_cid,omitempty"`
+	VSOCKPort     uint32              `json:"vsock_port,omitempty"`
 	NATSubnet     string              `json:"nat_subnet,omitempty"`
 	NATGateway    string              `json:"nat_gateway,omitempty"`
 	NATGuestIP    string              `json:"nat_guest_ip,omitempty"`
@@ -900,6 +910,8 @@ func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 		Tap:           snap.Tap,
 		NAT:           snap.NAT,
 		VhostNet:      snap.VhostNet,
+		VSOCKCID:      snap.VSOCKCID,
+		VSOCKPort:     snap.VSOCKPort,
 		NATSubnet:     snap.NATSubnet,
 		NATGateway:    snap.NATGateway,
 		NATGuestIP:    snap.NATGuestIP,
@@ -1074,6 +1086,8 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 		Tap:           c.tap,
 		NAT:           c.nat,
 		VhostNet:      c.vhost,
+		VSOCKCID:      c.vsockCID,
+		VSOCKPort:     c.vsockPort,
 		NATSubnet:     c.natSubnet,
 		NATGateway:    c.natGateway,
 		NATGuestIP:    c.natGuestIP,

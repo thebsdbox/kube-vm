@@ -43,8 +43,10 @@ type Options struct {
 	VhostNet          bool
 	VSOCKCID          uint64
 	VSOCKPort         uint32
-	ConsoleIn         io.Reader
-	ConsoleOut        io.Writer
+	// VSOCKSocket is the host Unix socket path for connections to VSOCKPort.
+	VSOCKSocket string
+	ConsoleIn   io.Reader
+	ConsoleOut  io.Writer
 	// OnBlockDevice transfers access to newly opened storage for caller cleanup.
 	OnBlockDevice func(*virtio.BlockDevice)
 }
@@ -115,6 +117,22 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		kernel = "bzImage"
 	}
 	cmdline := normalizeConsoleCmdline(opts.Cmdline, opts.SerialConsole)
+	if state == nil {
+		if port, present := cmdlineValue(cmdline, "ginit.vsock_port"); present {
+			parsed, err := strconv.ParseUint(port, 10, 32)
+			if err != nil || parsed == 0 {
+				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: invalid ginit.vsock_port %q (must be between 1 and 4294967295)", port)
+			}
+			if opts.VSOCKPort == 0 {
+				opts.VSOCKPort = uint32(parsed)
+			}
+			if uint32(parsed) != opts.VSOCKPort {
+				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: ginit.vsock_port=%s does not match vsock port %d", port, opts.VSOCKPort)
+			}
+		} else if opts.VSOCKPort != 0 {
+			cmdline += fmt.Sprintf(" ginit.vsock_port=%d", opts.VSOCKPort)
+		}
+	}
 	if opts.NATMode {
 		cmdline = ensureNATCmdline(cmdline)
 	}
@@ -208,6 +226,8 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 					}
 				case *virtio.NetDevice:
 					_ = device.Backend.Close()
+				case *virtio.VSockDevice:
+					_ = device.Backend.Close()
 				}
 			}
 		}
@@ -259,7 +279,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		if cid <= 2 {
 			return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: virtio-vsock guest CID must be > 2")
 		}
-		backend, err := virtio.OpenVSOCK(opts.VSOCKPort)
+		backend, err := virtio.OpenVSOCK(opts.VSOCKPort, opts.VSOCKSocket)
 		if err != nil {
 			return vmm.Config{}, vmnet.Config{}, err
 		}
@@ -299,6 +319,20 @@ func normalizeConsoleCmdline(cmdline string, serialConsole bool) string {
 		return DefaultSerialConsoleCmdline
 	}
 	return cmdline
+}
+
+func hasCmdlineKey(cmdline, key string) bool {
+	_, found := cmdlineValue(cmdline, key)
+	return found
+}
+
+func cmdlineValue(cmdline, key string) (string, bool) {
+	for _, field := range strings.Fields(cmdline) {
+		if value, ok := strings.CutPrefix(field, key+"="); ok {
+			return value, true
+		}
+	}
+	return "", false
 }
 
 func readURL(s string) (body []byte, err error) {

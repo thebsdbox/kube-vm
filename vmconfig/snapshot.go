@@ -78,6 +78,7 @@ func snapshotOptions(opts Options, state *vmm.VMSnapshot) (Options, error) {
 		VhostNet:          saved.VhostNet,
 		VSOCKCID:          saved.VSOCKCID,
 		VSOCKPort:         saved.VSOCKPort,
+		VSOCKSocket:       opts.VSOCKSocket,
 		ConsoleIn:         opts.ConsoleIn,
 		ConsoleOut:        opts.ConsoleOut,
 		IOUring:           opts.IOUring,

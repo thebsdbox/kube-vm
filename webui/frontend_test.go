@@ -1,11 +1,29 @@
 package webui
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
 )
+
+func TestFrontendExposesVSockLaunchFieldsWithoutCaching(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	newHandler(Service{}, "", nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recorder.Code != http.StatusOK || recorder.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("frontend status=%d cache=%q", recorder.Code, recorder.Header().Get("Cache-Control"))
+	}
+	for _, field := range []string{`name="vsock"`, `name="vsock-cid"`} {
+		if !strings.Contains(recorder.Body.String(), field) {
+			t.Errorf("frontend missing %s", field)
+		}
+	}
+	if strings.Index(recorder.Body.String(), `name="vsock"`) > strings.Index(recorder.Body.String(), `id="advanced-start-fields"`) {
+		t.Fatal("guest vsock port must be visible in the main launch form")
+	}
+}
 
 func TestProvisionAndSSHAccessFrontend(t *testing.T) {
 	node, err := exec.LookPath("node")
@@ -66,9 +84,9 @@ async function rememberRecentConfig(cfg) {
 	if (failRemember) { assert.equal(consoleOpened, true); throw new Error('recent upload rejected'); }
 	remembered.push(cfg); saveRecentConfigs([{payload: cfg}]);
 }
-` + section("function normalizeConfigPayload(", "function addProvisionRow(") +
+` + section("function guestVSockPortFromCmdline(", "function addProvisionRow(") +
 		section("function addProvisionRow(", "function collectFormConfig(") +
-		section("function saveRecentConfigs(", "function normalizeConfigPayload(") +
+		section("function saveRecentConfigs(", "function guestVSockPortFromCmdline(") +
 		section("async function saveConfigToServer(", "async function deleteConfigFromServer(") +
 		section("function applyFormConfig(", "function configSummary(") +
 		section("let startPending = false;", "const refreshBtn =") + `
@@ -151,17 +169,31 @@ const sshHome = document.getElementById('ssh-access-home');
 	assert.equal(JSON.parse(request.options.body).provision[0].data, 'AP+ACg==');
 	assert.equal('ssh_access' in JSON.parse(request.options.body), false);
 	config.io_uring_block = true; config.io_uring_queue_depth = 64;
+	config.vsock = '1024'; config['vsock-cid'] = '7';
 	await submit();
 	assert.equal(JSON.parse(requests.at(-1).options.body).io_uring_block, true);
 	assert.equal(JSON.parse(requests.at(-1).options.body).io_uring_queue_depth, 64);
 	assert.equal(remembered.at(-1).io_uring_block, true);
 	assert.equal(remembered.at(-1).io_uring_queue_depth, 64);
+	assert.equal(JSON.parse(requests.at(-1).options.body).vsock, '1024');
+	assert.equal(JSON.parse(requests.at(-1).options.body)['vsock-cid'], '7');
+	assert.equal(remembered.at(-1).vsock, '1024');
+	assert.equal(remembered.at(-1)['vsock-cid'], '7');
 	config.io_uring_block = false;
 	assert.equal(container.children.length, 0);
 	assert.equal(remembered.length, 2);
+	config.vsock = ''; config['vsock-cid'] = '';
+	config.cmdline = 'console=hvc0 ginit.vsock_port=1024';
+	await submit();
+	assert.equal(JSON.parse(requests.at(-1).options.body).vsock, '1024');
+	assert.equal(remembered.at(-1).vsock, '1024');
+	assert.equal(normalizeConfigPayload({cmdline: config.cmdline}).vsock, '1024');
 	assert.equal('provision' in remembered[0], false);
 	assert.equal(stored.get('recent').includes('AP+ACg=='), false);
 	assert.equal('provision' in normalizeConfigPayload({...config, provision: entries}), false);
+	const withVSock = normalizeConfigPayload({...config, vsock: 1024, 'vsock-cid': 7});
+	assert.equal(withVSock.vsock, '1024');
+	assert.equal(withVSock['vsock-cid'], '7');
 	saveRecentConfigs([{payload: {...config, provision: entries}}]);
 	assert.equal(stored.get('recent').includes('provision'), false);
 	await saveConfigToServer({...config, provision: entries}, 'safe', '');
@@ -426,14 +458,15 @@ func TestIOUringFrontendConfig(t *testing.T) {
 const assert = require('node:assert/strict');
 const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
 const natModeEl = {checked: false}, vhostNetEl = {checked: false}, serialConsoleEl = {checked: false};
-const startFormEl = {elements: {namedItem: () => null}};
+const fields = new Map([['vsock', {value: ''}], ['vsock-cid', {value: ''}]]);
+const startFormEl = {elements: {namedItem: key => fields.get(key)}};
 const document = {getElementById: () => ({checked: false, value: ''})};
 function revealPanel() {}
 function clearProvisionRows() {}
 function clearSSHAccess() {}
 function refreshNetworkModeUI() {}
-class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepthEl.value : ''; } }
-` + section("function normalizeConfigPayload(", "function addProvisionRow(") +
+class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepthEl.value : (fields.get(key)?.value || ''); } }
+` + section("function guestVSockPortFromCmdline(", "function addProvisionRow(") +
 		section("function collectFormConfig(", "function newConfigID(") + `
 let cfg = collectFormConfig();
 assert.equal(cfg.io_uring_block, false);
@@ -450,6 +483,26 @@ applyFormConfig(saved);
 assert.equal(ioUringEl.checked, true);
 assert.equal(ioUringDepthEl.value, '64');
 assert.deepEqual(collectFormConfig(), cfg);
+fields.get('vsock').value = '1024';
+fields.get('vsock-cid').value = '7';
+cfg = collectFormConfig();
+assert.equal(cfg.vsock, '1024');
+assert.equal(cfg['vsock-cid'], '7');
+assert.match(configSummary(cfg), /vsock port 1024/);
+const vsockSaved = JSON.parse(JSON.stringify(cfg));
+fields.get('vsock').value = ''; fields.get('vsock-cid').value = '';
+applyFormConfig(vsockSaved);
+assert.deepEqual(collectFormConfig(), cfg);
+for (const port of ['-1', '4294967296', '1.5', 'abc']) {
+	fields.get('vsock').value = port;
+	assert.throws(collectFormConfig, /vsock port/);
+}
+fields.get('vsock').value = '1024';
+for (const cid of ['1', '4294967296', 'abc']) {
+	fields.get('vsock-cid').value = cid;
+	assert.throws(collectFormConfig, /vsock CID/);
+}
+fields.get('vsock-cid').value = '7';
 for (const depth of ['-1', '257', '1.5', 'abc']) {
 	ioUringDepthEl.value = depth;
 	assert.throws(collectFormConfig, /queue depth/);
@@ -462,6 +515,7 @@ applyFormConfig({kernel: 'bzImage'}); // Older configurations remain disabled.
 assert.equal(ioUringEl.checked, false);
 assert.equal(ioUringDepthEl.value, '32');
 assert.equal(collectFormConfig().io_uring_block, false);
+assert.equal(collectFormConfig().vsock, '');
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(script)

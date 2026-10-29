@@ -218,6 +218,8 @@ func TestVMServerExamineReturnsSnapshotDetails(t *testing.T) {
 			numCPU:     2,
 			kernel:     "bzImage",
 			nat:        true,
+			vsockCID:   3,
+			vsockPort:  1024,
 			natGuestIP: "10.0.2.15",
 		},
 	}}
@@ -234,6 +236,9 @@ func TestVMServerExamineReturnsSnapshotDetails(t *testing.T) {
 	}
 	if details.NumCPU != 2 {
 		t.Fatalf("NumCPU = %d, want 2", details.NumCPU)
+	}
+	if details.VSOCKCID != 3 || details.VSOCKPort != 1024 {
+		t.Fatalf("vsock details = cid %d port %d, want 3 and 1024", details.VSOCKCID, details.VSOCKPort)
 	}
 }
 

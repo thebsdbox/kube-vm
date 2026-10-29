@@ -69,6 +69,8 @@ var (
 	baseDisk      string
 	natMode       bool
 	vhostNet      bool
+	vsockPort     uint32
+	vsockCID      uint64
 	blkdev        flagStrings
 	cowblk        flagStrings
 )
@@ -109,6 +111,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newPauseCmd())
 	rootCmd.AddCommand(newResumeCmd())
 	rootCmd.AddCommand(newConsoleCmd())
+	rootCmd.AddCommand(newVSockCmd())
 	rootCmd.AddCommand(newSSHCmd())
 	rootCmd.AddCommand(newSSHKeyCmd())
 	rootCmd.AddCommand(newBuildDiskCmd())
@@ -280,6 +283,8 @@ func templatePayloadFromFlags() (map[string]any, error) {
 		"tap":            tapName,
 		"nat":            natMode,
 		"vhost":          vhostNet,
+		"vsock":          vsockPort,
+		"vsock-cid":      vsockCID,
 	}
 	if strings.TrimSpace(baseDisk) != "" {
 		payload["base_disk"] = baseDisk
@@ -411,6 +416,8 @@ func newTemplateSaveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
+	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock proxy port (0 disables unless ginit.vsock_port is set in --cmdline)")
+	cmd.Flags().Uint64Var(&vsockCID, "vsock-cid", 0, "guest vsock CID (default 3 when enabled)")
 	cmd.Flags().Var(&blkdev, "block", "add a block device (multiple OK), append :ro for read-only")
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
 	return cmd
@@ -641,6 +648,8 @@ func printVMDetails(w io.Writer, vm control.VMDetails) {
 	fmt.Fprintf(w, "tap=%s\n", vm.Tap)
 	fmt.Fprintf(w, "nat=%t\n", vm.NAT)
 	fmt.Fprintf(w, "vhost_net=%t\n", vm.VhostNet)
+	fmt.Fprintf(w, "vsock_cid=%d\n", vm.VSOCKCID)
+	fmt.Fprintf(w, "vsock_port=%d\n", vm.VSOCKPort)
 	fmt.Fprintf(w, "nat_subnet=%s\n", vm.NATSubnet)
 	fmt.Fprintf(w, "nat_gateway=%s\n", vm.NATGateway)
 	fmt.Fprintf(w, "nat_guest_ip=%s\n", vm.NATGuestIP)
@@ -733,6 +742,8 @@ func newStartCmd() *cobra.Command {
 				"tap":                  tapName,
 				"nat":                  natMode,
 				"vhost":                vhostNet,
+				"vsock":                vsockPort,
+				"vsock-cid":            vsockCID,
 				"io_uring_block":       ioUring,
 				"io_uring_queue_depth": ioUringQueueDepth,
 			}
@@ -793,6 +804,8 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
+	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock proxy port (also inferred from ginit.vsock_port in --cmdline)")
+	cmd.Flags().Uint64Var(&vsockCID, "vsock-cid", 0, "guest vsock CID (default 3 when --vsock is set)")
 	cmd.Flags().Var(&blkdev, "block", "add a block device (multiple OK), append :ro for read-only")
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
 	provisioning.register(cmd)
