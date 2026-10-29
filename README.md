@@ -547,6 +547,11 @@ local clients can connect to `/tmp/app.sock` as though they were connecting to
 `/run/app.sock` in the VM. The host listening socket is mode `0600`; only
 trusted local clients should be given access. A missing guest socket or disabled
 vsock reports an error rather than silently establishing a dead connection.
+In the web launch form, set **Guest vsock proxy port** under **Show advanced**
+to the same port instead of adding `ginit.vsock_port` to the cmdline alone.
+`kube-vmctl examine VM` reports `vsock_port=0` when the VM has no attached
+vsock device. A running VM without the device must be restarted with vsock
+enabled; adding the kernel command-line option cannot attach hardware.
 The host and guest must use compatible builds of kube-vm and kube-vm-init.
 Live vsock devices do not support VM checkpoint or disk-backed pause.
 

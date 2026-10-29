@@ -303,6 +303,8 @@ const frontendHTML = `<!doctype html>
 							<div class="field"><label for="start-iso">ISO image (optional)</label><input id="start-iso" name="iso" /></div>
 							<div class="field"><label for="start-tap">Custom TAP interface</label><input id="start-tap" name="tap" /></div>
 							<div class="field"><label for="start-vhost">vhost-net (currently unavailable)</label><input id="start-vhost" name="vhost" type="checkbox" style="width:auto;" /></div>
+							<div class="field"><label for="start-vsock">Guest vsock proxy port (optional)</label><input id="start-vsock" name="vsock" type="number" min="1" max="4294967295" step="1" placeholder="1024" /><small class="section-note">Attach a virtio-vsock device for forwarding to guest Unix sockets. Requires a compatible kube-vm-init.</small></div>
+							<div class="field"><label for="start-vsock-cid">Guest vsock CID (optional)</label><input id="start-vsock-cid" name="vsock-cid" type="number" min="3" max="4294967295" step="1" placeholder="3" /></div>
 							<div class="field"><label for="start-io-uring">io_uring block I/O (experimental)</label><input id="start-io-uring" name="io_uring_block" type="checkbox" style="width:auto;" /><small class="section-note">Opt in for raw file-backed disks only. Falls back to synchronous I/O when unavailable; CoW disks are not accelerated.</small></div>
 							<div class="field"><label for="start-io-uring-depth">io_uring queue depth</label><input id="start-io-uring-depth" name="io_uring_queue_depth" type="number" min="0" max="256" step="1" value="32" /><small class="section-note">1–256 requests per batch; 0 selects the default (32).</small></div>
 			  <div class="field" style="grid-column: 1 / -1;"><label>Cmdline</label><input name="cmdline" value="console=hvc0 root=/dev/vda reboot=t" /></div>
@@ -613,6 +615,8 @@ const frontendHTML = `<!doctype html>
 				tap: String(cfg.tap || '').trim(),
 				nat: !!cfg.nat,
 				vhost: !!cfg.vhost,
+				vsock: String(cfg.vsock || '').trim(),
+				'vsock-cid': String(cfg['vsock-cid'] || '').trim(),
 				io_uring_block: !!cfg.io_uring_block,
 				io_uring_queue_depth: Number(cfg.io_uring_queue_depth || 32),
 				snapshot: String(cfg.snapshot || '').trim(),
@@ -797,6 +801,14 @@ const frontendHTML = `<!doctype html>
 			if (ioUring && (!Number.isInteger(depth) || depth < 0 || depth > 256)) {
 				throw new Error('io_uring queue depth must be an integer between 1 and 256 (0 uses 32)');
 			}
+			const vsock = String(fd.get('vsock') || '').trim();
+			const vsockCID = String(fd.get('vsock-cid') || '').trim();
+			if (vsock && (!/^\d+$/.test(vsock) || Number(vsock) < 1 || Number(vsock) > 4294967295)) {
+				throw new Error('guest vsock port must be an integer between 1 and 4294967295');
+			}
+			if (vsockCID && (!vsock || !/^\d+$/.test(vsockCID) || Number(vsockCID) < 3 || Number(vsockCID) > 4294967295)) {
+				throw new Error('guest vsock CID requires a vsock port and must be an integer between 3 and 4294967295');
+			}
 			return normalizeConfigPayload({
 				uid: fd.get('uid'),
 				mem: fd.get('mem'),
@@ -810,6 +822,8 @@ const frontendHTML = `<!doctype html>
 				tap: fd.get('tap'),
 				nat: !!(natModeEl && natModeEl.checked),
 				vhost: !!(vhostNetEl && vhostNetEl.checked),
+				vsock: vsock,
+				'vsock-cid': vsockCID,
 				io_uring_block: ioUring,
 				io_uring_queue_depth: depth,
 				snapshot: fd.get('snapshot'),
@@ -827,7 +841,7 @@ const frontendHTML = `<!doctype html>
 			revealPanel('launch-panel');
 			clearProvisionRows();
 			clearSSHAccess();
-			const fields = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'tap', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
+			const fields = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'tap', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
 			for (const key of fields) {
 				const el = startFormEl.elements.namedItem(key);
 				if (el && typeof el.value !== 'undefined') {
@@ -857,10 +871,11 @@ const frontendHTML = `<!doctype html>
 			const baseDisk = cfg.base_disk ? ', base ' + String(cfg.base_disk).replace(/^.*\/base-disks\//, '') : '';
 			const serialMode = cfg.serial_console ? ', ttyS0' : '';
 			const blockIO = cfg.io_uring_block ? ', io_uring depth ' + (cfg.io_uring_queue_depth || 32) : '';
+			const vsock = cfg.vsock ? ', vsock port ' + cfg.vsock : '';
 			const storage = cfg.cow_base && cfg.cow_overlay
 				? ', cow ' + cfg.cow_base + ' -> ' + cfg.cow_overlay
 				: (cfg.block ? ', block ' + String(cfg.block).split(/\n|,/).filter(Boolean).length : '');
-			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + serialMode + blockIO;
+			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + serialMode + blockIO + vsock;
 		}
 
 		function newConfigID() {

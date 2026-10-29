@@ -17,7 +17,7 @@ func TestBuildVSockSocketAndCmdline(t *testing.T) {
 	if err := os.WriteFile(kernel, []byte("kernel"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, cmdline := range []string{"", "console=hvc0 ginit.vsock_port=789"} {
+	for _, cmdline := range []string{"", "console=hvc0 ginit.vsock_port=9000"} {
 		socket := filepath.Join(t.TempDir(), "host.sock")
 		cfg, _, err := Build(Options{KernelPath: kernel, VSOCKPort: 9000, VSOCKSocket: socket, Cmdline: cmdline})
 		if err != nil {
@@ -39,6 +39,22 @@ func TestBuildVSockSocketAndCmdline(t *testing.T) {
 		}
 		if _, err := os.Lstat(socket); !os.IsNotExist(err) {
 			t.Fatalf("socket not removed: %v", err)
+		}
+	}
+}
+
+func TestBuildRejectsGuestOnlyOrMismatchedVSockPort(t *testing.T) {
+	for _, tt := range []struct {
+		cmdline string
+		port    uint32
+		want    string
+	}{
+		{"console=hvc0 ginit.vsock_port=1024", 0, "requires --vsock"},
+		{"console=hvc0 ginit.vsock_port=1024", 9000, "does not match"},
+	} {
+		_, _, err := build(Options{Cmdline: tt.cmdline, VSOCKPort: tt.port}, nil)
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Fatalf("cmdline=%q, port=%d: error=%v, want %q", tt.cmdline, tt.port, err, tt.want)
 		}
 	}
 }

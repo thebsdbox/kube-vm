@@ -117,8 +117,17 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		kernel = "bzImage"
 	}
 	cmdline := normalizeConsoleCmdline(opts.Cmdline, opts.SerialConsole)
-	if opts.VSOCKPort != 0 && !hasCmdlineKey(cmdline, "ginit.vsock_port") {
-		cmdline += fmt.Sprintf(" ginit.vsock_port=%d", opts.VSOCKPort)
+	if state == nil {
+		if port, present := cmdlineValue(cmdline, "ginit.vsock_port"); present {
+			if opts.VSOCKPort == 0 {
+				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: ginit.vsock_port requires --vsock (or vsock in the start payload)")
+			}
+			if port != strconv.FormatUint(uint64(opts.VSOCKPort), 10) {
+				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: ginit.vsock_port=%s does not match vsock port %d", port, opts.VSOCKPort)
+			}
+		} else if opts.VSOCKPort != 0 {
+			cmdline += fmt.Sprintf(" ginit.vsock_port=%d", opts.VSOCKPort)
+		}
 	}
 	if opts.NATMode {
 		cmdline = ensureNATCmdline(cmdline)
@@ -309,12 +318,17 @@ func normalizeConsoleCmdline(cmdline string, serialConsole bool) string {
 }
 
 func hasCmdlineKey(cmdline, key string) bool {
+	_, found := cmdlineValue(cmdline, key)
+	return found
+}
+
+func cmdlineValue(cmdline, key string) (string, bool) {
 	for _, field := range strings.Fields(cmdline) {
-		if strings.HasPrefix(field, key+"=") {
-			return true
+		if value, ok := strings.CutPrefix(field, key+"="); ok {
+			return value, true
 		}
 	}
-	return false
+	return "", false
 }
 
 func readURL(s string) (body []byte, err error) {

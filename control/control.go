@@ -129,6 +129,8 @@ type VMDetails struct {
 	Tap           string              `json:"tap,omitempty"`
 	NAT           bool                `json:"nat,omitempty"`
 	VhostNet      bool                `json:"vhost_net,omitempty"`
+	VSOCKCID      uint64              `json:"vsock_cid,omitempty"`
+	VSOCKPort     uint32              `json:"vsock_port,omitempty"`
 	NATSubnet     string              `json:"nat_subnet,omitempty"`
 	NATGateway    string              `json:"nat_gateway,omitempty"`
 	NATGuestIP    string              `json:"nat_guest_ip,omitempty"`

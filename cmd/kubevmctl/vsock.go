@@ -35,7 +35,7 @@ func newVSockCmd() *cobra.Command {
 			backend := vmconfig.VSockSocketPath(socketPath, target)
 			info, err := os.Stat(backend)
 			if err != nil {
-				return fmt.Errorf("VM %s has no vsock bridge at %s: %w", target, backend, err)
+				return fmt.Errorf("VM %s has no vsock bridge at %s (restart the VM with --vsock <port>, or set Guest vsock proxy port in the web launch form): %w", target, backend, err)
 			}
 			if info.Mode()&os.ModeSocket == 0 {
 				return fmt.Errorf("VM %s vsock bridge %s is not a socket", target, backend)

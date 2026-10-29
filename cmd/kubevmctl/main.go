@@ -644,6 +644,8 @@ func printVMDetails(w io.Writer, vm control.VMDetails) {
 	fmt.Fprintf(w, "tap=%s\n", vm.Tap)
 	fmt.Fprintf(w, "nat=%t\n", vm.NAT)
 	fmt.Fprintf(w, "vhost_net=%t\n", vm.VhostNet)
+	fmt.Fprintf(w, "vsock_cid=%d\n", vm.VSOCKCID)
+	fmt.Fprintf(w, "vsock_port=%d\n", vm.VSOCKPort)
 	fmt.Fprintf(w, "nat_subnet=%s\n", vm.NATSubnet)
 	fmt.Fprintf(w, "nat_gateway=%s\n", vm.NATGateway)
 	fmt.Fprintf(w, "nat_guest_ip=%s\n", vm.NATGuestIP)
