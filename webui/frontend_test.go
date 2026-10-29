@@ -64,9 +64,19 @@ function refreshNetworkModeUI() {}
 const natModeEl = {checked: false}, cmdlineInputEl = {};
 const serialConsoleEl = {checked: false}, vhostNetEl = {checked: false};
 const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
+const nicRowsEl = {children: [], replaceChildren() { this.children = []; }};
+function addNICRow(nic) { nicRowsEl.children.push({querySelector: selector => {
+	const key = selector.match(/data-nic="([^"]+)"/)[1];
+	return key === 'tap' ? {value: nic.tap || ''} : {checked: !!nic[key]};
+}}); }
 const container = document.getElementById('provision-rows');
 let config = {base_disk: '/base.img', uid: 'test'};
-class FormData { constructor() {} entries() { return Object.entries(config); } get(key) { return config[key]; } }
+class FormData {
+	constructor() { this.values = {...config}; }
+	entries() { return Object.entries(this.values); }
+	get(key) { return this.values[key]; }
+	set(key, value) { this.values[key] = value; }
+}
 const collectFormConfig = () => normalizeConfigPayload(config);
 let skipRememberRecentOnce = false, failAPI = false, failRemember = false, failRefresh = false;
 let consoleOpened = false;
@@ -89,6 +99,7 @@ async function rememberRecentConfig(cfg) {
 		section("function saveRecentConfigs(", "function guestVSockPortFromCmdline(") +
 		section("async function saveConfigToServer(", "async function deleteConfigFromServer(") +
 		section("function applyFormConfig(", "function configSummary(") +
+		section("function ensureDHCPInCmdline(", "function applyTheme(") +
 		section("let startPending = false;", "const refreshBtn =") + `
 const field = (row, key) => row.querySelector('[data-provision="' + key + '"]');
 function fileRow(path = '/etc/key', bytes = [0, 255, 128, 10]) {
@@ -179,9 +190,24 @@ const sshHome = document.getElementById('ssh-access-home');
 	assert.equal(JSON.parse(requests.at(-1).options.body)['vsock-cid'], '7');
 	assert.equal(remembered.at(-1).vsock, '1024');
 	assert.equal(remembered.at(-1)['vsock-cid'], '7');
+	config.nics = [{tap: '', nat: true, vhost: false}, {tap: 'tap1', nat: false, vhost: true}];
+	assert.deepEqual(collectFormConfig().nics, config.nics);
+	await submit();
+	assert.equal(statusEl.textContent, 'started test');
+	const multiNICStart = JSON.parse(requests.at(-1).options.body);
+	assert.deepEqual(multiNICStart.nics, config.nics);
+	assert.equal(multiNICStart.nat, true);
+	assert.equal(multiNICStart.tap, '');
+	assert.match(multiNICStart.cmdline, /ip=dhcp/);
+	assert.deepEqual(remembered.at(-1).nics, config.nics);
+	config.nics = [];
+	await submit();
+	assert.deepEqual(JSON.parse(requests.at(-1).options.body).nics, []);
+	assert.equal('tap' in JSON.parse(requests.at(-1).options.body), false);
+	delete config.nics;
 	config.io_uring_block = false;
 	assert.equal(container.children.length, 0);
-	assert.equal(remembered.length, 2);
+	assert.equal(remembered.length, 4);
 	config.vsock = ''; config['vsock-cid'] = '';
 	config.cmdline = 'console=hvc0 ginit.vsock_port=1024';
 	await submit();
@@ -458,6 +484,11 @@ func TestIOUringFrontendConfig(t *testing.T) {
 const assert = require('node:assert/strict');
 const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
 const natModeEl = {checked: false}, vhostNetEl = {checked: false}, serialConsoleEl = {checked: false};
+const nicRowsEl = {children: [], replaceChildren() { this.children = []; }};
+function addNICRow(nic) { nicRowsEl.children.push({querySelector: selector => {
+	const key = selector.match(/data-nic="([^"]+)"/)[1];
+	return key === 'tap' ? {value: nic.tap || ''} : {checked: !!nic[key]};
+}}); }
 const fields = new Map([['vsock', {value: ''}], ['vsock-cid', {value: ''}]]);
 const startFormEl = {elements: {namedItem: key => fields.get(key)}};
 const document = {getElementById: () => ({checked: false, value: ''})};
@@ -521,6 +552,103 @@ assert.equal(collectFormConfig().vsock, '');
 	cmd.Stdin = strings.NewReader(script)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("io_uring frontend: %v\n%s", err, output)
+	}
+}
+
+func TestNICFrontendConfig(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	section := func(start, end string) string {
+		t.Helper()
+		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
+		if a < 0 || b <= a {
+			t.Fatalf("missing script section %q", start)
+		}
+		return frontendHTML[a:b]
+	}
+	script := `
+const assert = require('node:assert/strict');
+class Element {
+	constructor() { this.children = []; this.dataset = {}; this.events = {}; this.value = ''; this.checked = false; }
+	appendChild(child) { this.children.push(child); child.parent = this; return child; }
+	replaceChildren() { this.children = []; }
+	remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
+	addEventListener(name, fn) { this.events[name] = fn; }
+	setAttribute(key, value) { this[key] = value; }
+	querySelector(selector) {
+		const key = selector.match(/data-nic="([^"]+)"/)[1];
+		const find = el => el.dataset?.nic === key ? el : (el.children || []).map(find).find(Boolean);
+		return find(this);
+	}
+}
+const addButton = new Element(), nicRowsEl = new Element();
+const otherElements = new Map();
+const document = {
+	createElement: () => new Element(),
+	createTextNode: text => ({text}),
+	getElementById: id => {
+		if (id === 'nic-add') return addButton;
+		if (!otherElements.has(id)) otherElements.set(id, new Element());
+		return otherElements.get(id);
+	}
+};
+const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
+const serialConsoleEl = {checked: false};
+const fields = new Map([['vsock', {value: ''}], ['vsock-cid', {value: ''}]]);
+const startFormEl = {elements: {namedItem: key => fields.get(key)}};
+function revealPanel() {}
+function clearProvisionRows() {}
+function clearSSHAccess() {}
+class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepthEl.value : (fields.get(key)?.value || ''); } }
+` + section("function addNICRow(", "if (serialConsoleEl && cmdlineInputEl)") +
+		section("function guestVSockPortFromCmdline(", "function addProvisionRow(") +
+		section("function collectFormConfig(", "function newConfigID(") +
+		section("function networkLabel(", "function fmtBytes(") + `
+assert.equal(nicRowsEl.children.length, 1);
+let cfg = collectFormConfig();
+assert.deepEqual(cfg.nics, []);
+assert.equal(cfg.nat, false);
+const first = nicRowsEl.children[0];
+first.querySelector('[data-nic="nat"]').checked = true;
+addButton.events.click();
+const second = nicRowsEl.children[1];
+second.querySelector('[data-nic="tap"]').value = ' tap1 ';
+second.querySelector('[data-nic="vhost"]').checked = true;
+cfg = collectFormConfig();
+assert.deepEqual(cfg.nics, [{tap: '', nat: true, vhost: false}, {tap: 'tap1', nat: false, vhost: true}]);
+assert.equal(cfg.nat, true);
+assert.match(configSummary(cfg), /nat, tap:tap1 vhost/);
+first.querySelector('[data-nic="tap"]').value = 'tap0';
+assert.throws(collectFormConfig, /Interface 1: NAT cannot/);
+first.querySelector('[data-nic="tap"]').value = '';
+first.querySelector('[data-nic="vhost"]').checked = true;
+assert.throws(collectFormConfig, /Interface 1: NAT cannot/);
+first.querySelector('[data-nic="nat"]').checked = false;
+assert.throws(collectFormConfig, /Interface 1: vhost-net requires/);
+first.querySelector('[data-nic="vhost"]').checked = false;
+assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true}]);
+applyFormConfig(cfg);
+assert.deepEqual(collectFormConfig().nics, cfg.nics);
+nicRowsEl.children[0].children[1].events.click();
+assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true}]);
+nicRowsEl.children[0].children[1].events.click();
+assert.deepEqual(collectFormConfig().nics, []);
+assert.equal(nicRowsEl.children.length, 0);
+applyFormConfig({tap: 'legacy0', vhost: true});
+assert.deepEqual(collectFormConfig().nics, [{tap: 'legacy0', nat: false, vhost: true}]);
+applyFormConfig({nics: [], tap: 'stale'});
+assert.deepEqual(collectFormConfig().nics, []);
+assert.deepEqual(normalizeConfigPayload({nics: cfg.nics, tap: 'stale'}).nics, cfg.nics);
+assert.equal(networkLabel({network_interfaces: [{tap: 'tap0', nat: false, vhost: true}, {tap: 'nat1', nat: true, nat_guest_ip: '10.0.0.2'}], nics: [{name: 'counter'}]}), 'tap tap0 vhost, nat ip:10.0.0.2 tap:nat1');
+assert.equal(networkLabel({network_interfaces: [], tap: 'stale'}), 'none');
+assert.match(networkLabel({nat: true, tap: 'legacy0'}), /^nat /);
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(script)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("NIC frontend: %v\n%s", err, output)
 	}
 }
 

@@ -17,6 +17,7 @@ type Config struct {
 	NATGateway string
 	NATGuestIP string
 	NICs       []NICStatsSource
+	Interfaces []InterfaceConfig
 }
 
 func AttachDevice(cfg *vmm.Config, uid, tapName string, natMode bool, vhostNet bool) (Config, error) {

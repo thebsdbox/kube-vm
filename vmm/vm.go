@@ -164,22 +164,23 @@ const snapshotMagic = "kube-vm-snapshot-v1"
 
 // SnapshotConfig captures the launch metadata stored alongside VM state.
 type SnapshotConfig struct {
-	UID           string
-	NetworkUID    string
-	MemSize       int
-	NumCPU        int
-	FirmwarePath  string
-	KernelPath    string
-	InitrdPath    string
-	ISOPath       string
-	Cmdline       string
-	TapName       string
-	NATMode       bool
-	VhostNet      bool
-	SerialConsole bool
-	VSOCKCID      uint64
-	VSOCKPort     uint32
-	BlockSpecs    []string
+	UID               string
+	NetworkUID        string
+	MemSize           int
+	NumCPU            int
+	FirmwarePath      string
+	KernelPath        string
+	InitrdPath        string
+	ISOPath           string
+	Cmdline           string
+	TapName           string
+	NATMode           bool
+	VhostNet          bool
+	NetworkInterfaces []virtio.NetworkConfig
+	SerialConsole     bool
+	VSOCKCID          uint64
+	VSOCKPort         uint32
+	BlockSpecs        []string
 }
 
 func (cfg SnapshotConfig) withVMDefaults(memSize, numCPU int) SnapshotConfig {
@@ -191,6 +192,9 @@ func (cfg SnapshotConfig) withVMDefaults(memSize, numCPU int) SnapshotConfig {
 	}
 	if len(cfg.BlockSpecs) > 0 {
 		cfg.BlockSpecs = append([]string(nil), cfg.BlockSpecs...)
+	}
+	if len(cfg.NetworkInterfaces) > 0 {
+		cfg.NetworkInterfaces = append([]virtio.NetworkConfig(nil), cfg.NetworkInterfaces...)
 	}
 	return cfg
 }

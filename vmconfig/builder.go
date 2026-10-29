@@ -41,6 +41,7 @@ type Options struct {
 	TapName           string
 	NATMode           bool
 	VhostNet          bool
+	NetworkInterfaces []virtio.NetworkConfig
 	VSOCKCID          uint64
 	VSOCKPort         uint32
 	// VSOCKSocket is the host Unix socket path for connections to VSOCKPort.
@@ -133,7 +134,11 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 			cmdline += fmt.Sprintf(" ginit.vsock_port=%d", opts.VSOCKPort)
 		}
 	}
-	if opts.NATMode {
+	interfaces := opts.NetworkInterfaces
+	if interfaces == nil && (opts.NATMode || opts.TapName != "" || opts.VhostNet) {
+		interfaces = []virtio.NetworkConfig{{Tap: opts.TapName, NAT: opts.NATMode, Vhost: opts.VhostNet}}
+	}
+	if hasNAT(interfaces) {
 		cmdline = ensureNATCmdline(cmdline)
 	}
 	if state != nil {
@@ -186,22 +191,23 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		SerialIn:  opts.ConsoleIn,
 		SerialOut: opts.ConsoleOut,
 		SnapshotConfig: vmm.SnapshotConfig{
-			UID:           opts.UID,
-			NetworkUID:    opts.NetworkUID,
-			MemSize:       memMiB << 20,
-			NumCPU:        numCPU,
-			FirmwarePath:  opts.FirmwarePath,
-			KernelPath:    snapshotKernel,
-			InitrdPath:    opts.InitrdPath,
-			ISOPath:       opts.ISOPath,
-			Cmdline:       cmdline,
-			TapName:       opts.TapName,
-			NATMode:       opts.NATMode,
-			VhostNet:      opts.VhostNet,
-			SerialConsole: opts.SerialConsole,
-			VSOCKCID:      opts.VSOCKCID,
-			VSOCKPort:     opts.VSOCKPort,
-			BlockSpecs:    append([]string(nil), opts.BlockSpecs...),
+			UID:               opts.UID,
+			NetworkUID:        opts.NetworkUID,
+			MemSize:           memMiB << 20,
+			NumCPU:            numCPU,
+			FirmwarePath:      opts.FirmwarePath,
+			KernelPath:        snapshotKernel,
+			InitrdPath:        opts.InitrdPath,
+			ISOPath:           opts.ISOPath,
+			Cmdline:           cmdline,
+			TapName:           opts.TapName,
+			NATMode:           opts.NATMode,
+			VhostNet:          opts.VhostNet,
+			NetworkInterfaces: cloneNetworkInterfaces(interfaces),
+			SerialConsole:     opts.SerialConsole,
+			VSOCKCID:          opts.VSOCKCID,
+			VSOCKPort:         opts.VSOCKPort,
+			BlockSpecs:        append([]string(nil), opts.BlockSpecs...),
 		},
 	}
 	if state != nil {
@@ -209,6 +215,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		cfg.SnapshotConfig = state.Config
 		cfg.SnapshotConfig.NetworkUID = opts.NetworkUID
 		cfg.SnapshotConfig.TapName = opts.TapName
+		cfg.SnapshotConfig.NetworkInterfaces = cloneNetworkInterfaces(interfaces)
 		cfg.SnapshotConfig.BlockSpecs = append([]string(nil), opts.BlockSpecs...)
 		cfg.SnapshotConfig.ISOPath = opts.ISOPath
 	} else if cfg.SnapshotConfig.NetworkUID == "" {
@@ -217,11 +224,11 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 	// Close private disk handles if a later device/backend fails to build.
 	success := false
 	defer func() {
-		if state != nil && !success {
+		if !success {
 			for _, device := range cfg.Devices {
 				switch device := device.(type) {
 				case *virtio.BlockDevice:
-					if storage, ok := device.Storage.(*virtio.FileStorage); ok {
+					if storage, ok := device.Storage.(*virtio.FileStorage); state != nil && ok {
 						_ = storage.File.Close()
 					}
 				case *virtio.NetDevice:
@@ -266,9 +273,14 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		}
 	}
 
-	netCfg, err := vmnet.AttachDevice(&cfg, cfg.SnapshotConfig.NetworkUID, opts.TapName, opts.NATMode, opts.VhostNet)
+	netCfg, err := vmnet.AttachDevices(&cfg, cfg.SnapshotConfig.NetworkUID, interfaces)
 	if err != nil {
 		return vmm.Config{}, vmnet.Config{}, err
+	}
+	if len(interfaces) > 0 {
+		cfg.SnapshotConfig.TapName = interfaces[0].Tap
+		cfg.SnapshotConfig.NATMode = interfaces[0].NAT
+		cfg.SnapshotConfig.VhostNet = interfaces[0].Vhost
 	}
 
 	if opts.VSOCKPort != 0 {
@@ -306,6 +318,22 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 
 	success = true
 	return cfg, netCfg, nil
+}
+
+func hasNAT(interfaces []virtio.NetworkConfig) bool {
+	for _, nic := range interfaces {
+		if nic.NAT {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneNetworkInterfaces(interfaces []virtio.NetworkConfig) []virtio.NetworkConfig {
+	if interfaces == nil {
+		return nil
+	}
+	return append([]virtio.NetworkConfig{}, interfaces...)
 }
 
 func normalizeConsoleCmdline(cmdline string, serialConsole bool) string {

@@ -20,6 +20,14 @@ type NetDevice struct {
 	Backend io.ReadWriteCloser
 }
 
+// NetworkConfig describes one guest network interface and its host backend.
+// An empty TAP name with NAT disabled leaves the interface disconnected.
+type NetworkConfig struct {
+	Tap   string `json:"tap"`
+	NAT   bool   `json:"nat"`
+	Vhost bool   `json:"vhost"`
+}
+
 type netHandler struct {
 	cfg NetDevice
 
