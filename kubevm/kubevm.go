@@ -232,6 +232,7 @@ func runLocalVM(ctx context.Context, opts Options) error {
 		VhostNet:          opts.VhostNet,
 		VSOCKCID:          opts.VSOCKCID,
 		VSOCKPort:         opts.VSOCKPort,
+		VSOCKSocket:       vmconfig.VSockSocketPath(opts.SocketPath, "standalone"),
 		ConsoleIn:         os.Stdin,
 		ConsoleOut:        os.Stdout,
 	})
@@ -532,6 +533,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		VhostNet:          asBool(payload, "vhost", false),
 		VSOCKCID:          uint64(asInt(payload, "vsock-cid", 0)),
 		VSOCKPort:         uint32(asInt(payload, "vsock", 0)),
+		VSOCKSocket:       vmconfig.VSockSocketPath(s.socketPath, uid),
 		ConsoleIn:         consoleSession,
 		ConsoleOut:        consoleSession,
 	}, provisioned, vmconfig.Build)

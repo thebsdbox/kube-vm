@@ -47,7 +47,7 @@ func main() {
 	flag.BoolVar(&opts.NATMode, "nat", opts.NATMode, "attach a virtio-net device with host NAT (Linux only)")
 	flag.BoolVar(&opts.VhostNet, "vhost-net", opts.VhostNet, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
 	flag.Uint64Var(&opts.VSOCKCID, "vsock-cid", opts.VSOCKCID, "attach a virtio-vsock device with guest CID (0 disables, 1/2 reserved)")
-	flag.UintVar(&vsockPort, "vsock", vsockPort, "attach a virtio-vsock device backed by a host AF_VSOCK listener on port (0 disables)")
+	flag.UintVar(&vsockPort, "vsock", vsockPort, "attach a virtio-vsock device and expose the guest socket proxy on this port (0 disables)")
 	flag.StringVar(&opts.SocketPath, "socket", opts.SocketPath, "path to the kube-vm control socket")
 	flag.StringVar(&opts.WebHost, "web-host", opts.WebHost, "host to bind the web frontend")
 	flag.IntVar(&opts.WebPort, "web-port", opts.WebPort, "enable web frontend on this port (0 disables)")

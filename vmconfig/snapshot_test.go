@@ -34,6 +34,7 @@ func snapshotFixture(t *testing.T) (string, *vmm.VMSnapshot) {
 		Mem: make([]byte, 2<<20), CPU: make([]vmm.VMSnapshotCPU, 2),
 		StorageDir: "saved.vm.storage",
 	}
+
 	// Seed the full CPU/kernel state pointers without invoking KVM. The fixture
 	// intentionally contains no usable boot image or live host device state.
 	seedSnapshotPointers(reflect.ValueOf(state).Elem())
@@ -45,6 +46,18 @@ func snapshotFixture(t *testing.T) (string, *vmm.VMSnapshot) {
 		t.Fatal(err)
 	}
 	return path, state
+}
+
+func TestSnapshotOptionsRetainsDestinationVSockPath(t *testing.T) {
+	_, state := snapshotFixture(t)
+	state.Config.VSOCKPort = 9000
+	got, err := snapshotOptions(Options{VSOCKSocket: "/run/guest-new.sock"}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.VSOCKSocket != "/run/guest-new.sock" || got.VSOCKPort != 9000 {
+		t.Fatalf("restored vsock: %+v", got)
+	}
 }
 
 func seedSnapshotPointers(value reflect.Value) {

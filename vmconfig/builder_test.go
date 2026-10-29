@@ -5,8 +5,70 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"kube-vm/virtio"
+	"kube-vm/vmm"
 )
+
+func TestBuildVSockSocketAndCmdline(t *testing.T) {
+	kernel := filepath.Join(t.TempDir(), "kernel")
+	if err := os.WriteFile(kernel, []byte("kernel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmdline := range []string{"", "console=hvc0 ginit.vsock_port=789"} {
+		socket := filepath.Join(t.TempDir(), "host.sock")
+		cfg, _, err := Build(Options{KernelPath: kernel, VSOCKPort: 9000, VSOCKSocket: socket, Cmdline: cmdline})
+		if err != nil {
+			t.Fatal(err)
+		}
+		device, ok := cfg.Devices[0].(*virtio.VSockDevice)
+		if !ok || device.GuestCID != 3 || device.Backend.Path != socket || device.Backend.Port != 9000 {
+			t.Fatalf("device: %#v", cfg.Devices)
+		}
+
+		if got := strings.Count(cfg.SnapshotConfig.Cmdline, "ginit.vsock_port="); got != 1 {
+			t.Fatalf("cmdline has %d ports: %s", got, cfg.SnapshotConfig.Cmdline)
+		}
+		if cmdline == "" && !strings.Contains(cfg.SnapshotConfig.Cmdline, "ginit.vsock_port=9000") {
+			t.Fatalf("missing port: %s", cfg.SnapshotConfig.Cmdline)
+		}
+		if err := device.Backend.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(socket); !os.IsNotExist(err) {
+			t.Fatalf("socket not removed: %v", err)
+		}
+	}
+}
+
+func TestBuildVSockFailureCleansListener(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host.sock")
+	kernel := filepath.Join(t.TempDir(), "kernel")
+	if err := os.WriteFile(kernel, []byte("kernel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := &vmm.VMSnapshot{}
+	_, _, err := build(Options{VSOCKPort: 9000, VSOCKSocket: path}, state)
+	if err == nil {
+		t.Fatal("expected snapshot device mismatch")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("snapshot build left listener behind: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("unrelated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = build(Options{KernelPath: kernel, VSOCKPort: 9000, VSOCKSocket: path}, nil)
+	if err == nil {
+		t.Fatal("accepted occupied socket path")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "unrelated" {
+		t.Fatalf("clobbered existing path: %q, %v", data, err)
+	}
+}
 
 func TestBlockDeviceFromSpecWithOverlayUsesCopyOnWriteStorage(t *testing.T) {
 	t.Parallel()

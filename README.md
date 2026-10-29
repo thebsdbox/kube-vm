@@ -528,6 +528,28 @@ Commands:
 - `provision-disk` (offline; no daemon required)
 - `template list|save|promote|start|delete` (daemon required)
 
+### Guest Unix sockets over vsock
+
+With an initrd built from `kube-vm-init` that includes the vsock proxy and a
+kernel with `CONFIG_VIRTIO_VSOCKETS`, opt in when starting the VM:
+
+```sh
+./kube-vmctl start --detach --uid app --kernel ./bzImage --initrd ./initrd.cpio.gz \
+  --block file:/var/lib/kube-vm/app.img --vsock 1024
+./kube-vmctl vsock --uid app --listen /tmp/app.sock /run/app.sock
+```
+
+The start flag enables a guest virtio-vsock device (CID 3 by default) and
+passes `ginit.vsock_port=1024` to the guest init. The init listens on that port
+and connects each incoming stream to the requested absolute Unix socket path
+inside the mounted root filesystem. The second command runs until interrupted;
+local clients can connect to `/tmp/app.sock` as though they were connecting to
+`/run/app.sock` in the VM. The host listening socket is mode `0600`; only
+trusted local clients should be given access. A missing guest socket or disabled
+vsock reports an error rather than silently establishing a dead connection.
+The host and guest must use compatible builds of kube-vm and kube-vm-init.
+Live vsock devices do not support VM checkpoint or disk-backed pause.
+
 ### Shared configuration catalog
 
 `kube-vmctl template list` and the web UI configuration library use the same
