@@ -86,6 +86,7 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.WriteString(w, strings.Replace(frontendHTML, "__BUILDER_ENABLED__", strconv.FormatBool(builderEnabled(svc.BuilderSocket, token)), 1))
 	})
 	mux.HandleFunc("/console", func(w http.ResponseWriter, r *http.Request) {

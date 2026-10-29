@@ -292,6 +292,7 @@ const frontendHTML = `<!doctype html>
                 <span>NAT</span>
               </label>
             </div>
+						<div class="field"><label for="start-vsock">Guest vsock proxy port (optional)</label><input id="start-vsock" name="vsock" type="number" min="1" max="4294967295" step="1" placeholder="1024" /><small class="section-note">Forward to guest Unix sockets; requires a compatible kube-vm-init.</small></div>
           </div>
 					<p class="section-note">Enable NAT for automatic guest networking. Custom TAP and boot options are under Advanced.</p>
 					<div class="advanced-wrap">
@@ -303,7 +304,6 @@ const frontendHTML = `<!doctype html>
 							<div class="field"><label for="start-iso">ISO image (optional)</label><input id="start-iso" name="iso" /></div>
 							<div class="field"><label for="start-tap">Custom TAP interface</label><input id="start-tap" name="tap" /></div>
 							<div class="field"><label for="start-vhost">vhost-net (currently unavailable)</label><input id="start-vhost" name="vhost" type="checkbox" style="width:auto;" /></div>
-							<div class="field"><label for="start-vsock">Guest vsock proxy port (optional)</label><input id="start-vsock" name="vsock" type="number" min="1" max="4294967295" step="1" placeholder="1024" /><small class="section-note">Attach a virtio-vsock device for forwarding to guest Unix sockets. Requires a compatible kube-vm-init.</small></div>
 							<div class="field"><label for="start-vsock-cid">Guest vsock CID (optional)</label><input id="start-vsock-cid" name="vsock-cid" type="number" min="3" max="4294967295" step="1" placeholder="3" /></div>
 							<div class="field"><label for="start-io-uring">io_uring block I/O (experimental)</label><input id="start-io-uring" name="io_uring_block" type="checkbox" style="width:auto;" /><small class="section-note">Opt in for raw file-backed disks only. Falls back to synchronous I/O when unavailable; CoW disks are not accelerated.</small></div>
 							<div class="field"><label for="start-io-uring-depth">io_uring queue depth</label><input id="start-io-uring-depth" name="io_uring_queue_depth" type="number" min="0" max="256" step="1" value="32" /><small class="section-note">1–256 requests per batch; 0 selects the default (32).</small></div>
@@ -599,6 +599,11 @@ const frontendHTML = `<!doctype html>
 			})));
 		}
 
+		function guestVSockPortFromCmdline(cmdline) {
+			const match = String(cmdline || '').match(/(?:^|\s)ginit\.vsock_port=(\S+)/);
+			return match ? match[1] : '';
+		}
+
 		function normalizeConfigPayload(cfg) {
 			// Only reusable boot settings belong here, never one-shot provisioning or SSH access.
 			const extracted = normalizeBlockFields(cfg.block, cfg.cow_base, cfg.cow_overlay);
@@ -615,7 +620,7 @@ const frontendHTML = `<!doctype html>
 				tap: String(cfg.tap || '').trim(),
 				nat: !!cfg.nat,
 				vhost: !!cfg.vhost,
-				vsock: String(cfg.vsock || '').trim(),
+				vsock: String(cfg.vsock || guestVSockPortFromCmdline(cfg.cmdline)).trim(),
 				'vsock-cid': String(cfg['vsock-cid'] || '').trim(),
 				io_uring_block: !!cfg.io_uring_block,
 				io_uring_queue_depth: Number(cfg.io_uring_queue_depth || 32),
@@ -801,7 +806,7 @@ const frontendHTML = `<!doctype html>
 			if (ioUring && (!Number.isInteger(depth) || depth < 0 || depth > 256)) {
 				throw new Error('io_uring queue depth must be an integer between 1 and 256 (0 uses 32)');
 			}
-			const vsock = String(fd.get('vsock') || '').trim();
+			const vsock = String(fd.get('vsock') || guestVSockPortFromCmdline(fd.get('cmdline'))).trim();
 			const vsockCID = String(fd.get('vsock-cid') || '').trim();
 			if (vsock && (!/^\d+$/.test(vsock) || Number(vsock) < 1 || Number(vsock) > 4294967295)) {
 				throw new Error('guest vsock port must be an integer between 1 and 4294967295');
@@ -2429,6 +2434,7 @@ const frontendHTML = `<!doctype html>
         for (const pair of fd.entries()) {
           if (typeof pair[1] === 'string' && pair[1].trim() !== '') payload[pair[0]] = pair[1];
         }
+				if (runConfig.vsock && !payload.vsock) payload.vsock = runConfig.vsock;
 				payload.io_uring_block = runConfig.io_uring_block;
 				payload.io_uring_queue_depth = runConfig.io_uring_queue_depth;
 				const sshAccess = collectSSHAccess(runConfig);

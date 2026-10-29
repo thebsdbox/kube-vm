@@ -49,13 +49,41 @@ func TestBuildRejectsGuestOnlyOrMismatchedVSockPort(t *testing.T) {
 		port    uint32
 		want    string
 	}{
-		{"console=hvc0 ginit.vsock_port=1024", 0, "requires --vsock"},
 		{"console=hvc0 ginit.vsock_port=1024", 9000, "does not match"},
+		{"console=hvc0 ginit.vsock_port=0", 0, "invalid ginit.vsock_port"},
+		{"console=hvc0 ginit.vsock_port=nope", 0, "invalid ginit.vsock_port"},
+		{"console=hvc0 ginit.vsock_port=4294967296", 0, "invalid ginit.vsock_port"},
 	} {
 		_, _, err := build(Options{Cmdline: tt.cmdline, VSOCKPort: tt.port}, nil)
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Fatalf("cmdline=%q, port=%d: error=%v, want %q", tt.cmdline, tt.port, err, tt.want)
 		}
+	}
+}
+
+func TestBuildInfersVSockFromGuestCmdline(t *testing.T) {
+	kernel := filepath.Join(t.TempDir(), "kernel")
+	if err := os.WriteFile(kernel, []byte("kernel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(t.TempDir(), "bridge.sock")
+	cfg, _, err := Build(Options{
+		KernelPath:  kernel,
+		Cmdline:     "console=hvc0 ginit.vsock_port=1024",
+		VSOCKSocket: socket,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SnapshotConfig.VSOCKPort != 1024 {
+		t.Fatalf("snapshot vsock port = %d, want 1024", cfg.SnapshotConfig.VSOCKPort)
+	}
+	device, ok := cfg.Devices[0].(*virtio.VSockDevice)
+	if !ok || device.Backend.Port != 1024 || device.Backend.Path != socket {
+		t.Fatalf("missing inferred host bridge: %#v", cfg.Devices)
+	}
+	if err := device.Backend.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

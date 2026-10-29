@@ -283,6 +283,8 @@ func templatePayloadFromFlags() (map[string]any, error) {
 		"tap":            tapName,
 		"nat":            natMode,
 		"vhost":          vhostNet,
+		"vsock":          vsockPort,
+		"vsock-cid":      vsockCID,
 	}
 	if strings.TrimSpace(baseDisk) != "" {
 		payload["base_disk"] = baseDisk
@@ -414,6 +416,8 @@ func newTemplateSaveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
+	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock proxy port (0 disables unless ginit.vsock_port is set in --cmdline)")
+	cmd.Flags().Uint64Var(&vsockCID, "vsock-cid", 0, "guest vsock CID (default 3 when enabled)")
 	cmd.Flags().Var(&blkdev, "block", "add a block device (multiple OK), append :ro for read-only")
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
 	return cmd
@@ -800,7 +804,7 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
-	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock port to expose for Unix socket forwarding (0 disables)")
+	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock proxy port (also inferred from ginit.vsock_port in --cmdline)")
 	cmd.Flags().Uint64Var(&vsockCID, "vsock-cid", 0, "guest vsock CID (default 3 when --vsock is set)")
 	cmd.Flags().Var(&blkdev, "block", "add a block device (multiple OK), append :ro for read-only")
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")

@@ -85,6 +85,22 @@ func TestStartPassesVSockOptions(t *testing.T) {
 	}
 }
 
+func TestTemplateSavePreservesVSockOptions(t *testing.T) {
+	oldPort, oldCID := vsockPort, vsockCID
+	t.Cleanup(func() { vsockPort, vsockCID = oldPort, oldCID })
+	cmd := newTemplateSaveCmd()
+	if err := cmd.ParseFlags([]string{"--vsock", "1024", "--vsock-cid", "7"}); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := templatePayloadFromFlags()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload["vsock"] != uint32(1024) || payload["vsock-cid"] != uint64(7) {
+		t.Fatalf("template lost vsock options: %+v", payload)
+	}
+}
+
 func TestForwardVSockReportsGuestError(t *testing.T) {
 	listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "vm.sock"))
 	if err != nil {
