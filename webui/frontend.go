@@ -89,13 +89,16 @@ const frontendHTML = `<!doctype html>
 	.switch-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 24px; align-items: start; }
 	.switch-diagram { width: 100%; height: auto; display: block; }
 	.switch-chassis { fill: var(--bg); stroke: var(--line); stroke-width: 2; }
+	.switch-top { fill: var(--sidebar); }
+	.switch-side { fill: var(--panel); }
 	.switch-label { fill: var(--muted); font: 14px "IBM Plex Mono", monospace; }
-	.switch-port rect { fill: var(--panel); stroke: var(--muted); stroke-width: 2; }
+	.switch-port-count { font-size: 10px; }
+	.switch-port rect { fill: var(--panel); stroke: var(--muted); stroke-width: 0.75; }
 	.switch-port.connected rect { fill: var(--sidebar); stroke: var(--accent); }
-	.switch-port.pending rect { stroke: var(--stop); stroke-dasharray: 4 3; }
+	.switch-port.pending rect { stroke: var(--stop); stroke-dasharray: 2 1; }
 	.switch-port { cursor: pointer; outline: none; }
-	.switch-port:hover rect, .switch-port:focus rect, .switch-port.selected rect { stroke: var(--ink); stroke-width: 3; }
-	.switch-port text { fill: var(--ink); font: 12px "IBM Plex Mono", monospace; pointer-events: none; }
+	.switch-port:hover rect, .switch-port:focus rect, .switch-port.selected rect { stroke: var(--ink); stroke-width: 1.25; }
+	.switch-port text { fill: var(--ink); font: 8px "IBM Plex Mono", monospace; pointer-events: none; }
 	.switch-port path { fill: none; stroke: var(--muted); stroke-width: 2; pointer-events: none; }
 	.switch-details { margin: 0; overflow-wrap: anywhere; }
 	.switch-details dt { color: var(--muted); font-size: 0.8rem; margin-top: 12px; }
@@ -481,7 +484,7 @@ const frontendHTML = `<!doctype html>
 		<details class="panel" id="switch-panel">
 			<summary><div><strong>Network switch</strong><small>Logical TAP port connections</small></div></summary>
 			<div class="content">
-				<p class="section-note">Live registrations from kube-vm-switch. Hover, focus, or tap a port to inspect its VM, guest MAC, and TAP interface. Port numbers are logical positions, not physical sockets.</p>
+				<p class="section-note">Live registrations from kube-vm-switch on an isometric switch with 32 logical port positions, expanding for additional registrations. Hover, focus, or tap a port to inspect its VM, guest MAC, and TAP interface. Port numbers are logical positions, not physical sockets.</p>
 				<div class="actions"><button type="button" class="ghost" id="switch-refresh">Refresh switch</button></div>
 				<p class="section-note" id="switch-status" role="status" aria-live="polite">Open this section to load switch ports.</p>
 				<div class="switch-layout">
@@ -1911,33 +1914,47 @@ const frontendHTML = `<!doctype html>
 				if (text !== undefined) node.textContent = text;
 				return node;
 			}
-			const columns = 4;
-			const count = Math.max(16, Math.ceil(switchPorts.length / columns) * columns);
-			const height = 88 + Math.ceil(count / columns) * 70;
-			const svg = svgElement('svg', {viewBox: '0 0 440 ' + height, class: 'switch-diagram', role: 'group', 'aria-label': 'Logical network switch ports'});
-			svg.appendChild(svgElement('rect', {x: 2, y: 2, width: 436, height: height - 4, rx: 16, class: 'switch-chassis'}));
-			svg.appendChild(svgElement('text', {x: 24, y: 35, class: 'switch-label'}, 'kube-vm-switch'));
-			svg.appendChild(svgElement('text', {x: 24, y: 57, class: 'switch-label'}, switchPorts.length + ' registered ports'));
+			const columns = 8;
+			const count = Math.max(32, Math.ceil(switchPorts.length / columns) * columns);
+			const faceWidth = 348, faceHeight = 46 + Math.ceil(count / columns) * 26;
+			const x = 24, y = 68, depth = 84, cos30 = Math.sqrt(3) / 2;
+			const rightX = x + faceWidth * cos30, rightY = y + faceWidth / 2;
+			const backX = depth * cos30, backY = -depth / 2;
+			const svg = svgElement('svg', {viewBox: '0 0 440 ' + (rightY + faceHeight + 18), class: 'switch-diagram', role: 'group', 'aria-label': 'Isometric logical network switch with ' + count + ' ports'});
+			svg.appendChild(svgElement('polygon', {
+				points: [x + ',' + y, rightX + ',' + rightY, (rightX + backX) + ',' + (rightY + backY), (x + backX) + ',' + (y + backY)].join(' '),
+				class: 'switch-chassis switch-top',
+			}));
+			svg.appendChild(svgElement('polygon', {
+				points: [rightX + ',' + rightY, (rightX + backX) + ',' + (rightY + backY), (rightX + backX) + ',' + (rightY + backY + faceHeight), rightX + ',' + (rightY + faceHeight)].join(' '),
+				class: 'switch-chassis switch-side',
+			}));
+			const face = svgElement('g', {transform: 'matrix(' + cos30 + ' 0.5 0 1 ' + x + ' ' + y + ')', class: 'switch-face'});
+			face.appendChild(svgElement('rect', {x: 0, y: 0, width: faceWidth, height: faceHeight, class: 'switch-chassis switch-front'}));
+			face.appendChild(svgElement('text', {x: 18, y: 22, class: 'switch-label'}, 'kube-vm-switch'));
+			face.appendChild(svgElement('text', {x: faceWidth - 18, y: 22, class: 'switch-label switch-port-count', 'text-anchor': 'end'}, switchPorts.length + ' registered'));
+			const portWidth = 88 / 3, portHeight = 44 / 3;
 			for (let index = 0; index < count; index++) {
 				const port = switchPorts[index];
 				const owner = port ? switchPortOwner(port) : null;
 				const label = 'Port ' + (index + 1) + (port ? ': ' + (owner ? owner.vm.uid : port.id) + ', MAC ' + port.mac + ', TAP ' + port.interface + (port.cleanup_pending ? ', cleanup pending' : '') : ': unassigned');
 				const group = svgElement('g', {
-					transform: 'translate(' + (24 + (index % columns) * 100) + ' ' + (78 + Math.floor(index / columns) * 70) + ')',
+					transform: 'translate(' + (18 + (index % columns) * 40) + ' ' + (38 + Math.floor(index / columns) * 26) + ')',
 					class: 'switch-port' + (port ? ' connected' : '') + (port?.cleanup_pending ? ' pending' : ''),
 					tabindex: '0', role: 'button', 'aria-label': label, 'data-port': port ? port.id : '',
 				});
 				group.appendChild(svgElement('title', {}, label));
-				group.appendChild(svgElement('rect', {x: 0, y: 0, width: 88, height: 44, rx: 4}));
-				group.appendChild(svgElement('path', {d: 'M12 12H76V28H60V34H28V28H12Z'}));
-				group.appendChild(svgElement('text', {x: 44, y: 61, 'text-anchor': 'middle'}, String(index + 1).padStart(2, '0')));
+				group.appendChild(svgElement('rect', {x: 0, y: 0, width: portWidth, height: portHeight, rx: 4 / 3}));
+				group.appendChild(svgElement('path', {d: 'M12 12H76V28H60V34H28V28H12Z', transform: 'scale(' + (1 / 3) + ')'}));
+				group.appendChild(svgElement('text', {x: portWidth / 2, y: 23, 'text-anchor': 'middle'}, String(index + 1).padStart(2, '0')));
 				const inspect = () => { selectedSwitchPort = port ? port.id : null; renderSwitchDetails(); };
 				for (const event of ['mouseenter', 'focus', 'click']) group.addEventListener(event, inspect);
 				group.addEventListener('keydown', event => {
 					if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); inspect(); }
 				});
-				svg.appendChild(group);
+				face.appendChild(group);
 			}
+			svg.appendChild(face);
 			container.appendChild(svg);
 			renderSwitchDetails();
 			if (focusedPort !== null) {
