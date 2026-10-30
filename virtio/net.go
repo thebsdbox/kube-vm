@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +20,8 @@ import (
 type NetDevice struct {
 	// Backend is the host networking backend, such as a TAP device.
 	Backend io.ReadWriteCloser
+	// MAC is an optional guest MAC address; empty leaves selection to the guest.
+	MAC string
 }
 
 // NetworkConfig describes one guest network interface and its host backend.
@@ -26,10 +30,12 @@ type NetworkConfig struct {
 	Tap   string `json:"tap"`
 	NAT   bool   `json:"nat"`
 	Vhost bool   `json:"vhost"`
+	MAC   string `json:"mac,omitempty"`
 }
 
 type netHandler struct {
 	cfg NetDevice
+	mac net.HardwareAddr
 
 	rxQ *virtq.Queue
 	txQ *virtq.Queue
@@ -58,21 +64,40 @@ const (
 	virtioNetHdrLen     = 10
 	maxPacketLen        = 64 << 10
 	netDHCPDebugLogPath = "/tmp/kube-vm/dhcp.log"
+	netFMAC             = 1 << 5
 )
+
+// ParseMAC validates an optional Ethernet unicast address.
+func ParseMAC(value string) (net.HardwareAddr, error) {
+	if value == "" {
+		return nil, nil
+	}
+	mac, err := net.ParseMAC(strings.TrimSpace(value))
+	if err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac[0]|mac[1]|mac[2]|mac[3]|mac[4]|mac[5] == 0 {
+		return nil, fmt.Errorf("invalid unicast Ethernet MAC address %q", value)
+	}
+	return mac, nil
+}
 
 func (cfg NetDevice) NewHandler() (DeviceHandler, error) {
 	if cfg.Backend == nil {
 		return nil, errors.New("net device backend is nil")
 	}
-
-	return &netHandler{cfg: cfg, stopCh: make(chan struct{}), txTraceLeft: 200, rxTraceLeft: 200, hdrLen: virtioNetHdrLen}, nil
+	mac, err := ParseMAC(cfg.MAC)
+	if err != nil {
+		return nil, err
+	}
+	return &netHandler{cfg: cfg, mac: mac, stopCh: make(chan struct{}), txTraceLeft: 200, rxTraceLeft: 200, hdrLen: virtioNetHdrLen}, nil
 }
 
 func (*netHandler) GetType() DeviceID {
 	return NetworkDeviceID
 }
 
-func (*netHandler) GetFeatures() uint64 {
+func (h *netHandler) GetFeatures() uint64 {
+	if h.mac != nil {
+		return netFMAC
+	}
 	return 0
 }
 
@@ -124,7 +149,13 @@ func (h *netHandler) QueueReady(num int, q *virtq.Queue, notify <-chan struct{})
 	return nil
 }
 
-func (*netHandler) ReadConfig(p []byte, off int) error {
+func (h *netHandler) ReadConfig(p []byte, off int) error {
+	if off < 0 {
+		return fmt.Errorf("invalid net config offset %d", off)
+	}
+	if h.mac != nil && off < len(h.mac) {
+		copy(p, h.mac[off:])
+	}
 	return nil
 }
 

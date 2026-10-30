@@ -12,14 +12,14 @@ import (
 
 func TestNetworkInterfacesPayload(t *testing.T) {
 	payload := map[string]any{"nics": []any{
-		map[string]any{"tap": " tap0 ", "nat": false, "vhost": false},
+		map[string]any{"tap": " tap0 ", "nat": false, "vhost": false, "mac": "02:1A:2B:3C:4D:5E"},
 		map[string]any{"nat": true}, map[string]any{"tap": "tap1"}, map[string]any{},
 	}}
 	got, err := networkInterfaces(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []virtio.NetworkConfig{{Tap: "tap0"}, {NAT: true}, {Tap: "tap1"}, {}}
+	want := []virtio.NetworkConfig{{Tap: "tap0", MAC: "02:1a:2b:3c:4d:5e"}, {NAT: true}, {Tap: "tap1"}, {}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("interfaces = %+v, want %+v", got, want)
 	}
@@ -36,6 +36,7 @@ func TestNetworkInterfacesRejectsInvalidRows(t *testing.T) {
 		nil, map[string]any{"nat": "true"}, map[string]any{"tap": 42},
 		map[string]any{"vhost": 1}, map[string]any{"vhost": true},
 		map[string]any{"tap": "tap0", "nat": true},
+		map[string]any{"tap": "tap0", "mac": 42}, map[string]any{"nat": true, "mac": "ff:ff:ff:ff:ff:ff"},
 	} {
 		if _, err := networkInterfaces(map[string]any{"nics": []any{row}}); err == nil {
 			t.Fatalf("accepted invalid NIC: %+v", row)
@@ -49,10 +50,19 @@ func TestNetworkInterfacesRejectsInvalidRows(t *testing.T) {
 	}
 }
 
+func TestStartRejectsInvalidLegacyMAC(t *testing.T) {
+	var server vmServer
+	for _, mac := range []any{42, "ff:ff:ff:ff:ff:ff"} {
+		if _, err := server.Start("vm", map[string]any{"mac": mac, "nat": true}); err == nil {
+			t.Fatalf("accepted legacy MAC %v", mac)
+		}
+	}
+}
+
 func TestNetworkInterfaceDetailsPreserveConfigurationAndNATAddress(t *testing.T) {
 	details := vmDetailsFromSnapshot(vmStats{
 		NetworkInterfaces: []control.VMNetworkInterface{
-			{NetworkConfig: virtio.NetworkConfig{Tap: "tap0"}},
+			{NetworkConfig: virtio.NetworkConfig{Tap: "tap0", MAC: "02:00:00:00:00:01"}},
 			{NetworkConfig: virtio.NetworkConfig{Tap: "nat-tap", NAT: true}, NATGuestIP: "10.249.0.2"},
 		},
 		NICs: []nicStats{{Name: "tap0"}, {Name: "nat-tap"}},
@@ -61,7 +71,7 @@ func TestNetworkInterfaceDetailsPreserveConfigurationAndNATAddress(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"network_interfaces":[{"tap":"tap0","nat":false,"vhost":false},{"tap":"nat-tap","nat":true,"vhost":false,"nat_guest_ip":"10.249.0.2"}]`) ||
+	if !strings.Contains(string(b), `"network_interfaces":[{"tap":"tap0","nat":false,"vhost":false,"mac":"02:00:00:00:00:01"},{"tap":"nat-tap","nat":true,"vhost":false,"nat_guest_ip":"10.249.0.2"}]`) ||
 		!strings.Contains(string(b), `"nics":[`) {
 		t.Fatalf("network details differ from UI contract: %s", b)
 	}

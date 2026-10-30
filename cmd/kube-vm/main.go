@@ -44,6 +44,7 @@ func main() {
 	flag.StringVar(&opts.Cmdline, "cmdline", opts.Cmdline, "set the kernel command line")
 	flag.BoolVar(&opts.SerialConsole, "serial-console", opts.SerialConsole, "attach a COM1 serial console and switch the stock cmdline to ttyS0 unless --cmdline overrides it")
 	flag.StringVar(&opts.TapName, "tap", opts.TapName, "attach a virtio-net device backed by TAP (optional name)")
+	flag.StringVar(&opts.MAC, "mac", opts.MAC, "optional guest virtio-net MAC address (requires -tap or -nat)")
 	flag.BoolVar(&opts.NATMode, "nat", opts.NATMode, "attach a virtio-net device with host NAT (Linux only)")
 	flag.BoolVar(&opts.VhostNet, "vhost-net", opts.VhostNet, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
 	flag.Uint64Var(&opts.VSOCKCID, "vsock-cid", opts.VSOCKCID, "attach a virtio-vsock device with guest CID (0 disables, 1/2 reserved)")

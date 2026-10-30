@@ -47,6 +47,7 @@ type Options struct {
 	Cmdline           string
 	SerialConsole     bool
 	TapName           string
+	MAC               string
 	NATMode           bool
 	VhostNet          bool
 	VSOCKCID          uint64
@@ -119,6 +120,14 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.VhostNet && opts.NATMode {
 		return fmt.Errorf("-vhost-net cannot be used with -nat")
 	}
+	if opts.MAC != "" {
+		if _, err := virtio.ParseMAC(opts.MAC); err != nil {
+			return err
+		}
+		if opts.TapName == "" && !opts.NATMode {
+			return errors.New("-mac requires -tap or -nat")
+		}
+	}
 
 	if !opts.ServerMode {
 		return runLocalVM(ctx, opts)
@@ -140,6 +149,7 @@ func Run(ctx context.Context, opts Options) error {
 		"cmdline":              opts.Cmdline,
 		"serial_console":       opts.SerialConsole,
 		"tap":                  opts.TapName,
+		"mac":                  opts.MAC,
 		"nat":                  opts.NATMode,
 		"vhost":                opts.VhostNet,
 		"io_uring_block":       opts.IOUring,
@@ -228,6 +238,7 @@ func runLocalVM(ctx context.Context, opts Options) error {
 		MemMiB:            opts.MemSize,
 		NumCPU:            opts.NumCPU,
 		TapName:           opts.TapName,
+		MAC:               opts.MAC,
 		NATMode:           opts.NATMode,
 		VhostNet:          opts.VhostNet,
 		VSOCKCID:          opts.VSOCKCID,
@@ -415,6 +426,19 @@ func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
 				return nil, fmt.Errorf("vm: nic %d vhost must be a boolean", i+1)
 			}
 		}
+		if mac, exists := values["mac"]; exists {
+			nic.MAC, ok = mac.(string)
+			if !ok {
+				return nil, fmt.Errorf("vm: nic %d mac must be a string", i+1)
+			}
+			parsed, err := virtio.ParseMAC(nic.MAC)
+			if err != nil {
+				return nil, fmt.Errorf("vm: nic %d: %w", i+1, err)
+			}
+			if parsed != nil {
+				nic.MAC = parsed.String()
+			}
+		}
 		if nic.NAT && nic.Tap != "" || nic.Vhost && nic.Tap == "" {
 			return nil, fmt.Errorf("vm: nic %d requires either NAT or TAP (vhost requires TAP)", i+1)
 		}
@@ -431,6 +455,17 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	interfaces, err := networkInterfaces(payload)
 	if err != nil {
 		return "", err
+	}
+	if interfaces == nil {
+		if value, exists := payload["mac"]; exists {
+			mac, ok := value.(string)
+			if !ok {
+				return "", errors.New("vm: mac must be a string")
+			}
+			if _, err := virtio.ParseMAC(mac); err != nil {
+				return "", fmt.Errorf("vm: %w", err)
+			}
+		}
 	}
 	ioUring, ioUringDepth, err := control.ParseIOUringOptions(payload)
 	if err != nil {
@@ -581,6 +616,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		MemMiB:            asInt(payload, "mem", 1024),
 		NumCPU:            asInt(payload, "cpu", 1),
 		TapName:           asString(payload, "tap", ""),
+		MAC:               asString(payload, "mac", ""),
 		NATMode:           asBool(payload, "nat", false),
 		VhostNet:          asBool(payload, "vhost", false),
 		NetworkInterfaces: interfaces,

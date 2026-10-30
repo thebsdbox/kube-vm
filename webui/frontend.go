@@ -175,10 +175,14 @@ const frontendHTML = `<!doctype html>
 	.config-tools .actions { margin: 0; }
 	.nic-rows { display: grid; gap: 12px; margin-top: 10px; }
 	.nic-row { border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-	.nic-row .nic-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 12px; }
+	.nic-row .nic-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; gap: 12px; }
 	.nic-row .nic-controls label { min-width: 0; margin: 0; }
+	.nic-mac-controls { display: flex; align-items: end; gap: 6px; min-width: 0; }
+	.nic-mac-controls label { flex: 1; min-width: 0; }
+	.nic-mac-controls input { min-width: 0; }
+	.nic-mac-controls button { padding: 9px 10px; white-space: nowrap; }
 	@media (max-width: 960px) { .two { grid-template-columns: 1fr; } .console-tools { max-width: none; } }
-	@media (max-width: 600px) { body { padding: 16px; } .wrap { gap: 18px; } .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .nic-row .nic-controls { grid-template-columns: minmax(0, 1fr) auto; } .nic-row .nic-controls label:first-child { grid-column: 1 / -1; } .vm-card { padding: 18px; } }
+	@media (max-width: 600px) { body { padding: 16px; } .wrap { gap: 18px; } .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .nic-row .nic-controls { grid-template-columns: minmax(0, 1fr) auto; } .nic-row .nic-controls label:first-child, .nic-row .nic-mac-controls { grid-column: 1 / -1; } .vm-card { padding: 18px; } }
 	@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } body { animation: none; } button { transition: none; } }
   </style>
 </head>
@@ -473,6 +477,30 @@ const frontendHTML = `<!doctype html>
 			tap.addEventListener('input', () => { tap.dataset.autoTap = 'false'; });
 			tapLabel.appendChild(tap);
 			controls.appendChild(tapLabel);
+			const macLabel = document.createElement('label');
+			macLabel.textContent = 'Guest MAC address (optional)';
+			const macControls = document.createElement('div');
+			macControls.className = 'nic-mac-controls';
+			const mac = document.createElement('input');
+			mac.type = 'text';
+			mac.placeholder = '02:00:00:00:00:01';
+			mac.value = nic.mac || '';
+			mac.dataset.nic = 'mac';
+			macLabel.appendChild(mac);
+			macControls.appendChild(macLabel);
+			const generateMAC = document.createElement('button');
+			generateMAC.type = 'button';
+			generateMAC.className = 'ghost';
+			generateMAC.textContent = 'Generate';
+			generateMAC.dataset.nic = 'generate-mac';
+			generateMAC.setAttribute('aria-label', 'Generate guest MAC address');
+			generateMAC.addEventListener('click', () => {
+				const bytes = crypto.getRandomValues(new Uint8Array(6));
+				bytes[0] = (bytes[0] & 0xfe) | 0x02;
+				mac.value = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(':');
+			});
+			macControls.appendChild(generateMAC);
+			controls.appendChild(macControls);
 			const remove = document.createElement('button');
 			remove.type = 'button';
 			remove.className = 'ghost';
@@ -660,6 +688,7 @@ const frontendHTML = `<!doctype html>
 					tap: String((nic && nic.tap) || '').trim(),
 					nat: !!(nic && nic.nat),
 					vhost: !!(nic && nic.vhost),
+					...(nic && String(nic.mac || '').trim() ? {mac: String(nic.mac).trim()} : {}),
 					...(nic && nic.auto_tap ? {auto_tap: true} : {})
 				}));
 			}
@@ -890,7 +919,13 @@ const frontendHTML = `<!doctype html>
 					syncAutoTAPNames();
 				}
 				const tap = mode === 'tap' || mode === 'tap-vhost' ? tapInput.value.trim() : '';
+				const mac = value('mac').value.trim();
+				if (mode !== 'none' && mac && (!/^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(mac) ||
+					(parseInt(mac.slice(0, 2), 16) & 1) !== 0 || /^00:00:00:00:00:00$/i.test(mac))) {
+					throw new Error('Network interface ' + (index + 1) + ' guest MAC must be a nonzero unicast address (six hexadecimal octets separated by colons).');
+				}
 				return {tap, nat: mode === 'nat', vhost: mode === 'tap-vhost',
+					...(mac ? {mac: mac} : {}),
 					...(tap && tapInput.dataset.autoTap === 'true' ? {auto_tap: true} : {})};
 			}).filter(nic => nic.tap || nic.nat || nic.vhost);
 			return normalizeConfigPayload({

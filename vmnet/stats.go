@@ -24,9 +24,11 @@ func AttachDevices(cfg *vmm.Config, uid string, interfaces []virtio.NetworkConfi
 	return attachDevices(cfg, uid, interfaces, AttachDevice)
 }
 
-func attachDevices(cfg *vmm.Config, uid string, interfaces []virtio.NetworkConfig, attach func(*vmm.Config, string, string, bool, bool) (Config, error)) (Config, error) {
+func attachDevices(cfg *vmm.Config, uid string, interfaces []virtio.NetworkConfig, attach func(*vmm.Config, string, virtio.NetworkConfig) (Config, error)) (Config, error) {
 	var result Config
+	interfaces = append([]virtio.NetworkConfig(nil), interfaces...)
 	seenTAPs := make(map[string]bool)
+	seenMACs := make(map[string]bool)
 	for i, nic := range interfaces {
 		if nic.NAT && nic.Tap != "" {
 			return Config{}, fmt.Errorf("network interface %d: NAT and TAP are mutually exclusive", i+1)
@@ -36,6 +38,20 @@ func attachDevices(cfg *vmm.Config, uid string, interfaces []virtio.NetworkConfi
 		}
 		if nic.Tap != "" && seenTAPs[nic.Tap] {
 			return Config{}, fmt.Errorf("network interface %d: duplicate TAP %q", i+1, nic.Tap)
+		}
+		mac, err := virtio.ParseMAC(nic.MAC)
+		if err != nil {
+			return Config{}, fmt.Errorf("network interface %d: %w", i+1, err)
+		}
+		if mac != nil {
+			if nic.Tap == "" && !nic.NAT {
+				return Config{}, fmt.Errorf("network interface %d: MAC requires NAT or TAP", i+1)
+			}
+			if seenMACs[mac.String()] {
+				return Config{}, fmt.Errorf("network interface %d: duplicate MAC %s", i+1, mac)
+			}
+			seenMACs[mac.String()] = true
+			interfaces[i].MAC = mac.String()
 		}
 		seenTAPs[nic.Tap] = true
 	}
@@ -47,7 +63,7 @@ func attachDevices(cfg *vmm.Config, uid string, interfaces []virtio.NetworkConfi
 		if nic.NAT && i > 0 {
 			networkUID = fmt.Sprintf("%s-nic-%d", uid, i)
 		}
-		one, err := attach(cfg, networkUID, nic.Tap, nic.NAT, nic.Vhost)
+		one, err := attach(cfg, networkUID, nic)
 		if err != nil {
 			return Config{}, fmt.Errorf("network interface %d: %w", i+1, err)
 		}

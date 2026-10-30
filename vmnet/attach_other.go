@@ -20,7 +20,8 @@ type Config struct {
 	Interfaces []InterfaceConfig
 }
 
-func AttachDevice(cfg *vmm.Config, uid, tapName string, natMode bool, vhostNet bool) (Config, error) {
+func AttachDevice(cfg *vmm.Config, uid string, nic virtio.NetworkConfig) (Config, error) {
+	tapName, natMode, vhostNet := nic.Tap, nic.NAT, nic.Vhost
 	if natMode {
 		return Config{}, errors.New("nat networking is only supported on linux")
 	}
@@ -35,6 +36,6 @@ func AttachDevice(cfg *vmm.Config, uid, tapName string, natMode bool, vhostNet b
 		return Config{}, err
 	}
 	countedBackend, nicStats := wrapCountingBackend(tap, name, "tap")
-	cfg.Devices = append(cfg.Devices, &virtio.NetDevice{Backend: countedBackend})
+	cfg.Devices = append(cfg.Devices, &virtio.NetDevice{Backend: countedBackend, MAC: nic.MAC})
 	return Config{TapName: name, NICs: []NICStatsSource{nicStats}}, nil
 }

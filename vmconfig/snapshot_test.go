@@ -60,6 +60,18 @@ func TestSnapshotOptionsRetainsDestinationVSockPath(t *testing.T) {
 	}
 }
 
+func TestSnapshotOptionsPreservesGuestMAC(t *testing.T) {
+	_, state := snapshotFixture(t)
+	state.Config.NetworkInterfaces = []virtio.NetworkConfig{{Tap: "tap0", MAC: "02:00:00:00:00:01"}}
+	got, err := snapshotOptions(Options{MAC: "02:00:00:00:00:02"}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.NetworkInterfaces) != 1 || got.NetworkInterfaces[0].MAC != "02:00:00:00:00:01" {
+		t.Fatalf("restored MAC: %+v", got.NetworkInterfaces)
+	}
+}
+
 func seedSnapshotPointers(value reflect.Value) {
 	for i := 0; i < value.NumField(); i++ {
 		field := value.Field(i)
