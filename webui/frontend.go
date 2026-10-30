@@ -181,6 +181,7 @@ const frontendHTML = `<!doctype html>
 	.nic-mac-controls label { flex: 1; min-width: 0; }
 	.nic-mac-controls input { min-width: 0; }
 	.nic-mac-controls button { padding: 9px 10px; white-space: nowrap; }
+	.nic-row .nic-switch { grid-column: 1 / -2; display: flex; align-items: center; gap: 8px; }
 	@media (max-width: 960px) { .two { grid-template-columns: 1fr; } .console-tools { max-width: none; } }
 	@media (max-width: 600px) { body { padding: 16px; } .wrap { gap: 18px; } .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .nic-row .nic-controls { grid-template-columns: minmax(0, 1fr) auto; } .nic-row .nic-controls label:first-child, .nic-row .nic-mac-controls { grid-column: 1 / -1; } .vm-card { padding: 18px; } }
 	@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } body { animation: none; } button { transition: none; } }
@@ -297,7 +298,8 @@ const frontendHTML = `<!doctype html>
           </div>
 					<fieldset style="margin-top:20px;">
 						<legend>Network interfaces</legend>
-						<p class="section-note">Choose NAT or TAP for each interface. TAP names default to the machine ID and interface number; custom names are optional. Remove every row for a VM without NICs.</p>
+						<p class="section-note">Choose NAT or TAP for each interface. TAP names default to the machine ID and interface number; custom names are optional. Remove every row for a VM without NICs. To register a new VM with kube-vm-switch before boot, select TAP, set a guest MAC, and check Add to kube-vm-switch on that interface.</p>
+						<p class="section-note" id="switch-availability"></p>
 						<div id="nic-rows" class="nic-rows"></div>
 						<div class="actions"><button class="ghost" id="nic-add" type="button" aria-label="Add network interface">+ Add interface</button></div>
 					</fieldset>
@@ -428,6 +430,9 @@ const frontendHTML = `<!doctype html>
     tokenEl.value = localStorage.getItem('kubevm_web_token') || '';
 		const builderEnabled = __BUILDER_ENABLED__;
 		const switchEnabled = __SWITCH_ENABLED__;
+		document.getElementById('switch-availability').textContent = switchEnabled
+			? 'kube-vm-switch registration is available for TAP interfaces.'
+			: 'kube-vm-switch registration is unavailable: configure kube_vm.switch_socket (or --switch-socket) and a VM web token on the server, then restart it.';
 		const builderButton = document.getElementById('open-builder');
 		function updateBuilderNavigation() {
 			builderButton.disabled = !builderEnabled || !tokenEl.value.trim();
@@ -502,21 +507,20 @@ const frontendHTML = `<!doctype html>
 			});
 			macControls.appendChild(generateMAC);
 			controls.appendChild(macControls);
-			if (switchEnabled) {
-				const switchLabel = document.createElement('label');
-				const switchInput = document.createElement('input');
-				switchInput.type = 'checkbox';
-				switchInput.dataset.nic = 'switch';
-				switchInput.checked = !!nic.switch;
-				switchInput.disabled = mode.value !== 'tap';
-				switchLabel.appendChild(switchInput);
-				switchLabel.appendChild(document.createTextNode('Add to kube-vm-switch before boot (requires guest MAC)'));
-				controls.appendChild(switchLabel);
-				mode.addEventListener('change', () => {
-					switchInput.disabled = mode.value !== 'tap';
-					if (switchInput.disabled) switchInput.checked = false;
-				});
-			}
+			const switchLabel = document.createElement('label');
+			switchLabel.className = 'nic-switch';
+			const switchInput = document.createElement('input');
+			switchInput.type = 'checkbox';
+			switchInput.dataset.nic = 'switch';
+			switchInput.checked = !!nic.switch;
+			switchInput.disabled = !switchEnabled || mode.value !== 'tap';
+			switchLabel.appendChild(switchInput);
+			switchLabel.appendChild(document.createTextNode('Add to kube-vm-switch before boot (requires guest MAC)'));
+			controls.appendChild(switchLabel);
+			mode.addEventListener('change', () => {
+				switchInput.disabled = !switchEnabled || mode.value !== 'tap';
+				if (mode.value !== 'tap') switchInput.checked = false;
+			});
 			const remove = document.createElement('button');
 			remove.type = 'button';
 			remove.className = 'ghost';
@@ -937,7 +941,10 @@ const frontendHTML = `<!doctype html>
 				}
 				const tap = mode === 'tap' || mode === 'tap-vhost' ? tapInput.value.trim() : '';
 				const mac = value('mac').value.trim();
-				const useSwitch = switchEnabled && mode === 'tap' && value('switch').checked;
+				const useSwitch = mode === 'tap' && value('switch').checked;
+				if (useSwitch && !switchEnabled) {
+					throw new Error('kube-vm-switch registration requires a configured switch socket and VM web token on the server.');
+				}
 				if (useSwitch && !mac) {
 					throw new Error('Network interface ' + (index + 1) + ' needs a guest MAC for kube-vm-switch.');
 				}

@@ -58,7 +58,8 @@ on a TAP row with a guest MAC. The CLI equivalent is
 <code>kube-vmctl start --tap tap0 --mac 02:00:00:00:00:01 --switch --detach</code>.
 The VM registers each selected TAP before guest CPUs run and removes it when
 the VM stops. Registration fails closed if the switch is unavailable; a VM
-web token is required for the browser action. See
+web token is required for the browser action. The checkbox is still shown
+with setup guidance when the integration is unavailable. See
 <a href="../networking.md">Network VMs</a> for lifecycle details.</p>
 <p>Each active row becomes a separate virtio-MMIO NIC in the guest. The existing
 <code>-nat</code>/<code>-tap</code> flags and top-level API fields still configure a single NIC when

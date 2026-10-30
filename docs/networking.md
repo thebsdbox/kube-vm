@@ -53,7 +53,9 @@ switch also retires registrations when TAP links disappear. Failed removals
 are reported and can be retried by stopping the VM again. Switch registrations are in-memory: after a switch
 restart, stop and restart affected VMs to register again. The VM daemon needs
 access to the switch socket; the CLI and browser do not. The web action
-requires a configured VM web token.
+requires a configured VM web token. The checkbox remains visible but disabled
+when the socket or web token is not configured; the launch form explains how
+to enable it. Restart the VM daemon after changing its configuration.
 
 Each active row becomes a separate virtio-MMIO NIC in the guest. The existing
 `-nat`/`-tap` flags and top-level API fields still configure a single NIC when

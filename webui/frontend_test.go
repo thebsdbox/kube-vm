@@ -594,7 +594,7 @@ class Element {
 	}
 }
 const addButton = new Element(), nicRowsEl = new Element();
-const switchEnabled = true;
+let switchEnabled = true;
 const crypto = {getRandomValues(bytes) { bytes.set([0xff, 0, 1, 2, 3, 4]); return bytes; }};
 const otherElements = new Map();
 const document = {
@@ -708,6 +708,18 @@ assert.equal(nicRowsEl.children[0].querySelector('[data-nic="tap"]').value, 'myv
 assert.equal(networkLabel({network_interfaces: [{tap: 'tap0', nat: false, vhost: true}, {tap: 'nat1', nat: true, nat_guest_ip: '10.0.0.2'}], nics: [{name: 'counter'}]}), 'tap tap0 vhost, nat ip:10.0.0.2 tap:nat1');
 assert.equal(networkLabel({network_interfaces: [], tap: 'stale'}), 'none');
 assert.match(networkLabel({nat: true, tap: 'legacy0'}), /^nat /);
+switchEnabled = false;
+applyFormConfig({nics: [{tap: 'tap0', mac: '02:00:00:00:00:01', switch: true}]});
+const unavailable = nicRowsEl.children[0].querySelector('[data-nic="switch"]');
+assert.equal(unavailable.checked, true);
+assert.equal(unavailable.disabled, true);
+assert.throws(collectFormConfig, /configured switch socket and VM web token/);
+unavailable.checked = false;
+assert.equal(collectFormConfig().nics[0].switch, undefined);
+const unavailableRow = nicRowsEl.children[0];
+unavailableRow.querySelector('[data-nic="mode"]').value = 'nat';
+unavailableRow.querySelector('[data-nic="mode"]').events.change();
+assert.equal(unavailableRow.querySelector('[data-nic="switch"]').disabled, true);
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(script)

@@ -38,6 +38,11 @@ func TestSwitchSelectionRequiresConfiguredWebToken(t *testing.T) {
 			if !strings.Contains(page.Body.String(), want) {
 				t.Fatalf("switch UI state missing: %s", want)
 			}
+			for _, text := range []string{"Add to kube-vm-switch before boot", "switch-availability", "kube_vm.switch_socket"} {
+				if !strings.Contains(page.Body.String(), text) {
+					t.Fatalf("launch form missing switch guidance %q", text)
+				}
+			}
 			r := httptest.NewRequest("POST", "/api/v1/vms/start", bytes.NewBufferString(payload))
 			r.Header.Set("Content-Type", "application/json")
 			if tc.token != "" {
