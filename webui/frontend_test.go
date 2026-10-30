@@ -891,8 +891,12 @@ let consoleCalls = 0, historyVisible = false;
 async function openConsole() { consoleCalls++; }
 async function closeConsole() { consoleSessionUID = ''; }
 const pauseCalls = [];
-async function pauseVM(...args) { pauseCalls.push(args); } async function resumeVM() {} async function saveVM() {}
-async function restoreVM() {} async function stopVM() {}
+const lifecycleCalls = [];
+async function pauseVM(...args) { pauseCalls.push(args); }
+async function resumeVM(uid) { lifecycleCalls.push(['resume', uid]); }
+async function saveVM(uid) { lifecycleCalls.push(['save', uid]); }
+async function restoreVM(uid) { lifecycleCalls.push(['restore', uid]); }
+async function stopVM(uid) { lifecycleCalls.push(['stop', uid]); }
 function setStatsHistoryVisible(value) { historyVisible = value; }
 function renderStatsHistory() {}
 function updateHistorySources() {}
@@ -936,6 +940,16 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 		if (state === 'stopped') {
 			for (const button of stateButtons) {
 				assert.equal(button.disabled, button.getAttribute('data-action') !== 'statistics');
+			}
+		}
+		const detail = createVMCard({...vm, state}, true);
+		assert.equal(detail.className, 'instance-details');
+		assert.equal(detail.children.some(child => child.tagName === 'DETAILS'), false);
+		const detailButtons = detail.querySelectorAll('button');
+		assert.equal(detailButtons.find(button => button.getAttribute('data-action') === 'resume').disabled, state !== 'paused');
+		if (state === 'stopped') {
+			for (const button of detailButtons) {
+				assert.equal(button.disabled, !['statistics', 'refresh'].includes(button.getAttribute('data-action')));
 			}
 		}
 	}
@@ -1049,6 +1063,26 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.deepEqual(document.getElementById('statistics-vm').options.map(option => option.value), ['paused-machine']);
 	assert.equal(document.getElementById('console-panel').open, true);
 	assert.equal(document.getElementById('statistics-panel').open, true);
+	assert.equal(document.getElementById('machines-panel-head').hidden, true);
+	assert.equal(rows.children[0].className, 'instance-details');
+	assert.equal(rows.children[0].children.some(child => child.tagName === 'DETAILS'), false);
+	const resources = rows.children[0].children[0];
+	assert.equal(resources.tagName, 'DL');
+	assert.deepEqual(resources.children.map(field => field.children.map(child => child.textContent)), [
+		['vCPU', '2'], ['Memory', '536870912 B'], ['Uptime', '60s']
+	]);
+	const directActions = rows.children[0].children.find(child => child.className === 'actions');
+	assert.deepEqual(directActions.children.map(button => button.getAttribute('data-action')),
+		['console', 'statistics', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop', 'refresh']);
+	findWake().checked = true; findWake().events.change();
+	await clickPause('pause');
+	assert.deepEqual(pauseCalls.pop(), ['paused-machine', false, true]);
+	await clickPause('pause-to-disk');
+	assert.deepEqual(pauseCalls.pop(), ['paused-machine', true, true]);
+	for (const action of ['resume', 'save', 'restore', 'stop']) {
+		await directActions.children.find(button => button.getAttribute('data-action') === action).events.click();
+	}
+	assert.deepEqual(lifecycleCalls, ['resume', 'save', 'restore', 'stop'].map(action => [action, 'paused-machine']));
 	showRows([vm, {...vm, uid: 'paused-machine', state: 'running'}]);
 	assert.equal(tree.children.length, 2);
 	assert.equal(instanceLinks()[1].children[1].textContent, 'running');
@@ -1063,6 +1097,8 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.equal(consoleUID.readOnly, false);
 	assert.equal(document.getElementById('instance-configuration-panel').hidden, true);
 	assert.equal(document.getElementById('launch-panel').hidden, false);
+	assert.equal(document.getElementById('machines-panel-head').hidden, false);
+	assert.equal(rows.children[0].className, 'vm-card');
 	assert.equal(document.getElementById('workspace-title').textContent, 'kube-vm');
 	showRows([vm]);
 	assert.equal(selectedSidebarVM, null);
@@ -1287,6 +1323,32 @@ func TestFrontendJavaScriptSyntax(t *testing.T) {
 	cmd.Stdin = strings.NewReader(frontendHTML[start+len("<script>") : end])
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("invalid dashboard JavaScript: %v\n%s", err, output)
+	}
+}
+
+func TestByteFormattingAndNetworkRates(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	bytesStart := strings.Index(frontendHTML, "function fmtBytes(")
+	bytesEnd := strings.Index(frontendHTML, "function nicStatsLabel(")
+	rateStart := strings.Index(frontendHTML, "function networkRateText(")
+	rateEnd := strings.Index(frontendHTML, "function createVMCard(")
+	if bytesStart < 0 || bytesEnd <= bytesStart || rateStart < 0 || rateEnd <= rateStart {
+		t.Fatal("byte and network rate formatters not found")
+	}
+	script := `const assert = require('node:assert/strict');` + frontendHTML[bytesStart:bytesEnd] + frontendHTML[rateStart:rateEnd] + `
+for (const [value, expected] of [[0, '0 B'], [0.4, '0 B'], [0.5, '1 B'], [706.9035123132822, '707 B'], [1023, '1023 B'], [1024, '1.0 KiB'], [1536, '1.5 KiB'], [1048576, '1.0 MiB'], [1073741824, '1.0 GiB']]) {
+	assert.equal(fmtBytes(value), expected);
+}
+assert.equal(networkRateText({rx: 706.9035123132822, tx: 0}), 'RX 707 B/s · TX 0 B/s');
+assert.equal(networkRateText({rx: 0, tx: 0.6}), 'RX 0 B/s · TX 1 B/s');
+assert.equal(networkRateText({rx: 1536, tx: 1048576}), 'RX 1.5 KiB/s · TX 1.0 MiB/s');
+assert.equal(networkRateText(null), 'Rates: sampling…');
+`
+	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("byte formatting regression: %v\n%s", err, output)
 	}
 }
 

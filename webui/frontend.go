@@ -80,6 +80,12 @@ const frontendHTML = `<!doctype html>
 	.instance-configuration dt { color: var(--muted); font-size: 0.8rem; }
 	.instance-configuration dd { margin: 6px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 0.85rem; }
 	.instance-view .vm-grid { grid-template-columns: minmax(0, 1fr); }
+	.instance-view #machines-panel { border: 0; background: transparent; overflow: visible; }
+	.instance-view #machines-panel > .content { padding: 0; }
+	.instance-resources { display: flex; flex-wrap: wrap; gap: 20px 40px; margin: 0; }
+	.instance-resources dt { color: var(--muted); font-size: 0.8rem; }
+	.instance-resources dd { margin: 4px 0 0; font: 600 1rem "IBM Plex Mono", monospace; }
+	.instance-details > label { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 	.instance-view .toolbar [data-reveal], .instance-view #open-builder { display: none; }
 	.masthead .brand { min-width: 0; max-width: 100%; }
 	.brand > div { min-width: 0; }
@@ -177,7 +183,7 @@ const frontendHTML = `<!doctype html>
 	input:disabled { opacity: 0.55; }
 	input[type="checkbox"] { min-height: 18px; height: 18px; width: 18px; padding: 0; accent-color: var(--accent); }
 	button { min-height: 42px; font-size: 0.85rem; padding: 10px 16px; }
-	button:focus-visible, summary:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .vm-card:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+	button:focus-visible, summary:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .vm-card:focus-visible, .instance-details:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 	.primary, .toggle-on { color: var(--panel); background: var(--accent); }
 	.ghost, .toggle-off { color: var(--ink); background: var(--bg); border: 1px solid var(--line); }
 	.danger { color: var(--stop); background: transparent; border: 1px solid var(--line); }
@@ -279,7 +285,7 @@ const frontendHTML = `<!doctype html>
 		</header>
 
 		<section class="panel" id="machines-panel" aria-labelledby="machines-heading">
-			<div class="panel-head"><div><h2 id="machines-heading">Virtual machines</h2><p class="section-note" id="machines-description">Your machines, without the noise. Open a console or explore details when you need them.</p></div><button class="ghost" type="button" id="refresh">Refresh</button></div>
+			<div class="panel-head" id="machines-panel-head"><div><h2 id="machines-heading">Virtual machines</h2><p class="section-note" id="machines-description">Your machines, without the noise. Open a console or explore details when you need them.</p></div><button class="ghost" type="button" id="refresh">Refresh</button></div>
 			<div class="content"><div class="vm-grid" id="vm-rows"><div class="empty-state">Loading virtual machines…</div></div></div>
 		</section>
 
@@ -1404,7 +1410,7 @@ const frontendHTML = `<!doctype html>
 
 		function fmtBytes(n) {
 			const v = Number(n || 0);
-			if (v < 1024) return String(v) + ' B';
+			if (v < 1024) return v.toFixed(0) + ' B';
 			if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KiB';
 			if (v < 1024 * 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + ' MiB';
 			return (v / (1024 * 1024 * 1024)).toFixed(1) + ' GiB';
@@ -1885,26 +1891,35 @@ const frontendHTML = `<!doctype html>
 				: 'Rates: sampling…';
 		}
 
-		function createVMCard(vm) {
-			const card = uiElement('article', 'vm-card');
+		function createVMCard(vm, detail = false) {
+			const card = uiElement(detail ? 'div' : 'article', detail ? 'instance-details' : 'vm-card');
 			card.setAttribute('data-instance', vm.uid);
 			card.tabIndex = -1;
-			const heading = uiElement('div', 'card-heading');
-			heading.appendChild(uiElement('h3', 'mono', vm.uid));
-			const state = vmState(vm);
-			heading.appendChild(uiElement('span', 'state ' + state, state));
-			card.appendChild(heading);
-			const resources = uiElement('div', 'vm-resources');
-			for (const label of [(vm.num_cpu || 0) + ' vCPU', fmtBytes(Number(vm.mem_mib || 0) * 1024 * 1024) + ' RAM', fmtUptime(vm.uptime_sec)]) {
-				resources.appendChild(uiElement('span', '', label));
+			if (!detail) {
+				const heading = uiElement('div', 'card-heading');
+				heading.appendChild(uiElement('h3', 'mono', vm.uid));
+				const state = vmState(vm);
+				heading.appendChild(uiElement('span', 'state ' + state, state));
+				card.appendChild(heading);
+			}
+			const resources = uiElement(detail ? 'dl' : 'div', detail ? 'instance-resources' : 'vm-resources');
+			for (const [label, value] of [['vCPU', vm.num_cpu || 0], ['Memory', fmtBytes(Number(vm.mem_mib || 0) * 1024 * 1024)], ['Uptime', fmtUptime(vm.uptime_sec)]]) {
+				if (detail) {
+					const field = uiElement('div');
+					field.appendChild(uiElement('dt', '', label));
+					field.appendChild(uiElement('dd', '', value));
+					resources.appendChild(field);
+				} else {
+					resources.appendChild(uiElement('span', '', label === 'vCPU' ? value + ' vCPU' : label === 'Memory' ? value + ' RAM' : value));
+				}
 			}
 			card.appendChild(resources);
-			card.appendChild(uiElement('div', 'vm-network', networkLabel(vm) === 'none' ? 'No network attached' : 'Network · ' + networkLabel(vm)));
+			if (!detail) card.appendChild(uiElement('div', 'vm-network', networkLabel(vm) === 'none' ? 'No network attached' : 'Network · ' + networkLabel(vm)));
 			const actions = uiElement('div', 'actions');
 			function button(parent, label, name, callback, className) {
 				const node = uiElement('button', className || 'ghost', label);
 				node.type = 'button';
-				node.disabled = vm.state === 'stopped' && !['statistics', 'network'].includes(name);
+				node.disabled = vm.state === 'stopped' && !['statistics', 'network', 'refresh'].includes(name);
 				node.setAttribute('data-vm', vm.uid);
 				node.setAttribute('data-action', name);
 				node.setAttribute('aria-label', label + ' · ' + vm.uid);
@@ -1913,7 +1928,7 @@ const frontendHTML = `<!doctype html>
 				return node;
 			}
 			const nics = (Array.isArray(vm.nics) ? vm.nics : []).filter(Boolean);
-			if (nics.length) {
+			if (!detail && nics.length) {
 				const traffic = uiElement('div', 'vm-traffic');
 				const bytes = field => nics.reduce((sum, nic) => sum + (Number.isFinite(nic[field]) && nic[field] >= 0 ? nic[field] : 0), 0);
 				traffic.appendChild(uiElement('div', 'mono', 'Network totals · RX ' + fmtBytes(bytes('rx_bytes')) + ' · TX ' + fmtBytes(bytes('tx_bytes'))));
@@ -1932,20 +1947,22 @@ const frontendHTML = `<!doctype html>
 			}
 			button(actions, 'Statistics', 'statistics', () => openVMStatistics(vm.uid));
 			card.appendChild(actions);
-			const more = uiElement('details', 'vm-more');
-			more.open = expandedVMs.has(vm.uid);
-			const moreSummary = uiElement('summary', '', 'Details & actions');
-			moreSummary.setAttribute('data-vm', vm.uid);
-			moreSummary.setAttribute('data-action', 'details');
-			more.appendChild(moreSummary);
-			more.addEventListener('toggle', () => more.open ? expandedVMs.add(vm.uid) : expandedVMs.delete(vm.uid));
-			const details = uiElement('dl');
-			for (const [label, value] of [['Boot image', bootLabel(vm)], ['Networking', networkLabel(vm)], ['Disks', blockValueToList(vm.block).join(', ') || vm.iso || 'None'], ['Last error', vm.last_error || 'None']]) {
-				details.appendChild(uiElement('dt', '', label));
-				details.appendChild(uiElement('dd', 'mono', value));
+			const more = detail ? card : uiElement('details', 'vm-more');
+			if (!detail) {
+				more.open = expandedVMs.has(vm.uid);
+				const moreSummary = uiElement('summary', '', 'Details & actions');
+				moreSummary.setAttribute('data-vm', vm.uid);
+				moreSummary.setAttribute('data-action', 'details');
+				more.appendChild(moreSummary);
+				more.addEventListener('toggle', () => more.open ? expandedVMs.add(vm.uid) : expandedVMs.delete(vm.uid));
+				const details = uiElement('dl');
+				for (const [label, value] of [['Boot image', bootLabel(vm)], ['Networking', networkLabel(vm)], ['Disks', blockValueToList(vm.block).join(', ') || vm.iso || 'None'], ['Last error', vm.last_error || 'None']]) {
+					details.appendChild(uiElement('dt', '', label));
+					details.appendChild(uiElement('dd', 'mono', value));
+				}
+				more.appendChild(details);
 			}
-			more.appendChild(details);
-			const extra = uiElement('div', 'actions');
+			const extra = detail ? actions : uiElement('div', 'actions');
 			const wakeLabel = uiElement('label');
 			const wake = uiElement('input');
 			wake.type = 'checkbox';
@@ -1962,8 +1979,12 @@ const frontendHTML = `<!doctype html>
 			button(extra, 'Save snapshot', 'save', () => saveVM(vm.uid));
 			button(extra, 'Restore snapshot', 'restore', () => restoreVM(vm.uid));
 			button(extra, 'Stop VM', 'stop', () => stopVM(vm.uid), 'danger');
-			more.appendChild(extra);
-			card.appendChild(more);
+			if (detail) {
+				button(extra, 'Refresh', 'refresh', () => refresh());
+			} else {
+				more.appendChild(extra);
+				card.appendChild(more);
+			}
 			return card;
 		}
 
@@ -1979,8 +2000,8 @@ const frontendHTML = `<!doctype html>
 			document.getElementById('workspace-eyebrow').textContent = detail ? 'Instance workspace' : 'Virtual machine workspace';
 			document.getElementById('all-instances').hidden = !detail;
 			document.getElementById('fleet-summary').hidden = detail;
-			document.getElementById('machines-heading').textContent = detail ? 'Instance overview' : 'Virtual machines';
-			document.getElementById('machines-description').textContent = detail ? 'Controls, configuration, terminal, and statistics for this instance.' : 'Your machines, without the noise. Open a console or explore details when you need them.';
+			document.getElementById('machines-panel-head').hidden = detail;
+			document.getElementById('machines-heading').textContent = detail ? 'VM details' : 'Virtual machines';
 			document.getElementById('console-description').textContent = detail ? 'Terminal for ' + vm.uid + '. Open Console to connect.' : 'Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.';
 			document.getElementById('statistics-heading').textContent = detail ? 'Instance statistics' : 'Statistics explorer';
 			document.getElementById('statistics-description').textContent = detail ? 'CPU, memory, network, storage, and history for ' + vm.uid : 'Server health, VM resources, network traffic, storage I/O, and historical graphs';
@@ -2102,7 +2123,7 @@ const frontendHTML = `<!doctype html>
 				empty.appendChild(create);
 				rows.appendChild(empty);
 			}
-			for (const vm of dashboardVMs.filter(vm => selectedSidebarVM === null || vm.uid === selectedSidebarVM)) rows.appendChild(createVMCard(vm));
+			for (const vm of dashboardVMs.filter(vm => selectedSidebarVM === null || vm.uid === selectedSidebarVM)) rows.appendChild(createVMCard(vm, selectedSidebarVM !== null));
 			renderInstanceTree();
 			if (focusInstance) {
 				for (const card of rows.children) {
