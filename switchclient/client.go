@@ -29,6 +29,47 @@ type Port struct {
 	CleanupPending bool   `json:"cleanup_pending,omitempty"`
 }
 
+// List returns the switch's current registrations, including pending cleanup.
+func List(ctx context.Context, socket string) ([]Port, error) {
+	if socket == "" {
+		return nil, errors.New("switch socket is not configured")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/v1/ports", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := newClient(socket).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("list switch ports: %w", err)
+	}
+	defer resp.Body.Close()
+	const limit = 128 * 1024
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read switch ports: %w", err)
+	}
+	if len(data) > limit {
+		return nil, errors.New("switch port list exceeds 128 KiB")
+	}
+	if resp.StatusCode != http.StatusOK {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(data, &failure) != nil || failure.Error == "" {
+			failure.Error = http.StatusText(resp.StatusCode)
+		}
+		return nil, fmt.Errorf("list switch ports: HTTP %d: %s", resp.StatusCode, failure.Error)
+	}
+	var ports []Port
+	if err := json.Unmarshal(data, &ports); err != nil {
+		return nil, fmt.Errorf("decode switch ports: %w", err)
+	}
+	if ports == nil {
+		ports = []Port{}
+	}
+	return ports, nil
+}
+
 func Register(ctx context.Context, socket string, port Port) (Port, error) {
 	if socket == "" {
 		return Port{}, errors.New("switch socket is not configured")

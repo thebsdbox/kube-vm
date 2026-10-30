@@ -86,6 +86,23 @@ const frontendHTML = `<!doctype html>
 	.instance-resources dt { color: var(--muted); font-size: 0.8rem; }
 	.instance-resources dd { margin: 4px 0 0; font: 600 1rem "IBM Plex Mono", monospace; }
 	.instance-details > label { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+	.switch-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 24px; align-items: start; }
+	.switch-diagram { width: 100%; height: auto; display: block; }
+	.switch-chassis { fill: var(--bg); stroke: var(--line); stroke-width: 2; }
+	.switch-label { fill: var(--muted); font: 14px "IBM Plex Mono", monospace; }
+	.switch-port rect { fill: var(--panel); stroke: var(--muted); stroke-width: 2; }
+	.switch-port.connected rect { fill: var(--sidebar); stroke: var(--accent); }
+	.switch-port.pending rect { stroke: var(--stop); stroke-dasharray: 4 3; }
+	.switch-port { cursor: pointer; outline: none; }
+	.switch-port:hover rect, .switch-port:focus rect, .switch-port.selected rect { stroke: var(--ink); stroke-width: 3; }
+	.switch-port text { fill: var(--ink); font: 12px "IBM Plex Mono", monospace; pointer-events: none; }
+	.switch-port path { fill: none; stroke: var(--muted); stroke-width: 2; pointer-events: none; }
+	.switch-details { margin: 0; overflow-wrap: anywhere; }
+	.switch-details dt { color: var(--muted); font-size: 0.8rem; margin-top: 12px; }
+	.switch-details dd { margin: 4px 0 0; font-family: "IBM Plex Mono", monospace; font-size: 0.85rem; }
+	.switch-connect { margin-top: 24px; display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+	.switch-connect .field { flex: 1 1 260px; }
+	@media (max-width: 700px) { .switch-layout { grid-template-columns: minmax(0, 1fr); } }
 	.instance-view .toolbar [data-reveal], .instance-view #open-builder { display: none; }
 	.masthead .brand { min-width: 0; max-width: 100%; }
 	.brand > div { min-width: 0; }
@@ -263,6 +280,7 @@ const frontendHTML = `<!doctype html>
 			</nav>
 			<div class="sidebar-group">Manage</div>
 			<nav aria-label="Manage">
+				<button type="button" data-reveal="switch-panel"><span aria-hidden="true">&#8644;</span>Switch</button>
 				<button type="button" data-reveal="saved-configurations"><span aria-hidden="true">&#9636;</span>Configurations</button>
 				<button type="button" data-reveal="connection-settings"><span aria-hidden="true">&#9881;</span>Connection</button>
 			</nav>
@@ -459,6 +477,25 @@ const frontendHTML = `<!doctype html>
 				</div>
 			</div>
 		</section>
+
+		<details class="panel" id="switch-panel">
+			<summary><div><strong>Network switch</strong><small>Logical TAP port connections</small></div></summary>
+			<div class="content">
+				<p class="section-note">Live registrations from kube-vm-switch. Hover, focus, or tap a port to inspect its VM, guest MAC, and TAP interface. Port numbers are logical positions, not physical sockets.</p>
+				<div class="actions"><button type="button" class="ghost" id="switch-refresh">Refresh switch</button></div>
+				<p class="section-note" id="switch-status" role="status" aria-live="polite">Open this section to load switch ports.</p>
+				<div class="switch-layout">
+					<div id="switch-ports"></div>
+					<div><h3>Port details</h3><dl class="switch-details" id="switch-details"></dl><div class="actions"><button type="button" class="danger" id="switch-remove" disabled>Disconnect VM</button></div></div>
+				</div>
+				<form class="switch-connect" id="switch-connect">
+					<div class="field"><label for="switch-vm-nic">Existing VM / TAP interface</label><select id="switch-vm-nic" required></select></div>
+					<div class="field"><label for="switch-guest-mac">Actual guest MAC</label><input id="switch-guest-mac" placeholder="02:00:00:00:00:01" pattern="(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}" required disabled /></div>
+					<button type="submit" class="primary" id="switch-add" disabled>Connect VM</button>
+				</form>
+				<p class="section-note">Connect a running or paused VM's TAP NIC. A configured guest MAC is filled automatically; otherwise enter the actual MAC used inside the guest, not the host TAP MAC. This does not change the guest's MAC. NAT interfaces are not eligible. Registration does not provide DHCP or create a TAP; connections are removed when the VM stops.</p>
+			</div>
+		</details>
 
 		<details class="panel" id="connection-settings">
 			<summary><div><strong>Connection settings</strong><small>API authentication for this browser</small></div></summary>
@@ -1791,6 +1828,185 @@ const frontendHTML = `<!doctype html>
       await refresh();
     }
 
+		let switchPorts = [];
+		let selectedSwitchPort = null;
+		let switchLoaded = false;
+		let switchBusy = false;
+		let switchLoading = null;
+
+		function switchNICs() {
+			return dashboardVMs.flatMap(vm => (vm.network_interfaces || []).map((nic, index) => ({vm, nic, index})))
+				.filter(item => item.nic.tap && !item.nic.nat);
+		}
+
+		function switchPortOwner(port) {
+			return switchNICs().find(item => item.nic.tap === port.interface &&
+				(!item.nic.mac || item.nic.mac.toLowerCase() === port.mac.toLowerCase()));
+		}
+
+		function updateSwitchSelection() {
+			const select = document.getElementById('switch-vm-nic');
+			const input = document.getElementById('switch-guest-mac');
+			const target = select.value ? JSON.parse(select.value) : null;
+			const nic = target ? switchNICs().find(item => item.vm.uid === target.uid && item.index === target.nic_index)?.nic : null;
+			if (input.getAttribute('data-target') !== select.value) {
+				input.value = nic?.mac || '';
+				input.setAttribute('data-target', select.value);
+			}
+			input.readOnly = !!nic?.mac;
+			input.disabled = select.disabled || !nic;
+			document.getElementById('switch-add').disabled = input.disabled || !input.value.trim();
+		}
+
+		function renderSwitchDetails() {
+			const details = document.getElementById('switch-details');
+			details.textContent = '';
+			const port = switchPorts.find(item => item.id === selectedSwitchPort);
+			const owner = port ? switchPortOwner(port) : null;
+			const fields = port ? [
+				['VM name / UID', owner ? owner.vm.uid : 'Not managed by this daemon'],
+				['Port ID', port.id], ['Guest MAC', port.mac], ['TAP / interface', port.interface],
+				['Interface index', port.ifindex], ['Status', port.cleanup_pending ? 'Cleanup pending — retry disconnect' : 'Connected'],
+			] : [['Port', 'Unassigned logical port']];
+			for (const [label, value] of fields) {
+				details.appendChild(uiElement('dt', '', label));
+				details.appendChild(uiElement('dd', '', value));
+			}
+			document.getElementById('switch-remove').disabled = !switchLoaded || switchBusy || !owner;
+			for (const node of document.querySelectorAll('.switch-port')) {
+				node.classList.toggle('selected', node.getAttribute('data-port') === selectedSwitchPort);
+			}
+		}
+
+		function renderSwitch() {
+			const focusedPort = document.activeElement?.classList.contains('switch-port') ? document.activeElement.getAttribute('data-port') : null;
+			const container = document.getElementById('switch-ports');
+			container.textContent = '';
+			const select = document.getElementById('switch-vm-nic');
+			const previous = select.value;
+			select.textContent = '';
+			const prompt = uiElement('option', '', 'Choose a VM TAP interface');
+			prompt.value = '';
+			select.appendChild(prompt);
+			for (const {vm, nic, index} of switchNICs()) {
+				if (!['running', 'paused'].includes(vm.state)) continue;
+				if (switchPorts.some(port => port.interface === nic.tap || (nic.mac && port.mac.toLowerCase() === nic.mac.toLowerCase()))) continue;
+				const option = uiElement('option', '', vm.uid + ' · ' + nic.tap + ' · ' + (nic.mac || 'Enter guest MAC'));
+				option.value = JSON.stringify({uid: vm.uid, nic_index: index});
+				select.appendChild(option);
+			}
+			select.value = Array.from(select.options).some(option => option.value === previous && !option.disabled) ? previous : '';
+			select.disabled = !switchEnabled || !switchLoaded || switchBusy;
+			updateSwitchSelection();
+			document.getElementById('switch-refresh').disabled = !switchEnabled || switchBusy;
+			if (!switchLoaded) {
+				selectedSwitchPort = null;
+				renderSwitchDetails();
+				return;
+			}
+			if (!switchPorts.some(port => port.id === selectedSwitchPort)) selectedSwitchPort = switchPorts[0]?.id || null;
+			function svgElement(tag, attributes, text) {
+				const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+				for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+				if (text !== undefined) node.textContent = text;
+				return node;
+			}
+			const columns = 4;
+			const count = Math.max(16, Math.ceil(switchPorts.length / columns) * columns);
+			const height = 88 + Math.ceil(count / columns) * 70;
+			const svg = svgElement('svg', {viewBox: '0 0 440 ' + height, class: 'switch-diagram', role: 'group', 'aria-label': 'Logical network switch ports'});
+			svg.appendChild(svgElement('rect', {x: 2, y: 2, width: 436, height: height - 4, rx: 16, class: 'switch-chassis'}));
+			svg.appendChild(svgElement('text', {x: 24, y: 35, class: 'switch-label'}, 'kube-vm-switch'));
+			svg.appendChild(svgElement('text', {x: 24, y: 57, class: 'switch-label'}, switchPorts.length + ' registered ports'));
+			for (let index = 0; index < count; index++) {
+				const port = switchPorts[index];
+				const owner = port ? switchPortOwner(port) : null;
+				const label = 'Port ' + (index + 1) + (port ? ': ' + (owner ? owner.vm.uid : port.id) + ', MAC ' + port.mac + ', TAP ' + port.interface + (port.cleanup_pending ? ', cleanup pending' : '') : ': unassigned');
+				const group = svgElement('g', {
+					transform: 'translate(' + (24 + (index % columns) * 100) + ' ' + (78 + Math.floor(index / columns) * 70) + ')',
+					class: 'switch-port' + (port ? ' connected' : '') + (port?.cleanup_pending ? ' pending' : ''),
+					tabindex: '0', role: 'button', 'aria-label': label, 'data-port': port ? port.id : '',
+				});
+				group.appendChild(svgElement('title', {}, label));
+				group.appendChild(svgElement('rect', {x: 0, y: 0, width: 88, height: 44, rx: 4}));
+				group.appendChild(svgElement('path', {d: 'M12 12H76V28H60V34H28V28H12Z'}));
+				group.appendChild(svgElement('text', {x: 44, y: 61, 'text-anchor': 'middle'}, String(index + 1).padStart(2, '0')));
+				const inspect = () => { selectedSwitchPort = port ? port.id : null; renderSwitchDetails(); };
+				for (const event of ['mouseenter', 'focus', 'click']) group.addEventListener(event, inspect);
+				group.addEventListener('keydown', event => {
+					if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); inspect(); }
+				});
+				svg.appendChild(group);
+			}
+			container.appendChild(svg);
+			renderSwitchDetails();
+			if (focusedPort !== null) {
+				const focused = Array.from(container.querySelectorAll('.switch-port')).find(node => node.getAttribute('data-port') === focusedPort);
+				if (focused) focused.focus({preventScroll: true});
+				else document.getElementById('switch-refresh').focus({preventScroll: true});
+			}
+		}
+
+		function switchError(err) {
+			switchLoaded = false;
+			switchPorts = [];
+			document.getElementById('switch-status').textContent = 'Switch unavailable: ' + err.message;
+			renderSwitch();
+		}
+
+		async function refreshSwitch() {
+			if (!switchEnabled) {
+				switchError(new Error('configure kube_vm.switch_socket (or --switch-socket) and a VM web token, then restart the server.'));
+				return;
+			}
+			if (switchLoading) return switchLoading;
+			switchLoading = (async () => {
+				const body = await api('/api/v1/switch/ports');
+				switchPorts = body.ports;
+				switchLoaded = true;
+				switchPorts.sort((a, b) => a.id.localeCompare(b.id));
+				document.getElementById('switch-status').textContent = switchPorts.length + ' registered ports · Updated ' + new Date().toLocaleTimeString();
+				renderSwitch();
+			})();
+			try { await switchLoading; }
+			finally { switchLoading = null; }
+		}
+
+		async function changeSwitchPort(connected) {
+			if (switchBusy || !switchLoaded) return;
+			const port = switchPorts.find(item => item.id === selectedSwitchPort);
+			const owner = port ? switchPortOwner(port) : null;
+			const value = document.getElementById('switch-vm-nic').value;
+			const target = connected ? (value ? JSON.parse(value) : null) : (owner ? {uid: owner.vm.uid, nic_index: owner.index} : null);
+			if (!target) throw new Error('Choose an eligible VM TAP interface.');
+			if (connected) target.guest_mac = document.getElementById('switch-guest-mac').value.trim();
+			switchBusy = true;
+			renderSwitch();
+			try {
+				if (switchLoading) await switchLoading;
+				await api('/api/v1/switch/ports', {method: connected ? 'POST' : 'DELETE', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(target)});
+				await refresh();
+				await refreshSwitch();
+			} finally {
+				switchBusy = false;
+				renderSwitch();
+			}
+		}
+
+		function initSwitch() {
+			document.getElementById('switch-panel').addEventListener('toggle', function() {
+				if (this.open) refreshSwitch().catch(switchError);
+			});
+			document.getElementById('switch-refresh').addEventListener('click', () => refreshSwitch().catch(switchError));
+			document.getElementById('switch-vm-nic').addEventListener('change', updateSwitchSelection);
+			document.getElementById('switch-guest-mac').addEventListener('input', updateSwitchSelection);
+			document.getElementById('switch-connect').addEventListener('submit', event => {
+				event.preventDefault();
+				changeSwitchPort(true).catch(switchError);
+			});
+			document.getElementById('switch-remove').addEventListener('click', () => changeSwitchPort(false).catch(switchError));
+		}
+
 		let dashboardVMs = [];
 		let selectedSidebarVM = null;
 		const expandedVMs = new Set();
@@ -2005,7 +2221,7 @@ const frontendHTML = `<!doctype html>
 			document.getElementById('console-description').textContent = detail ? 'Terminal for ' + vm.uid + '. Open Console to connect.' : 'Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.';
 			document.getElementById('statistics-heading').textContent = detail ? 'Instance statistics' : 'Statistics explorer';
 			document.getElementById('statistics-description').textContent = detail ? 'CPU, memory, network, storage, and history for ' + vm.uid : 'Server health, VM resources, network traffic, storage I/O, and historical graphs';
-			for (const id of ['launch-panel', 'saved-configurations', 'connection-settings', 'port-panel', 'cards']) {
+			for (const id of ['launch-panel', 'saved-configurations', 'connection-settings', 'port-panel', 'switch-panel', 'cards']) {
 				document.getElementById(id).hidden = detail;
 			}
 			document.getElementById('statistics-vm').closest('.field').hidden = detail;
@@ -2196,6 +2412,7 @@ const frontendHTML = `<!doctype html>
 			if (document.getElementById('statistics-panel').open) renderVMStatistics();
 			renderStatsHistory();
 			await refreshGlobalConfigs();
+			if (document.getElementById('switch-panel').open && !document.getElementById('switch-panel').hidden) await refreshSwitch().catch(switchError);
     }
 
 		function ensureTerminal() {
@@ -2995,6 +3212,7 @@ const refreshBtn = document.getElementById('refresh');
 		initTheme();
 		initStatsHistory();
 		initWorkspace();
+		initSwitch();
 		ensureTerminal();
 		initBaseDiskOptions();
 		refreshGlobalConfigs().catch(err => {

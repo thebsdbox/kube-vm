@@ -17,6 +17,7 @@ import (
 
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm/control"
+	"kube-vm/switchclient"
 )
 
 // Service provides the VM operations used by the web UI.
@@ -24,6 +25,8 @@ type Service struct {
 	TLSCert, TLSKey     string
 	BuilderSocket       string
 	SwitchEnabled       bool
+	ListSwitchPorts     func(context.Context) ([]switchclient.Port, error)
+	SetSwitchPort       func(ctx context.Context, uid string, nicIndex int, connected bool, guestMAC string) error
 	Start               func(uid string, payload map[string]any) (string, error)
 	Stop                func(uid string) error
 	Pause               func(uid string) error
@@ -132,6 +135,54 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	}
 
 	mux.HandleFunc("/api/v1/vms/port", api(ports.manage))
+	mux.HandleFunc("/api/v1/switch/ports", api(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if token == "" || !svc.SwitchEnabled {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "switch management requires a configured switch socket and web token"})
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			if svc.ListSwitchPorts == nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "switch listing is unavailable"})
+				return
+			}
+			items, err := svc.ListSwitchPorts(r.Context())
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ports": items})
+		case http.MethodPost, http.MethodDelete:
+			if svc.SetSwitchPort == nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "switch management is unavailable"})
+				return
+			}
+			var request struct {
+				UID      string `json:"uid"`
+				NICIndex *int   `json:"nic_index"`
+				GuestMAC string `json:"guest_mac,omitempty"`
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&request); err != nil || request.UID == "" || request.NICIndex == nil || *request.NICIndex < 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "expected VM uid and nonnegative nic_index"})
+				return
+			}
+			if err := decoder.Decode(new(any)); err != io.EOF {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "expected exactly one JSON object"})
+				return
+			}
+			if err := svc.SetSwitchPort(r.Context(), request.UID, *request.NICIndex, r.Method == http.MethodPost, request.GuestMAC); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			w.Header().Set("Allow", "GET, POST, DELETE")
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		}
+	}))
 	mux.HandleFunc("/api/v1/vms", api(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
