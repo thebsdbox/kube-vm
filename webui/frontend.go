@@ -173,8 +173,16 @@ const frontendHTML = `<!doctype html>
 	.config-tools { display: flex; align-items: end; gap: 14px; flex-wrap: wrap; margin-bottom: 20px; }
 	.config-tools .field { flex: 1 1 240px; }
 	.config-tools .actions { margin: 0; }
+	.nic-rows { display: grid; gap: 12px; margin-top: 10px; }
+	.nic-row { border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+	.nic-row .nic-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; gap: 12px; }
+	.nic-row .nic-controls label { min-width: 0; margin: 0; }
+	.nic-mac-controls { display: flex; align-items: end; gap: 6px; min-width: 0; }
+	.nic-mac-controls label { flex: 1; min-width: 0; }
+	.nic-mac-controls input { min-width: 0; }
+	.nic-mac-controls button { padding: 9px 10px; white-space: nowrap; }
 	@media (max-width: 960px) { .two { grid-template-columns: 1fr; } .console-tools { max-width: none; } }
-	@media (max-width: 600px) { body { padding: 16px; } .wrap { gap: 18px; } .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .vm-card { padding: 18px; } }
+	@media (max-width: 600px) { body { padding: 16px; } .wrap { gap: 18px; } .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .nic-row .nic-controls { grid-template-columns: minmax(0, 1fr) auto; } .nic-row .nic-controls label:first-child, .nic-row .nic-mac-controls { grid-column: 1 / -1; } .vm-card { padding: 18px; } }
 	@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } body { animation: none; } button { transition: none; } }
   </style>
 </head>
@@ -285,15 +293,14 @@ const frontendHTML = `<!doctype html>
 						<div class="field"><label for="start-kernel">Kernel image</label><input id="start-kernel" name="kernel" value="bzImage" /></div>
 						<div class="field"><label for="start-initrd">Initial RAM disk</label><input id="start-initrd" name="initrd" value="initramfs.cpio.gz" /></div>
 			<div class="field base-disk-field"><label for="base-disk">Base disk</label><select name="base_disk" id="base-disk" aria-describedby="base-disk-status"><option value="">none</option></select><div class="status" id="base-disk-status" role="status" aria-live="polite"></div></div>
-            <div class="field" style="justify-content: end;">
-              <label>&nbsp;</label>
-              <label style="display:flex; align-items:center; gap:8px; margin:0;">
-                <input id="start-nat" name="nat" type="checkbox" style="width:auto;" />
-                <span>NAT</span>
-              </label>
-            </div>
+						<div class="field"><label for="start-vsock">Guest vsock proxy port (optional)</label><input id="start-vsock" name="vsock" type="number" min="1" max="4294967295" step="1" placeholder="1024" /><small class="section-note">Forward to guest Unix sockets; requires a compatible kube-vm-init.</small></div>
           </div>
-					<p class="section-note">Enable NAT for automatic guest networking. Custom TAP and boot options are under Advanced.</p>
+					<fieldset style="margin-top:20px;">
+						<legend>Network interfaces</legend>
+						<p class="section-note">Choose NAT or TAP for each interface. TAP names default to the machine ID and interface number; custom names are optional. Remove every row for a VM without NICs.</p>
+						<div id="nic-rows" class="nic-rows"></div>
+						<div class="actions"><button class="ghost" id="nic-add" type="button" aria-label="Add network interface">+ Add interface</button></div>
+					</fieldset>
 					<div class="advanced-wrap">
 					  <button class="ghost advanced-toggle" id="advanced-toggle" type="button" aria-expanded="false">Show advanced</button>
 					</div>
@@ -301,8 +308,7 @@ const frontendHTML = `<!doctype html>
             <div class="grid compact-grid" style="margin-top:8px;">
 							<div class="field"><label for="start-firmware">Firmware image (optional)</label><input id="start-firmware" name="firmware" /></div>
 							<div class="field"><label for="start-iso">ISO image (optional)</label><input id="start-iso" name="iso" /></div>
-							<div class="field"><label for="start-tap">Custom TAP interface</label><input id="start-tap" name="tap" /></div>
-							<div class="field"><label for="start-vhost">vhost-net (currently unavailable)</label><input id="start-vhost" name="vhost" type="checkbox" style="width:auto;" /></div>
+							<div class="field"><label for="start-vsock-cid">Guest vsock CID (optional)</label><input id="start-vsock-cid" name="vsock-cid" type="number" min="3" max="4294967295" step="1" placeholder="3" /></div>
 							<div class="field"><label for="start-io-uring">io_uring block I/O (experimental)</label><input id="start-io-uring" name="io_uring_block" type="checkbox" style="width:auto;" /><small class="section-note">Opt in for raw file-backed disks only. Falls back to synchronous I/O when unavailable; CoW disks are not accelerated.</small></div>
 							<div class="field"><label for="start-io-uring-depth">io_uring queue depth</label><input id="start-io-uring-depth" name="io_uring_queue_depth" type="number" min="0" max="256" step="1" value="32" /><small class="section-note">1–256 requests per batch; 0 selects the default (32).</small></div>
 			  <div class="field" style="grid-column: 1 / -1;"><label>Cmdline</label><input name="cmdline" value="console=hvc0 root=/dev/vda reboot=t" /></div>
@@ -381,12 +387,10 @@ const frontendHTML = `<!doctype html>
 	const startConnectEl = document.getElementById('start-connect');
     const tokenEl = document.getElementById('token');
 	const themeToggleEl = document.getElementById('theme-toggle');
-	const natModeEl = document.getElementById('start-nat');
-	const vhostNetEl = document.getElementById('start-vhost');
+	const nicRowsEl = document.getElementById('nic-rows');
 	const ioUringEl = document.getElementById('start-io-uring');
 	const ioUringDepthEl = document.getElementById('start-io-uring-depth');
 	const serialConsoleEl = document.getElementById('start-serial-console');
-	const tapInputEl = document.querySelector('input[name="tap"]');
 	const cmdlineInputEl = document.querySelector('input[name="cmdline"]');
 	const configNameEl = document.getElementById('config-name');
 	const configRowsEl = document.getElementById('config-rows');
@@ -419,7 +423,6 @@ const frontendHTML = `<!doctype html>
 	const savedConfigKey = 'kubevm_web_saved_configs_v1';
 	const recentConfigKey = 'kubevm_web_recent_configs_v1';
 	const savedConfigVisibilityKey = 'kubevm_web_saved_configs_visible_v1';
-	let refreshNetworkModeUI = function() {};
 	let skipRememberRecentOnce = false;
 
     tokenEl.value = localStorage.getItem('kubevm_web_token') || '';
@@ -446,25 +449,117 @@ const frontendHTML = `<!doctype html>
 				localStorage.setItem('kubevm_web_autoconnect', startConnectEl.checked ? '1' : '0');
 			});
 		}
-		if (natModeEl && tapInputEl) {
-			refreshNetworkModeUI = function() {
-				tapInputEl.disabled = natModeEl.checked;
-				if (vhostNetEl) {
-					vhostNetEl.disabled = natModeEl.checked;
-					if (natModeEl.checked) {
-						vhostNetEl.checked = false;
-					}
-				}
-				if (natModeEl.checked) {
-					tapInputEl.value = '';
-					tapInputEl.placeholder = 'disabled while NAT is enabled';
-				} else {
-					tapInputEl.placeholder = '';
-				}
-			};
-			natModeEl.addEventListener('change', refreshNetworkModeUI);
-			refreshNetworkModeUI();
+		function addNICRow(nic = {}) {
+			const row = document.createElement('div');
+			row.className = 'nic-row';
+			const controls = document.createElement('div');
+			controls.className = 'nic-controls';
+			const modeLabel = document.createElement('label');
+			modeLabel.textContent = 'Network type';
+			const mode = document.createElement('select');
+			mode.dataset.nic = 'mode';
+			for (const [value, title] of [['none', 'None'], ['nat', 'NAT'], ['tap', 'TAP'], ['tap-vhost', 'TAP + vhost-net (unavailable)']]) {
+				const option = document.createElement('option');
+				option.value = value;
+				option.textContent = title;
+				mode.appendChild(option);
+			}
+			mode.value = nic.nat ? 'nat' : nic.vhost ? 'tap-vhost' : (nic.tap || nic.auto_tap) ? 'tap' : 'none';
+			modeLabel.appendChild(mode);
+			controls.appendChild(modeLabel);
+			const tapLabel = document.createElement('label');
+			tapLabel.textContent = 'TAP interface name (optional)';
+			const tap = document.createElement('input');
+			tap.type = 'text';
+			tap.value = nic.tap || '';
+			tap.dataset.nic = 'tap';
+			tap.dataset.autoTap = nic.auto_tap ? 'true' : 'false';
+			tap.disabled = mode.value !== 'tap' && mode.value !== 'tap-vhost';
+			tap.addEventListener('input', () => { tap.dataset.autoTap = 'false'; });
+			tapLabel.appendChild(tap);
+			controls.appendChild(tapLabel);
+			const macLabel = document.createElement('label');
+			macLabel.textContent = 'Guest MAC address (optional)';
+			const macControls = document.createElement('div');
+			macControls.className = 'nic-mac-controls';
+			const mac = document.createElement('input');
+			mac.type = 'text';
+			mac.placeholder = '02:00:00:00:00:01';
+			mac.value = nic.mac || '';
+			mac.dataset.nic = 'mac';
+			macLabel.appendChild(mac);
+			macControls.appendChild(macLabel);
+			const generateMAC = document.createElement('button');
+			generateMAC.type = 'button';
+			generateMAC.className = 'ghost';
+			generateMAC.textContent = 'Generate';
+			generateMAC.dataset.nic = 'generate-mac';
+			generateMAC.setAttribute('aria-label', 'Generate guest MAC address');
+			generateMAC.addEventListener('click', () => {
+				const bytes = crypto.getRandomValues(new Uint8Array(6));
+				bytes[0] = (bytes[0] & 0xfe) | 0x02;
+				mac.value = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(':');
+			});
+			macControls.appendChild(generateMAC);
+			controls.appendChild(macControls);
+			if (switchEnabled) {
+				const switchLabel = document.createElement('label');
+				const switchInput = document.createElement('input');
+				switchInput.type = 'checkbox';
+				switchInput.dataset.nic = 'switch';
+				switchInput.checked = !!nic.switch;
+				switchInput.disabled = mode.value !== 'tap';
+				switchLabel.appendChild(switchInput);
+				switchLabel.appendChild(document.createTextNode('Add to kube-vm-switch before boot (requires guest MAC)'));
+				controls.appendChild(switchLabel);
+				mode.addEventListener('change', () => {
+					switchInput.disabled = mode.value !== 'tap';
+					if (switchInput.disabled) switchInput.checked = false;
+				});
+			}
+			const remove = document.createElement('button');
+			remove.type = 'button';
+			remove.className = 'ghost';
+			remove.textContent = '− Remove interface';
+			remove.setAttribute('aria-label', 'Remove network interface');
+			remove.addEventListener('click', () => { row.remove(); syncAutoTAPNames(); });
+			controls.appendChild(remove);
+			row.appendChild(controls);
+			nicRowsEl.appendChild(row);
+			mode.addEventListener('change', () => {
+				tap.disabled = mode.value !== 'tap' && mode.value !== 'tap-vhost';
+				if (!tap.disabled && !tap.value.trim()) tap.dataset.autoTap = 'true';
+				syncAutoTAPNames();
+			});
+			syncAutoTAPNames();
 		}
+		function syncAutoTAPNames() {
+			const uidInput = document.getElementById('start-uid');
+			for (const [index, row] of Array.from(nicRowsEl.children).entries()) {
+				const mode = row.querySelector('[data-nic="mode"]').value;
+				const tap = row.querySelector('[data-nic="tap"]');
+				if ((mode !== 'tap' && mode !== 'tap-vhost') || (tap.value.trim() && tap.dataset.autoTap !== 'true')) continue;
+				if (!uidInput.value.trim()) {
+					const random = crypto.getRandomValues(new Uint8Array(6));
+					uidInput.value = Array.from(random, value => 'abcdefghijklmnopqrstuvwxyz0123456789'[value % 36]).join('');
+				}
+				const uid = uidInput.value.trim();
+				const suffix = '-' + (index + 1);
+				const safeUID = uid.replace(/[^a-zA-Z0-9_-]/g, '-');
+				let name = safeUID + suffix;
+				if (name.length > 15) {
+					let hash = 2166136261;
+					for (const char of uid) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+					const end = '-' + (hash >>> 0).toString(16).padStart(8, '0') + suffix;
+					name = safeUID.slice(0, 15 - end.length) + end;
+				}
+				tap.value = name;
+				tap.dataset.autoTap = 'true';
+			}
+		}
+		document.getElementById('start-uid').addEventListener('input', syncAutoTAPNames);
+		document.getElementById('nic-add').addEventListener('click', () => addNICRow());
+		addNICRow();
 		if (serialConsoleEl && cmdlineInputEl) {
 			serialConsoleEl.addEventListener('change', function() {
 				const virtioDefault = 'console=hvc0 root=/dev/vda reboot=t';
@@ -555,7 +650,7 @@ const frontendHTML = `<!doctype html>
 				return [];
 			}
 			return window.__kubevmGlobalConfigs.filter(function(item) {
-				return !!item && (item.source === 'saved' || item.source === 'global');
+				return !!item;
 			});
 		}
 
@@ -563,11 +658,22 @@ const frontendHTML = `<!doctype html>
 			return items || [];
 		}
 
-		async function saveConfigToServer(cfg, name, id) {
+		async function saveConfigToServer(cfg, name, id, source = 'saved', timestamps = {}, importOnly = false) {
 			const body = await api('/api/v1/configs/global', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ id: id || '', name: name, payload: normalizeConfigPayload(cfg) })
+				body: JSON.stringify({ id: id || '', name: name, source: source, payload: normalizeConfigPayload(cfg),
+					created_at: timestamps.created_at, updated_at: timestamps.updated_at,
+					...(importOnly ? {import_only: true} : {}) })
+			});
+			return body && body.config ? body.config : null;
+		}
+
+		async function promoteConfigOnServer(id) {
+			const body = await api('/api/v1/configs/promote', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({id: id})
 			});
 			return body && body.config ? body.config : null;
 		}
@@ -577,7 +683,8 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function loadRecentConfigs() {
-			return safeParseJSON(localStorage.getItem(recentConfigKey) || '[]', []);
+			const items = safeParseJSON(localStorage.getItem(recentConfigKey) || '[]', []);
+			return Array.isArray(items) ? items : [];
 		}
 
 		function saveRecentConfigs(items) {
@@ -586,9 +693,32 @@ const frontendHTML = `<!doctype html>
 			})));
 		}
 
+		function guestVSockPortFromCmdline(cmdline) {
+			const match = String(cmdline || '').match(/(?:^|\s)ginit\.vsock_port=(\S+)/);
+			return match ? match[1] : '';
+		}
+
+		function configNICs(cfg) {
+			if (Array.isArray(cfg.nics)) {
+				return cfg.nics.map(nic => ({
+					tap: String((nic && nic.tap) || '').trim(),
+					nat: !!(nic && nic.nat),
+					vhost: !!(nic && nic.vhost),
+					...(nic && String(nic.mac || '').trim() ? {mac: String(nic.mac).trim()} : {}),
+					...(nic && nic.switch ? {switch: true} : {}),
+					...(nic && nic.auto_tap ? {auto_tap: true} : {})
+				}));
+			}
+			return cfg.tap || cfg.nat || cfg.vhost
+				? [{tap: String(cfg.tap || '').trim(), nat: !!cfg.nat, vhost: !!cfg.vhost}]
+				: [];
+		}
+
 		function normalizeConfigPayload(cfg) {
 			// Only reusable boot settings belong here, never one-shot provisioning or SSH access.
 			const extracted = normalizeBlockFields(cfg.block, cfg.cow_base, cfg.cow_overlay);
+			const nics = configNICs(cfg);
+			const first = nics[0] || {tap: '', nat: false, vhost: false};
 			return {
 				uid: String(cfg.uid || '').trim(),
 				mem: String(cfg.mem || '').trim(),
@@ -599,9 +729,12 @@ const frontendHTML = `<!doctype html>
 				iso: String(cfg.iso || '').trim(),
 				serial_console: !!cfg.serial_console,
 				base_disk: String(cfg.base_disk || '').trim(),
-				tap: String(cfg.tap || '').trim(),
-				nat: !!cfg.nat,
-				vhost: !!cfg.vhost,
+				nics: nics,
+				tap: first.tap,
+				nat: first.nat,
+				vhost: first.vhost,
+				vsock: String(cfg.vsock || guestVSockPortFromCmdline(cfg.cmdline)).trim(),
+				'vsock-cid': String(cfg['vsock-cid'] || '').trim(),
 				io_uring_block: !!cfg.io_uring_block,
 				io_uring_queue_depth: Number(cfg.io_uring_queue_depth || 32),
 				snapshot: String(cfg.snapshot || '').trim(),
@@ -786,6 +919,37 @@ const frontendHTML = `<!doctype html>
 			if (ioUring && (!Number.isInteger(depth) || depth < 0 || depth > 256)) {
 				throw new Error('io_uring queue depth must be an integer between 1 and 256 (0 uses 32)');
 			}
+			const vsock = String(fd.get('vsock') || guestVSockPortFromCmdline(fd.get('cmdline'))).trim();
+			const vsockCID = String(fd.get('vsock-cid') || '').trim();
+			if (vsock && (!/^\d+$/.test(vsock) || Number(vsock) < 1 || Number(vsock) > 4294967295)) {
+				throw new Error('guest vsock port must be an integer between 1 and 4294967295');
+			}
+			if (vsockCID && (!vsock || !/^\d+$/.test(vsockCID) || Number(vsockCID) < 3 || Number(vsockCID) > 4294967295)) {
+				throw new Error('guest vsock CID requires a vsock port and must be an integer between 3 and 4294967295');
+			}
+			const nics = Array.from(nicRowsEl.children, (row, index) => {
+				const value = key => row.querySelector('[data-nic="' + key + '"]');
+				const mode = value('mode').value;
+				const tapInput = value('tap');
+				if ((mode === 'tap' || mode === 'tap-vhost') && !tapInput.value.trim()) {
+					tapInput.dataset.autoTap = 'true';
+					syncAutoTAPNames();
+				}
+				const tap = mode === 'tap' || mode === 'tap-vhost' ? tapInput.value.trim() : '';
+				const mac = value('mac').value.trim();
+				const useSwitch = switchEnabled && mode === 'tap' && value('switch').checked;
+				if (useSwitch && !mac) {
+					throw new Error('Network interface ' + (index + 1) + ' needs a guest MAC for kube-vm-switch.');
+				}
+				if (mode !== 'none' && mac && (!/^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(mac) ||
+					(parseInt(mac.slice(0, 2), 16) & 1) !== 0 || /^00:00:00:00:00:00$/i.test(mac))) {
+					throw new Error('Network interface ' + (index + 1) + ' guest MAC must be a nonzero unicast address (six hexadecimal octets separated by colons).');
+				}
+				return {tap, nat: mode === 'nat', vhost: mode === 'tap-vhost',
+					...(mac ? {mac: mac} : {}),
+					...(useSwitch ? {switch: true} : {}),
+					...(tap && tapInput.dataset.autoTap === 'true' ? {auto_tap: true} : {})};
+			}).filter(nic => nic.tap || nic.nat || nic.vhost);
 			return normalizeConfigPayload({
 				uid: fd.get('uid'),
 				mem: fd.get('mem'),
@@ -796,9 +960,9 @@ const frontendHTML = `<!doctype html>
 				iso: fd.get('iso'),
 				serial_console: !!(serialConsoleEl && serialConsoleEl.checked),
 				base_disk: fd.get('base_disk'),
-				tap: fd.get('tap'),
-				nat: !!(natModeEl && natModeEl.checked),
-				vhost: !!(vhostNetEl && vhostNetEl.checked),
+				nics: nics,
+				vsock: vsock,
+				'vsock-cid': vsockCID,
 				io_uring_block: ioUring,
 				io_uring_queue_depth: depth,
 				snapshot: fd.get('snapshot'),
@@ -816,19 +980,16 @@ const frontendHTML = `<!doctype html>
 			revealPanel('launch-panel');
 			clearProvisionRows();
 			clearSSHAccess();
-			const fields = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'tap', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
+			const fields = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
 			for (const key of fields) {
 				const el = startFormEl.elements.namedItem(key);
 				if (el && typeof el.value !== 'undefined') {
 					el.value = cfg[key] || '';
 				}
 			}
-			if (natModeEl) {
-				natModeEl.checked = !!cfg.nat;
-			}
-			if (vhostNetEl) {
-				vhostNetEl.checked = !!cfg.vhost;
-			}
+			nicRowsEl.replaceChildren();
+			for (const nic of configNICs(cfg)) addNICRow(nic);
+			syncAutoTAPNames();
 			if (ioUringEl) {
 				ioUringEl.checked = !!cfg.io_uring_block;
 			}
@@ -838,18 +999,18 @@ const frontendHTML = `<!doctype html>
 			if (serialConsoleEl) {
 				serialConsoleEl.checked = !!cfg.serial_console;
 			}
-			refreshNetworkModeUI();
 		}
 
 		function configSummary(cfg) {
-			const network = cfg.nat ? 'nat' : (cfg.tap ? 'tap:' + cfg.tap + (cfg.vhost ? ' vhost' : '') : 'none');
+			const network = configNICs(cfg).map(nic => nic.nat ? 'nat' : 'tap:' + nic.tap + (nic.vhost ? ' vhost' : '') + (nic.switch ? ' switch' : '')).join(', ') || 'none';
 			const baseDisk = cfg.base_disk ? ', base ' + String(cfg.base_disk).replace(/^.*\/base-disks\//, '') : '';
 			const serialMode = cfg.serial_console ? ', ttyS0' : '';
 			const blockIO = cfg.io_uring_block ? ', io_uring depth ' + (cfg.io_uring_queue_depth || 32) : '';
+			const vsock = cfg.vsock ? ', vsock port ' + cfg.vsock : '';
 			const storage = cfg.cow_base && cfg.cow_overlay
 				? ', cow ' + cfg.cow_base + ' -> ' + cfg.cow_overlay
 				: (cfg.block ? ', block ' + String(cfg.block).split(/\n|,/).filter(Boolean).length : '');
-			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + serialMode + blockIO;
+			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + serialMode + blockIO + vsock;
 		}
 
 		function newConfigID() {
@@ -857,12 +1018,8 @@ const frontendHTML = `<!doctype html>
 		}
 
 		async function loadGlobalConfigRows() {
-			try {
-				const body = await api('/api/v1/configs/global');
-				return Array.isArray(body.configs) ? body.configs : [];
-			} catch (_) {
-				return [];
-			}
+			const body = await api('/api/v1/configs/global');
+			return Array.isArray(body.configs) ? body.configs : [];
 		}
 
 		function renderConfigRows() {
@@ -870,13 +1027,9 @@ const frontendHTML = `<!doctype html>
 				return;
 			}
 			const saved = loadSavedConfigs();
-			const recent = loadRecentConfigs();
 			const rows = [];
 			for (const item of saved) {
-				rows.push({ source: item && item.source === 'global' ? 'global' : 'saved', item: item });
-			}
-			for (const item of recent) {
-				rows.push({ source: 'recent', item: item });
+				rows.push({ source: item.source || 'saved', item: item });
 			}
 			rows.sort(function(a, b) {
 				const at = String(a.item.updated_at || a.item.created_at || '');
@@ -925,15 +1078,20 @@ const frontendHTML = `<!doctype html>
 					}
 				});
 
+				if (rec.source === 'saved' || rec.source === 'recent') action('Template', 'ghost').addEventListener('click', async function() {
+					try {
+						await promoteConfigOnServer(rec.item.id);
+						await refreshGlobalConfigs();
+						if (configStatusEl) configStatusEl.textContent = 'promoted config "' + rec.item.name + '" to template';
+					} catch (err) {
+						if (configStatusEl) configStatusEl.textContent = 'template failed: ' + String(err.message || err);
+					}
+				});
+
 				if (rec.source !== 'global') action('Delete', 'danger').addEventListener('click', async function() {
 					try {
-						if (rec.source === 'saved' || rec.source === 'global') {
-							await deleteConfigFromServer(rec.item.id);
-							await refreshGlobalConfigs();
-						} else {
-							saveRecentConfigs(loadRecentConfigs().filter(function(x) { return x.id !== rec.item.id; }));
-							renderConfigRows();
-						}
+						await deleteConfigFromServer(rec.item.id);
+						await refreshGlobalConfigs();
 						if (configStatusEl) {
 							configStatusEl.textContent = 'deleted config "' + (rec.item.name || 'unnamed') + '"';
 						}
@@ -964,7 +1122,6 @@ const frontendHTML = `<!doctype html>
 	}
 
 		async function saveCurrentConfig() {
-			const cfg = collectFormConfig();
 			const name = String((configNameEl && configNameEl.value) || '').trim();
 			if (name === '') {
 				if (configStatusEl) {
@@ -973,10 +1130,11 @@ const frontendHTML = `<!doctype html>
 				return;
 			}
 			try {
+				const cfg = collectFormConfig();
 				const existing = loadSavedConfigs().find(function(x) {
-					return String(x.name || '').toLowerCase() === name.toLowerCase();
+					return x.source !== 'global' && String(x.name || '').toLowerCase() === name.toLowerCase();
 				});
-				await saveConfigToServer(cfg, name, existing ? existing.id : '');
+				await saveConfigToServer(cfg, name, existing ? existing.id : '', existing ? (existing.source || 'saved') : 'saved');
 				await refreshGlobalConfigs();
 				if (configStatusEl) {
 					configStatusEl.textContent = 'saved config "' + name + '"';
@@ -988,22 +1146,9 @@ const frontendHTML = `<!doctype html>
 			}
 		}
 
-		function rememberRecentConfig(cfg, uid) {
-			const now = nowISO();
-			const payload = normalizeConfigPayload(cfg || {});
-			const key = JSON.stringify(payload);
-			let items = loadRecentConfigs().filter(function(x) {
-				return JSON.stringify(normalizeConfigPayload((x && x.payload) || {})) !== key;
-			});
-			items.unshift({
-				id: newConfigID(),
-				name: uid ? ('run:' + uid) : 'recent',
-				payload: payload,
-				created_at: now,
-				updated_at: now
-			});
-			saveRecentConfigs(items.slice(0, 20));
-			renderConfigRows();
+		async function rememberRecentConfig(cfg, uid) {
+			await saveConfigToServer(cfg || {}, uid ? ('run:' + uid) : 'recent', newConfigID(), 'recent');
+			await refreshGlobalConfigs();
 		}
 
 		function ensureDHCPInCmdline(cmdline, natEnabled) {
@@ -1145,6 +1290,17 @@ const frontendHTML = `<!doctype html>
     }
 
 		function networkLabel(vm) {
+			if (Array.isArray(vm.network_interfaces)) {
+				return vm.network_interfaces.filter(Boolean).map(nic => {
+					const name = nic.tap || 'n/a';
+					return nic.nat ? 'nat' +
+						(nic.nat_subnet ? ' ' + nic.nat_subnet : '') +
+						(nic.nat_gateway ? ' gw:' + nic.nat_gateway : '') +
+						(nic.nat_guest_ip || nic.guest_ip ? ' ip:' + (nic.nat_guest_ip || nic.guest_ip) : '') +
+						' tap:' + name
+						: 'tap ' + name + (nic.vhost || nic.vhost_net ? ' vhost' : '');
+				}).join(', ') || 'none';
+			}
 			if (vm.nat) {
 				const subnet = vm.nat_subnet || 'n/a';
 				const gw = vm.nat_gateway || 'n/a';
@@ -1481,17 +1637,6 @@ const frontendHTML = `<!doctype html>
       await refresh();
     }
 
-    async function registerSwitchVM(uid) {
-			const mac = window.prompt('Guest Ethernet MAC for ' + uid + ' (not the host TAP MAC):');
-			if (mac === null) return;
-			statusEl.textContent = 'registering ' + uid + ' with kube-vm-switch...';
-			const result = await api('/api/v1/vms/switch/register', {
-				method: 'POST', headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({uid, mac: mac.trim()})
-			});
-			statusEl.textContent = 'registered ' + result.port.id + ' on ' + result.port.interface + ' with MAC ' + result.port.mac;
-		}
-
     async function pauseVM(uid, toDisk = false, wakeOnNetwork = false) {
       statusEl.textContent = 'pausing ' + uid + '...';
       await api('/api/v1/vms/pause?uid=' + encodeURIComponent(uid), {
@@ -1642,7 +1787,7 @@ const frontendHTML = `<!doctype html>
 				resources.appendChild(uiElement('span', '', label));
 			}
 			card.appendChild(resources);
-			card.appendChild(uiElement('div', 'vm-network', vm.nat_guest_ip ? 'Guest IP · ' + vm.nat_guest_ip : (vm.tap ? 'Network · ' + vm.tap : 'No network attached')));
+			card.appendChild(uiElement('div', 'vm-network', networkLabel(vm) === 'none' ? 'No network attached' : 'Network · ' + networkLabel(vm)));
 			const actions = uiElement('div', 'actions');
 			function button(parent, label, name, callback, className) {
 				const node = uiElement('button', className || 'ghost', label);
@@ -1704,9 +1849,6 @@ const frontendHTML = `<!doctype html>
 			button(extra, 'Resume', 'resume', () => resumeVM(vm.uid)).disabled = vm.state !== 'paused';
 			button(extra, 'Save snapshot', 'save', () => saveVM(vm.uid));
 			button(extra, 'Restore snapshot', 'restore', () => restoreVM(vm.uid));
-			if (switchEnabled && vm.tap && !vm.nat) {
-				button(extra, 'Add to switch', 'switch-register', () => registerSwitchVM(vm.uid)).title = 'Register the TAP and guest Ethernet MAC with kube-vm-switch';
-			}
 			button(extra, 'Stop VM', 'stop', () => stopVM(vm.uid), 'danger');
 			more.appendChild(extra);
 			card.appendChild(more);
@@ -1774,6 +1916,7 @@ const frontendHTML = `<!doctype html>
 			document.getElementById('fleet-summary').textContent = counts.join(' · ') + ' · ' + dashboardVMs.length + ' machines · Updated ' + new Date().toLocaleTimeString();
 			if (document.getElementById('statistics-panel').open) renderVMStatistics();
 			renderStatsHistory();
+			await refreshGlobalConfigs();
     }
 
 		function ensureTerminal() {
@@ -2420,7 +2563,7 @@ const frontendHTML = `<!doctype html>
       try {
         const fd = new FormData(ev.target);
 			const runConfig = collectFormConfig();
-			if (natModeEl && natModeEl.checked) {
+			if (runConfig.nics.some(nic => nic.nat)) {
 				const fixedCmdline = ensureDHCPInCmdline(fd.get('cmdline'), true);
 				fd.set('cmdline', fixedCmdline);
 				runConfig.cmdline = fixedCmdline;
@@ -2432,6 +2575,13 @@ const frontendHTML = `<!doctype html>
         for (const pair of fd.entries()) {
           if (typeof pair[1] === 'string' && pair[1].trim() !== '') payload[pair[0]] = pair[1];
         }
+        payload.nics = runConfig.nics.map(({auto_tap, ...nic}) => nic);
+        if (runConfig.nics.length) {
+          payload.tap = runConfig.tap;
+          payload.nat = runConfig.nat;
+          payload.vhost = runConfig.vhost;
+        }
+				if (runConfig.vsock && !payload.vsock) payload.vsock = runConfig.vsock;
 				payload.io_uring_block = runConfig.io_uring_block;
 				payload.io_uring_queue_depth = runConfig.io_uring_queue_depth;
 				const sshAccess = collectSSHAccess(runConfig);
@@ -2450,12 +2600,16 @@ const frontendHTML = `<!doctype html>
 					consoleStatus.textContent = String(err.message || err);
 				}
 			}
-			await refresh();
+			try {
+				await refresh();
+			} catch (err) {
+				if (configStatusEl) configStatusEl.textContent = 'refresh failed: ' + String(err.message || err);
+			}
 			if (skipRememberRecentOnce) {
 				skipRememberRecentOnce = false;
 			} else {
 				try {
-					rememberRecentConfig(runConfig, body.uid);
+					await rememberRecentConfig(runConfig, body.uid);
 				} catch (err) {
 					if (configStatusEl) {
 						configStatusEl.textContent = String(err.message || err);
@@ -2497,11 +2651,16 @@ const refreshBtn = document.getElementById('refresh');
 			configSaveEl.addEventListener('click', saveCurrentConfig);
 		}
 		if (configClearRecentEl) {
-			configClearRecentEl.addEventListener('click', () => {
-				saveRecentConfigs([]);
-				renderConfigRows();
-				if (configStatusEl) {
-					configStatusEl.textContent = 'cleared recent configuration history';
+			configClearRecentEl.addEventListener('click', async () => {
+				try {
+					await refreshGlobalConfigs();
+					for (const item of loadSavedConfigs().filter(item => item.source === 'recent')) {
+						await deleteConfigFromServer(item.id);
+					}
+					await refreshGlobalConfigs();
+					if (configStatusEl) configStatusEl.textContent = 'cleared recent configuration history';
+				} catch (err) {
+					if (configStatusEl) configStatusEl.textContent = 'clear failed: ' + String(err.message || err);
 				}
 			});
 		}
@@ -2513,9 +2672,30 @@ const refreshBtn = document.getElementById('refresh');
 			setSavedConfigsVisible(localStorage.getItem(savedConfigVisibilityKey) === '1');
 		}
 
+		let configRefreshPending = null;
 		async function refreshGlobalConfigs() {
-			window.__kubevmGlobalConfigs = await loadGlobalConfigRows();
-			renderConfigRows();
+			if (configRefreshPending) return configRefreshPending;
+			configRefreshPending = (async function() {
+				let migrationError = null;
+				try {
+					for (const item of loadRecentConfigs()) {
+						// No refresh from inside migration: uploads are serialized and retried on the next refresh.
+						await saveConfigToServer(item.payload || {}, item.name, item.id, 'recent', item, true);
+						const uploaded = JSON.stringify(item);
+						localStorage.setItem(recentConfigKey, JSON.stringify(loadRecentConfigs().filter(x => JSON.stringify(x) !== uploaded)));
+					}
+				} catch (err) {
+					migrationError = err;
+				}
+				window.__kubevmGlobalConfigs = await loadGlobalConfigRows();
+				renderConfigRows();
+				if (migrationError) throw migrationError;
+			})();
+			try {
+				await configRefreshPending;
+			} finally {
+				configRefreshPending = null;
+			}
 		}
 
 		initTheme();
@@ -2523,7 +2703,9 @@ const refreshBtn = document.getElementById('refresh');
 		initWorkspace();
 		ensureTerminal();
 		initBaseDiskOptions();
-		refreshGlobalConfigs().catch(() => {});
+		refreshGlobalConfigs().catch(err => {
+			if (configStatusEl) configStatusEl.textContent = 'configuration refresh failed: ' + String(err.message || err);
+		});
 		renderConfigRows();
     refresh().catch(err => statusEl.textContent = err.message);
 		const urlParams = new URLSearchParams(window.location.search);

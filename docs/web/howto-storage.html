@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Storage &amp; boot options | kube-vm guides</title>
+    <meta name="description" content="Inspect storage metrics, attach raw and CoW disks, and choose ISO or experimental firmware boot." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / guides</span></a>
+    <div><a href="index.html#guides">All guides</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">07 / Practical guide</p>
+        <h1>Storage &amp; boot options</h1>
+        <p>Inspect storage metrics, attach raw and CoW disks, and choose ISO or experimental firmware boot.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Practical guides">
+            <h2>Get started &amp; use</h2>
+            <ol>
+                <li><a href="howto-install.html">Install &amp; build</a></li>
+<li><a href="howto-configuration.html">Configure the services</a></li>
+<li><a href="howto-images.html">Build &amp; sign images</a></li>
+<li><a href="howto-running.html">Run &amp; control VMs</a></li>
+<li><a href="howto-provisioning.html">Provision guest files &amp; SSH</a></li>
+<li><a href="howto-lifecycle.html">Pause &amp; checkpoint</a></li>
+<li><a href="howto-storage.html" aria-current="page">Storage &amp; boot options</a></li>
+<li><a href="howto-networking.html">Network VMs</a></li>
+<li><a href="howto-web-api.html">Web UI &amp; API</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article howto">
+
+
+<h2 id="storage-and-boot-options">Storage and Boot Options</h2>
+<h3 id="storage-statistics">Storage statistics</h3>
+<p><code>GET /api/v1/vms</code> includes a <code>storage</code> array for each VM with block devices.
+The same array is included in control API VM details (<code>examine</code>). Entries follow
+device attachment order, including ISO devices, and contain:</p>
+<ul>
+<li><code>spec</code>, <code>capacity_bytes</code>, <code>read_only</code>: backing specification and device capacity.</li>
+<li><code>read_ops</code>, <code>write_ops</code>, <code>flush_ops</code>: attempted guest requests, counted once per
+  request rather than once per scatter/gather segment.</li>
+<li><code>read_bytes</code>, <code>write_bytes</code>: actual transferred bytes, including partial I/O.</li>
+<li><code>errors</code>: failed or unsupported requests with a valid request/status layout.</li>
+<li><code>in_flight</code>: requests currently being processed, useful when I/O stalls.</li>
+<li><code>completed_ops</code>: processed requests, including failures.</li>
+<li><code>io_time_ns</code>, <code>max_io_time_ns</code>: total and maximum completed-request processing
+  time in nanoseconds, including flush and completion notification time.</li>
+</ul>
+<p>Counters reset when a new device is created and are sampled without storage
+locks, so snapshots can be slightly inconsistent while requests complete.
+They describe guest-visible block I/O, not filesystem used/free space or physical
+host I/O (for example, COW write amplification is not included).</p>
+<p>The dashboard opens with responsive VM cards containing essential resources,
+state, and networking. Network-enabled VM cards show RX/TX byte totals and live
+throughput; click the rate summary to open that VM's network graph. The detailed
+network view also shows per-interface byte and packet rates.
+<strong>Console</strong> connects directly; <strong>Details &amp; actions</strong>
+reveals boot paths, errors, pause/resume, snapshots, and stop controls. Stopping
+a VM requires confirmation.</p>
+<p>The <strong>Console</strong> panel sits directly below <strong>Virtual machines</strong> and starts
+expanded. Its <strong>− / +</strong> header control collapses or expands the view without
+disconnecting or stopping console output collection. Opening a console from a
+VM card (including auto-connect and shared links) expands the panel again.</p>
+<p>Statistics are hidden by default. Open <strong>Statistics</strong> in the toolbar for daemon
+metrics, or a VM's <strong>Statistics</strong> button for its host resources, network counters,
+and storage activity. Per-disk statistics include totals, capacity, read-only
+status, errors, pending I/O, and average/maximum latency. Throughput and IOPS are
+calculated between dashboard refreshes; the first sample has no rate yet.</p>
+<p>The <strong>Show History / Hide History</strong> button inside the <strong>Statistics explorer</strong>
+toggles a historical graph. A VM's <strong>Statistics</strong> button selects that VM and
+opens its graph. Graph visibility is remembered in browser local storage when
+available; the explorer itself remains collapsed on a fresh page load.</p>
+<p><strong>New VM</strong> opens the launch form, with less common settings under <strong>Advanced
+options</strong>. The <strong>Configuration library</strong> and <strong>Connection settings</strong> can also
+be expanded when needed; an explicitly saved configuration-library visibility
+preference is retained.</p>
+<ul>
+<li>Choose server/all VMs, an individual VM, an individual disk, or a network
+  interface as the source.</li>
+<li>Plot storage read/write throughput, IOPS, interval-average latency, pending
+  requests, errors per second, network RX/TX throughput (bytes/sec), network
+  RX/TX packet rates (packets/sec), VM host CPU, or memory.</li>
+<li>Network graphs aggregate available NIC rates for a VM or the entire fleet,
+  or show one selected interface. RX/TX follows the host-side NIC counters:
+  RX is traffic received from the backend for the guest; TX is traffic sent
+  by the guest. Rates need two samples; restarts, replaced interfaces, and
+  counter resets start a new baseline rather than producing spikes.</li>
+<li>Disk sources have no network metrics; NIC sources have no storage, CPU,
+  or memory metrics. Server memory means daemon heap, while VM memory means
+  assigned memory, not guest filesystem usage.</li>
+<li>Select a 5-minute, 15-minute, or one-hour window. Up to 720 samples from the
+  last hour are retained in the open tab, including while the graph is hidden.</li>
+<li>History starts when the page opens and is cleared on reload; it is not a
+  persistent server-side metrics archive. Missing samples and counter resets
+  create gaps rather than negative rates or restart spikes.</li>
+</ul>
+<h3 id="block-device-specs">Block device specs</h3>
+<p>Block specs currently support:</p>
+<ul>
+<li>local file path or <code>file://...</code></li>
+<li><code>http://...</code> / <code>https://...</code> (read-only)</li>
+<li><code>mem:&lt;bytes&gt;</code></li>
+</ul>
+<p>Append <code>:ro</code> to force read-only for file/mem specs.</p>
+<p>Copy-on-write block specs are also supported through the canonical <code>cow:</code> form:</p>
+<ul>
+<li><code>cow:/path/base.img?overlay=/path/vm.overlay</code></li>
+</ul>
+<p>This keeps the base image unchanged and redirects guest writes into the overlay file.</p>
+<h4 id="recovering-after-guest-io-or-filesystem-errors">Recovering after guest I/O or filesystem errors</h4>
+<ul>
+<li>Stop write-heavy workloads if the guest reports ext4 checksum errors. Do not
+  keep stress-testing a filesystem that may already be damaged.</li>
+<li>Shut down the VM and make a backup before attempting filesystem repair. Never
+  run a filesystem repair tool against an image that is attached to a running VM
+  or mounted on the host.</li>
+<li>For a raw ext4 image, check and repair an offline copy with an ext4 filesystem
+  checker. Partitioned images require checking the appropriate partition, not
+  the entire disk image.</li>
+<li>A kube-vm COW overlay is a container, not a raw ext4 image. Do not run an ext4
+  checker directly on the overlay. Preserve both the base and overlay for recovery;
+  for a disposable VM, test with a known-good base and a new overlay instead.</li>
+<li>Rebuild kube-vm and restart the VM after block-device code changes. Existing
+  processes do not pick up source changes, and fixes do not repair prior damage.</li>
+<li>Retest on a disposable, known-good image. Preserve guest kernel errors and host
+  kube-vm logs if I/O still stalls; filesystem damage alone does not prove that
+  the host storage device is failing.</li>
+</ul>
+<p>Examples:</p>
+<pre><code class="language-sh">-block ./disk.raw
+-block ./cloudinit.iso:ro
+-block https://example.com/rootfs.img
+-block mem:1048576
+-block 'cow:/var/lib/kube-vm/base.img?overlay=/var/lib/kube-vm/vm1.overlay'
+</code></pre>
+<h3 id="iso">ISO</h3>
+<p>Attach ISO as read-only block:</p>
+<pre><code class="language-sh">./bin/kube-vmctl start -kernel ./bzImage -initrd ./initrd.cpio.gz -iso ./guest.iso
+</code></pre>
+<h3 id="firmware-experimental">Firmware (Experimental)</h3>
+<p>Firmware mode boots from <code>-firmware</code> and ignores <code>-kernel</code> / <code>-initrd</code>.</p>
+<pre><code class="language-sh">./bin/kube-vmctl start -firmware ./bios.bin -iso ./guest.iso
+</code></pre>
+            <nav class="next-page" aria-label="Guide navigation">
+                <a href="index.html#guides">← All guides</a><a href="howto-networking.html">Next: Network VMs →</a>
+            </nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Practical guides · Linux + KVM + Go</footer>
+</body>
+</html>

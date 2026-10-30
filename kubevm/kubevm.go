@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"sort"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	sharedconfig "kube-vm-builder/pkg/config"
+	"kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	"kube-vm/hoststats"
 	"kube-vm/pkg/diskimage"
@@ -47,6 +49,7 @@ type Options struct {
 	Cmdline           string
 	SerialConsole     bool
 	TapName           string
+	MAC               string
 	NATMode           bool
 	VhostNet          bool
 	VSOCKCID          uint64
@@ -74,7 +77,7 @@ func DefaultOptions() Options {
 		NumCPU:            1,
 		KernelPath:        "bzImage",
 		Cmdline:           "console=hvc0 root=/dev/vda reboot=t",
-		SocketPath:        "/tmp/kube-vm/kube-vm.sock",
+		SocketPath:        protocol.DefaultControlSocket,
 		WebHost:           "127.0.0.1",
 		ServerMode:        false,
 		IOUringQueueDepth: vmconfig.DefaultIOUringQueueDepth,
@@ -120,6 +123,14 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.VhostNet && opts.NATMode {
 		return fmt.Errorf("-vhost-net cannot be used with -nat")
 	}
+	if opts.MAC != "" {
+		if _, err := virtio.ParseMAC(opts.MAC); err != nil {
+			return err
+		}
+		if opts.TapName == "" && !opts.NATMode {
+			return errors.New("-mac requires -tap or -nat")
+		}
+	}
 
 	if !opts.ServerMode {
 		return runLocalVM(ctx, opts)
@@ -132,6 +143,27 @@ func Run(ctx context.Context, opts Options) error {
 		configsPath:  savedConfigsPath(opts),
 		startedAt:    time.Now(),
 	}
+	server.defaultStart = map[string]any{
+		"mem":                  opts.MemSize,
+		"cpu":                  opts.NumCPU,
+		"firmware":             opts.FirmwarePath,
+		"kernel":               opts.KernelPath,
+		"initrd":               opts.InitrdPath,
+		"iso":                  opts.ISOPath,
+		"cmdline":              opts.Cmdline,
+		"serial_console":       opts.SerialConsole,
+		"tap":                  opts.TapName,
+		"mac":                  opts.MAC,
+		"nat":                  opts.NATMode,
+		"vhost":                opts.VhostNet,
+		"io_uring_block":       opts.IOUring,
+		"io_uring_queue_depth": opts.IOUringQueueDepth,
+		"vsock":                opts.VSOCKPort,
+		"vsock-cid":            opts.VSOCKCID,
+	}
+	if len(opts.BlockSpecs) > 0 {
+		server.defaultStart["block"] = append([]string(nil), opts.BlockSpecs...)
+	}
 	go func() {
 		if err := control.Serve(ctx, opts.SocketPath, server); err != nil {
 			fmt.Fprintf(os.Stderr, "kube-vm: control server: %v\n", err)
@@ -139,29 +171,6 @@ func Run(ctx context.Context, opts Options) error {
 	}()
 
 	if opts.WebPort > 0 {
-		server.defaultStart = map[string]any{
-			"mem":                  opts.MemSize,
-			"cpu":                  opts.NumCPU,
-			"firmware":             opts.FirmwarePath,
-			"kernel":               opts.KernelPath,
-			"initrd":               opts.InitrdPath,
-			"iso":                  opts.ISOPath,
-			"cmdline":              opts.Cmdline,
-			"serial_console":       opts.SerialConsole,
-			"tap":                  opts.TapName,
-			"nat":                  opts.NATMode,
-			"vhost":                opts.VhostNet,
-			"io_uring_block":       opts.IOUring,
-			"io_uring_queue_depth": opts.IOUringQueueDepth,
-			"vsock":                opts.VSOCKPort,
-			"vsock-cid":            opts.VSOCKCID,
-		}
-		if len(opts.BlockSpecs) > 0 {
-			blocks := make([]string, len(opts.BlockSpecs))
-			copy(blocks, opts.BlockSpecs)
-			server.defaultStart["block"] = blocks
-		}
-
 		addr := net.JoinHostPort(opts.WebHost, strconv.Itoa(opts.WebPort))
 		go func() {
 			scheme := "http"
@@ -172,6 +181,7 @@ func Run(ctx context.Context, opts Options) error {
 			svc := webui.Service{
 				TLSCert: opts.TLSCert, TLSKey: opts.TLSKey,
 				BuilderSocket:       opts.BuilderSocket,
+				SwitchEnabled:       opts.SwitchSocket != "" && opts.WebToken != "",
 				Start:               server.Start,
 				Stop:                server.Shutdown,
 				Pause:               server.Pause,
@@ -186,6 +196,7 @@ func Run(ctx context.Context, opts Options) error {
 				GlobalConfigs:       server.defaultConfigs,
 				BaseDisksWithError:  server.listBaseDisks,
 				SaveConfig:          server.saveConfig,
+				PromoteConfig:       server.PromoteConfig,
 				DeleteConfig:        server.deleteConfig,
 				ConsoleSocket:       server.consoleSocket,
 				GuestIP: func(uid string) (string, error) {
@@ -198,9 +209,6 @@ func Run(ctx context.Context, opts Options) error {
 					}
 					return vm.NATGuestIP, nil
 				},
-			}
-			if opts.SwitchSocket != "" && opts.WebToken != "" {
-				svc.RegisterSwitch = server.RegisterSwitch
 			}
 			if err := webui.Serve(ctx, addr, svc, opts.WebToken); err != nil {
 				fmt.Fprintf(os.Stderr, "kube-vm: web frontend: %v\n", err)
@@ -235,10 +243,12 @@ func runLocalVM(ctx context.Context, opts Options) error {
 		MemMiB:            opts.MemSize,
 		NumCPU:            opts.NumCPU,
 		TapName:           opts.TapName,
+		MAC:               opts.MAC,
 		NATMode:           opts.NATMode,
 		VhostNet:          opts.VhostNet,
 		VSOCKCID:          opts.VSOCKCID,
 		VSOCKPort:         opts.VSOCKPort,
+		VSOCKSocket:       vmconfig.VSockSocketPath(opts.SocketPath, "standalone"),
 		ConsoleIn:         os.Stdin,
 		ConsoleOut:        os.Stdout,
 	})
@@ -386,35 +396,94 @@ func (s *vmServer) Examine(uid string) (control.VMDetails, error) {
 	return vmDetailsFromSnapshot(vm.snapshot(time.Now())), nil
 }
 
-func (s *vmServer) RegisterSwitch(uid, mac string) (switchclient.Port, error) {
-	if s.switchSocket == "" {
-		return switchclient.Port{}, errors.New("vm: switch socket is not configured")
+func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
+	raw, exists := payload["nics"]
+	if !exists {
+		return nil, nil
 	}
-	if uid == "" || len(uid)+len(".eth0") > 64 {
-		return switchclient.Port{}, errors.New("vm: invalid switch VM uid")
+	rows, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New("vm: nics must be an array")
 	}
-	s.mu.Lock()
-	vm := s.vms[uid]
-	s.mu.Unlock()
-	if vm == nil {
-		return switchclient.Port{}, errors.New("vm: instance is not running")
+	interfaces := make([]virtio.NetworkConfig, 0, len(rows))
+	seenTAPs := make(map[string]bool)
+	for i, row := range rows {
+		values, ok := row.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("vm: nic %d must be an object", i+1)
+		}
+		var nic virtio.NetworkConfig
+		if tap, exists := values["tap"]; exists {
+			nic.Tap, ok = tap.(string)
+			if !ok {
+				return nil, fmt.Errorf("vm: nic %d tap must be a string", i+1)
+			}
+			nic.Tap = strings.TrimSpace(nic.Tap)
+		}
+		if nat, exists := values["nat"]; exists {
+			nic.NAT, ok = nat.(bool)
+			if !ok {
+				return nil, fmt.Errorf("vm: nic %d nat must be a boolean", i+1)
+			}
+		}
+		if vhost, exists := values["vhost"]; exists {
+			nic.Vhost, ok = vhost.(bool)
+			if !ok {
+				return nil, fmt.Errorf("vm: nic %d vhost must be a boolean", i+1)
+			}
+		}
+		if mac, exists := values["mac"]; exists {
+			nic.MAC, ok = mac.(string)
+			if !ok {
+				return nil, fmt.Errorf("vm: nic %d mac must be a string", i+1)
+			}
+			parsed, err := virtio.ParseMAC(nic.MAC)
+			if err != nil {
+				return nil, fmt.Errorf("vm: nic %d: %w", i+1, err)
+			}
+			if parsed != nil {
+				nic.MAC = parsed.String()
+			}
+		}
+		if selected, exists := values["switch"]; exists {
+			nic.Switch, ok = selected.(bool)
+			if !ok {
+				return nil, fmt.Errorf("vm: nic %d switch must be a boolean", i+1)
+			}
+		}
+		if nic.NAT && nic.Tap != "" || nic.Vhost && nic.Tap == "" {
+			return nil, fmt.Errorf("vm: nic %d requires either NAT or TAP (vhost requires TAP)", i+1)
+		}
+		if nic.Tap != "" && seenTAPs[nic.Tap] {
+			return nil, fmt.Errorf("vm: nic %d duplicates TAP %q", i+1, nic.Tap)
+		}
+		seenTAPs[nic.Tap] = true
+		interfaces = append(interfaces, nic)
 	}
-	snap := vm.snapshot(time.Now())
-	if snap.State != "running" && snap.State != "paused" {
-		return switchclient.Port{}, errors.New("vm: instance is not running")
-	}
-	if snap.NAT || snap.Tap == "" {
-		return switchclient.Port{}, errors.New("vm: switch registration requires a TAP VM without NAT")
-	}
-	port := switchclient.Port{ID: uid + ".eth0", Interface: snap.Tap, MAC: mac}
-	registered, err := switchclient.Register(s.ctx, s.switchSocket, port)
-	if err != nil {
-		return switchclient.Port{}, fmt.Errorf("vm: register switch port: %w", err)
-	}
-	return registered, nil
+	return interfaces, nil
 }
 
 func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
+	interfaces, err := networkInterfaces(payload)
+	if err != nil {
+		return "", err
+	}
+	if interfaces == nil {
+		if value, exists := payload["mac"]; exists {
+			mac, ok := value.(string)
+			if !ok {
+				return "", errors.New("vm: mac must be a string")
+			}
+			if _, err := virtio.ParseMAC(mac); err != nil {
+				return "", fmt.Errorf("vm: %w", err)
+			}
+		}
+		if value, exists := payload["switch"]; exists {
+			if _, ok := value.(bool); !ok {
+				return "", errors.New("vm: switch must be a boolean")
+			}
+		}
+	}
 	ioUring, ioUringDepth, err := control.ParseIOUringOptions(payload)
 	if err != nil {
 		return "", err
@@ -434,6 +503,9 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		return "", errors.New("vm: invalid ssh_access request")
 	}
 	payload = withoutProvision(payload)
+	if err := normalizeCOWPayload(payload); err != nil {
+		return "", err
+	}
 	provisioned := len(entries) > 0 || sshAccess != nil
 	if provisioned {
 		if err := vmconfig.ValidateStorageUID(uid); err != nil {
@@ -561,10 +633,14 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		MemMiB:            asInt(payload, "mem", 1024),
 		NumCPU:            asInt(payload, "cpu", 1),
 		TapName:           asString(payload, "tap", ""),
+		MAC:               asString(payload, "mac", ""),
+		Switch:            asBool(payload, "switch", false),
 		NATMode:           asBool(payload, "nat", false),
 		VhostNet:          asBool(payload, "vhost", false),
+		NetworkInterfaces: interfaces,
 		VSOCKCID:          uint64(asInt(payload, "vsock-cid", 0)),
 		VSOCKPort:         uint32(asInt(payload, "vsock", 0)),
+		VSOCKSocket:       vmconfig.VSockSocketPath(s.socketPath, uid),
 		ConsoleIn:         consoleSession,
 		ConsoleOut:        consoleSession,
 	}, provisioned, vmconfig.Build)
@@ -581,11 +657,32 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		return "", err
 	}
 	vmc.closeDisks = closeDisks
+	vmc.switchSocket = s.switchSocket
 	// Snapshot hardware and disk copies replace CLI/form defaults.
 	vmc.memMiB, vmc.numCPU = cfg.MemSize>>20, cfg.NumCPU
 	vmc.firmware, vmc.kernel, vmc.initrd = cfg.SnapshotConfig.FirmwarePath, cfg.SnapshotConfig.KernelPath, cfg.SnapshotConfig.InitrdPath
 	vmc.iso, vmc.cmdline, vmc.serialConsole = cfg.SnapshotConfig.ISOPath, cfg.SnapshotConfig.Cmdline, cfg.SnapshotConfig.SerialConsole
 	vmc.tap, vmc.nat, vmc.vhost = cfg.SnapshotConfig.TapName, cfg.SnapshotConfig.NATMode, cfg.SnapshotConfig.VhostNet
+	configuredNICs := cfg.SnapshotConfig.NetworkInterfaces
+	if configuredNICs == nil && (cfg.SnapshotConfig.TapName != "" || cfg.SnapshotConfig.NATMode) {
+		configuredNICs = []virtio.NetworkConfig{{Tap: cfg.SnapshotConfig.TapName, NAT: cfg.SnapshotConfig.NATMode, Vhost: cfg.SnapshotConfig.VhostNet}}
+	}
+	for _, nic := range configuredNICs {
+		if nic.Tap == "" && !nic.NAT {
+			continue
+		}
+		info := control.VMNetworkInterface{NetworkConfig: nic}
+		if i := len(vmc.networkInterfaces); i < len(netCfg.Interfaces) {
+			attached := netCfg.Interfaces[i]
+			info.Tap = attached.TapName
+			info.NATSubnet, info.NATGateway, info.NATGuestIP = attached.NATSubnet, attached.NATGateway, attached.NATGuestIP
+		}
+		vmc.networkInterfaces = append(vmc.networkInterfaces, info)
+	}
+	vmc.vsockCID, vmc.vsockPort = cfg.SnapshotConfig.VSOCKCID, cfg.SnapshotConfig.VSOCKPort
+	if vmc.vsockPort != 0 && vmc.vsockCID == 0 {
+		vmc.vsockCID = 3
+	}
 	vmc.block = append([]string(nil), cfg.SnapshotConfig.BlockSpecs...)
 	if netCfg.TapName != "" {
 		vmc.tap = netCfg.TapName
@@ -595,9 +692,10 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}
 	if netCfg.NAT {
 		vmc.nat = true
-		vmc.natSubnet = netCfg.NATSubnet
-		vmc.natGateway = netCfg.NATGateway
-		vmc.natGuestIP = netCfg.NATGuestIP
+	}
+	if netCfg.NATGuestIP != "" {
+		vmc.nat = true
+		vmc.natSubnet, vmc.natGateway, vmc.natGuestIP = netCfg.NATSubnet, netCfg.NATGateway, netCfg.NATGuestIP
 	}
 	if len(netCfg.NICs) > 0 {
 		vmc.nics = append(vmc.nics[:0], netCfg.NICs...)
@@ -617,6 +715,19 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	logVM(uid, "start", "VMM instance created")
 
 	vmc.vm = m
+	if err := vmc.registerSwitchPorts(func(name string) error {
+		return exec.Command("ip", "link", "set", "dev", name, "up").Run()
+	}); err != nil {
+		if cleanupErr := vmc.Shutdown(); cleanupErr != nil {
+			// Keep failed removals reachable through the control socket for retry.
+			close(vmc.runDone)
+			s.mu.Lock()
+			s.vms[uid] = vmc
+			s.mu.Unlock()
+			return "", errors.Join(err, fmt.Errorf("cleanup after switch registration: %w", cleanupErr))
+		}
+		return "", err
+	}
 	consolePath := s.socketPath + "." + uid + ".console"
 	consoleErrC := make(chan error, 1)
 	go func() {
@@ -822,72 +933,80 @@ func waitForConsoleSocket(ctx context.Context, socketPath string, errC <-chan er
 // readURL reads body from a file path or URL.
 // It supports file, http, and https schemes.
 type vmController struct {
-	closeDisks     func()
-	mu             sync.Mutex
-	ctx            context.Context
-	cancel         context.CancelFunc
-	uid            string
-	startedAt      time.Time
-	stoppedAt      time.Time
-	memMiB         int
-	numCPU         int
-	firmware       string
-	kernel         string
-	initrd         string
-	iso            string
-	cmdline        string
-	tap            string
-	nat            bool
-	vhost          bool
-	serialConsole  bool
-	natSubnet      string
-	natGateway     string
-	natGuestIP     string
-	sshPrivateKey  string
-	sshPublicKey   string
-	sshUser        string
-	nics           []vmnet.NICStatsSource
-	storage        []*virtio.BlockMetrics
-	block          []string
-	lastError      string
-	hostCPUSec     float64
-	hostCPUPercent float64
-	lastCPUAt      time.Time
-	lastCPUSec     float64
-	consoleSession *control.ConsoleSession
-	vm             *vmm.VM
-	shuttingDown   bool
-	runDone        chan struct{}
+	closeDisks        func()
+	switchSocket      string
+	switchPorts       []string
+	mu                sync.Mutex
+	ctx               context.Context
+	cancel            context.CancelFunc
+	uid               string
+	startedAt         time.Time
+	stoppedAt         time.Time
+	memMiB            int
+	numCPU            int
+	firmware          string
+	kernel            string
+	initrd            string
+	iso               string
+	cmdline           string
+	tap               string
+	nat               bool
+	vhost             bool
+	vsockCID          uint64
+	vsockPort         uint32
+	serialConsole     bool
+	natSubnet         string
+	natGateway        string
+	natGuestIP        string
+	sshPrivateKey     string
+	sshPublicKey      string
+	sshUser           string
+	nics              []vmnet.NICStatsSource
+	networkInterfaces []control.VMNetworkInterface
+	storage           []*virtio.BlockMetrics
+	block             []string
+	lastError         string
+	hostCPUSec        float64
+	hostCPUPercent    float64
+	lastCPUAt         time.Time
+	lastCPUSec        float64
+	consoleSession    *control.ConsoleSession
+	vm                *vmm.VM
+	shuttingDown      bool
+	runDone           chan struct{}
 }
 
 type vmStats struct {
-	UID           string              `json:"uid"`
-	State         string              `json:"state"`
-	StartedAt     string              `json:"started_at,omitempty"`
-	UptimeSec     int64               `json:"uptime_sec,omitempty"`
-	MemMiB        int                 `json:"mem_mib,omitempty"`
-	NumCPU        int                 `json:"num_cpu,omitempty"`
-	Firmware      string              `json:"firmware,omitempty"`
-	Kernel        string              `json:"kernel,omitempty"`
-	Initrd        string              `json:"initrd,omitempty"`
-	ISO           string              `json:"iso,omitempty"`
-	Cmdline       string              `json:"cmdline,omitempty"`
-	Tap           string              `json:"tap,omitempty"`
-	NAT           bool                `json:"nat,omitempty"`
-	VhostNet      bool                `json:"vhost_net,omitempty"`
-	NATSubnet     string              `json:"nat_subnet,omitempty"`
-	NATGateway    string              `json:"nat_gateway,omitempty"`
-	NATGuestIP    string              `json:"nat_guest_ip,omitempty"`
-	SSHPrivateKey string              `json:"ssh_private_key,omitempty"`
-	SSHPublicKey  string              `json:"ssh_public_key,omitempty"`
-	SSHUser       string              `json:"ssh_user,omitempty"`
-	NICs          []nicStats          `json:"nics,omitempty"`
-	Block         []string            `json:"block,omitempty"`
-	Storage       []virtio.BlockStats `json:"storage,omitempty"`
-	HostMemBytes  uint64              `json:"host_mem_bytes,omitempty"`
-	HostCPUSec    float64             `json:"host_cpu_sec,omitempty"`
-	HostCPUPct    float64             `json:"host_cpu_pct,omitempty"`
-	LastError     string              `json:"last_error,omitempty"`
+	UID               string                       `json:"uid"`
+	State             string                       `json:"state"`
+	StartedAt         string                       `json:"started_at,omitempty"`
+	UptimeSec         int64                        `json:"uptime_sec,omitempty"`
+	MemMiB            int                          `json:"mem_mib,omitempty"`
+	NumCPU            int                          `json:"num_cpu,omitempty"`
+	Firmware          string                       `json:"firmware,omitempty"`
+	Kernel            string                       `json:"kernel,omitempty"`
+	Initrd            string                       `json:"initrd,omitempty"`
+	ISO               string                       `json:"iso,omitempty"`
+	Cmdline           string                       `json:"cmdline,omitempty"`
+	Tap               string                       `json:"tap,omitempty"`
+	NAT               bool                         `json:"nat,omitempty"`
+	VhostNet          bool                         `json:"vhost_net,omitempty"`
+	VSOCKCID          uint64                       `json:"vsock_cid,omitempty"`
+	VSOCKPort         uint32                       `json:"vsock_port,omitempty"`
+	NATSubnet         string                       `json:"nat_subnet,omitempty"`
+	NATGateway        string                       `json:"nat_gateway,omitempty"`
+	NATGuestIP        string                       `json:"nat_guest_ip,omitempty"`
+	SSHPrivateKey     string                       `json:"ssh_private_key,omitempty"`
+	SSHPublicKey      string                       `json:"ssh_public_key,omitempty"`
+	SSHUser           string                       `json:"ssh_user,omitempty"`
+	NICs              []nicStats                   `json:"nics,omitempty"`
+	NetworkInterfaces []control.VMNetworkInterface `json:"network_interfaces,omitempty"`
+	Block             []string                     `json:"block,omitempty"`
+	Storage           []virtio.BlockStats          `json:"storage,omitempty"`
+	HostMemBytes      uint64                       `json:"host_mem_bytes,omitempty"`
+	HostCPUSec        float64                      `json:"host_cpu_sec,omitempty"`
+	HostCPUPct        float64                      `json:"host_cpu_pct,omitempty"`
+	LastError         string                       `json:"last_error,omitempty"`
 }
 
 type nicStats struct {
@@ -919,31 +1038,34 @@ type daemonStats struct {
 
 func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 	out := control.VMDetails{
-		UID:           snap.UID,
-		State:         snap.State,
-		StartedAt:     snap.StartedAt,
-		UptimeSec:     snap.UptimeSec,
-		MemMiB:        snap.MemMiB,
-		NumCPU:        snap.NumCPU,
-		Firmware:      snap.Firmware,
-		Kernel:        snap.Kernel,
-		Initrd:        snap.Initrd,
-		ISO:           snap.ISO,
-		Cmdline:       snap.Cmdline,
-		Tap:           snap.Tap,
-		NAT:           snap.NAT,
-		VhostNet:      snap.VhostNet,
-		NATSubnet:     snap.NATSubnet,
-		NATGateway:    snap.NATGateway,
-		NATGuestIP:    snap.NATGuestIP,
-		SSHPrivateKey: snap.SSHPrivateKey,
-		SSHPublicKey:  snap.SSHPublicKey,
-		SSHUser:       snap.SSHUser,
-		HostMemBytes:  snap.HostMemBytes,
-		HostCPUSec:    snap.HostCPUSec,
-		HostCPUPct:    snap.HostCPUPct,
-		LastError:     snap.LastError,
-		Storage:       append([]virtio.BlockStats(nil), snap.Storage...),
+		UID:               snap.UID,
+		State:             snap.State,
+		StartedAt:         snap.StartedAt,
+		UptimeSec:         snap.UptimeSec,
+		MemMiB:            snap.MemMiB,
+		NumCPU:            snap.NumCPU,
+		Firmware:          snap.Firmware,
+		Kernel:            snap.Kernel,
+		Initrd:            snap.Initrd,
+		ISO:               snap.ISO,
+		Cmdline:           snap.Cmdline,
+		Tap:               snap.Tap,
+		NAT:               snap.NAT,
+		VhostNet:          snap.VhostNet,
+		VSOCKCID:          snap.VSOCKCID,
+		VSOCKPort:         snap.VSOCKPort,
+		NATSubnet:         snap.NATSubnet,
+		NATGateway:        snap.NATGateway,
+		NATGuestIP:        snap.NATGuestIP,
+		SSHPrivateKey:     snap.SSHPrivateKey,
+		SSHPublicKey:      snap.SSHPublicKey,
+		SSHUser:           snap.SSHUser,
+		HostMemBytes:      snap.HostMemBytes,
+		HostCPUSec:        snap.HostCPUSec,
+		HostCPUPct:        snap.HostCPUPct,
+		LastError:         snap.LastError,
+		NetworkInterfaces: append([]control.VMNetworkInterface(nil), snap.NetworkInterfaces...),
+		Storage:           append([]virtio.BlockStats(nil), snap.Storage...),
 	}
 	if len(snap.Block) > 0 {
 		out.Block = append([]string(nil), snap.Block...)
@@ -1005,6 +1127,28 @@ func (c *vmController) Shutdown() error {
 	return c.shutdown(safeCloseVM)
 }
 
+func (c *vmController) registerSwitchPorts(prepareTAP func(string) error) error {
+	for i, nic := range c.networkInterfaces {
+		if !nic.Switch {
+			continue
+		}
+		if c.switchSocket == "" {
+			return errors.New("vm: switch socket is not configured")
+		}
+		if err := prepareTAP(nic.Tap); err != nil {
+			return fmt.Errorf("vm: bring switch TAP %s up: %w", nic.Tap, err)
+		}
+		port := switchclient.Port{
+			ID: fmt.Sprintf("%s.eth%d", c.uid, i), Interface: nic.Tap, MAC: nic.MAC,
+		}
+		if _, err := switchclient.Register(c.ctx, c.switchSocket, port); err != nil {
+			return fmt.Errorf("vm: register switch port %s: %w", port.ID, err)
+		}
+		c.switchPorts = append(c.switchPorts, port.ID)
+	}
+	return nil
+}
+
 func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	c.mu.Lock()
 	if c.vm == nil && !c.stoppedAt.IsZero() {
@@ -1040,6 +1184,23 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	}
 	if err == nil && c.closeDisks != nil {
 		c.closeDisks()
+	}
+	if len(c.switchPorts) > 0 {
+		remaining := c.switchPorts[:0]
+		for _, id := range c.switchPorts {
+			if removeErr := switchclient.Remove(context.Background(), c.switchSocket, id); removeErr != nil {
+				remaining = append(remaining, id)
+				err = errors.Join(err, fmt.Errorf("remove switch port %s: %w", id, removeErr))
+			}
+		}
+		c.switchPorts = remaining
+	}
+	if len(c.switchPorts) > 0 {
+		c.mu.Lock()
+		c.shuttingDown = false
+		c.lastError = err.Error()
+		c.mu.Unlock()
+		return err
 	}
 	if c.tap != "" {
 		if tapErr := virtio.RemoveTAP(c.tap); tapErr != nil {
@@ -1095,28 +1256,31 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 	c.updateHostCPULocked(now)
 
 	out := vmStats{
-		UID:           c.uid,
-		State:         c.stateLocked(),
-		MemMiB:        c.memMiB,
-		NumCPU:        c.numCPU,
-		Firmware:      c.firmware,
-		Kernel:        c.kernel,
-		Initrd:        c.initrd,
-		ISO:           c.iso,
-		Cmdline:       c.cmdline,
-		Tap:           c.tap,
-		NAT:           c.nat,
-		VhostNet:      c.vhost,
-		NATSubnet:     c.natSubnet,
-		NATGateway:    c.natGateway,
-		NATGuestIP:    c.natGuestIP,
-		SSHPrivateKey: c.sshPrivateKey,
-		SSHPublicKey:  c.sshPublicKey,
-		SSHUser:       c.sshUser,
-		HostMemBytes:  uint64(c.memMiB) << 20,
-		HostCPUSec:    c.hostCPUSec,
-		HostCPUPct:    c.hostCPUPercent,
-		LastError:     c.lastError,
+		UID:               c.uid,
+		State:             c.stateLocked(),
+		MemMiB:            c.memMiB,
+		NumCPU:            c.numCPU,
+		Firmware:          c.firmware,
+		Kernel:            c.kernel,
+		Initrd:            c.initrd,
+		ISO:               c.iso,
+		Cmdline:           c.cmdline,
+		Tap:               c.tap,
+		NAT:               c.nat,
+		VhostNet:          c.vhost,
+		VSOCKCID:          c.vsockCID,
+		VSOCKPort:         c.vsockPort,
+		NATSubnet:         c.natSubnet,
+		NATGateway:        c.natGateway,
+		NATGuestIP:        c.natGuestIP,
+		SSHPrivateKey:     c.sshPrivateKey,
+		SSHPublicKey:      c.sshPublicKey,
+		SSHUser:           c.sshUser,
+		HostMemBytes:      uint64(c.memMiB) << 20,
+		HostCPUSec:        c.hostCPUSec,
+		HostCPUPct:        c.hostCPUPercent,
+		LastError:         c.lastError,
+		NetworkInterfaces: append([]control.VMNetworkInterface(nil), c.networkInterfaces...),
 	}
 	if c.vm == nil {
 		out.HostMemBytes = 0
@@ -1249,6 +1413,14 @@ func (s *vmServer) loadSavedConfigs() []map[string]any {
 		return nil
 	}
 	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		source := strings.ToLower(strings.TrimSpace(asString(item, "source", "saved")))
+		if source != "template" && source != "recent" {
+			source = "saved"
+		}
+		item["source"] = source
 		if payload, ok := item["payload"].(map[string]any); ok {
 			item["payload"] = withoutProvision(payload)
 		}
@@ -1267,14 +1439,52 @@ func (s *vmServer) storeSavedConfigs(items []map[string]any) error {
 	if err != nil {
 		return fmt.Errorf("marshal config store: %w", err)
 	}
-	if err := os.WriteFile(s.configsPath, data, 0o644); err != nil {
+	file, err := os.CreateTemp(filepath.Dir(s.configsPath), ".saved-configs-*")
+	if err != nil {
+		return fmt.Errorf("create config store: %w", err)
+	}
+	defer os.Remove(file.Name())
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
 		return fmt.Errorf("write config store: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close config store: %w", err)
+	}
+	if err := os.Rename(file.Name(), s.configsPath); err != nil {
+		return fmt.Errorf("replace config store: %w", err)
 	}
 	return nil
 }
 
 func (s *vmServer) listBaseDisks() ([]string, error) {
 	return vmconfig.ListBaseDisks("")
+}
+
+// HTTP form launches already encode these fields; catalog/socket launches must
+// apply the same conversion so GUI-created templates retain their CoW disks.
+func normalizeCOWPayload(payload map[string]any) error {
+	fields := make(map[string]string, 2)
+	for _, key := range []string{"cow_base", "cow_overlay"} {
+		if value, present := payload[key]; present {
+			text, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("%s must be a string", key)
+			}
+			fields[key] = strings.TrimSpace(text)
+		}
+	}
+	base, overlay := fields["cow_base"], fields["cow_overlay"]
+	if base != "" || overlay != "" {
+		spec, err := vmconfig.EncodeCOWBlockSpec(base, overlay)
+		if err != nil {
+			return err
+		}
+		payload["block"] = append(asStringSlice(payload, "block"), spec)
+	}
+	delete(payload, "cow_base")
+	delete(payload, "cow_overlay")
+	return nil
 }
 
 func normalizeBaseDiskPayload(uid string, payload map[string]any) error {
@@ -1320,6 +1530,12 @@ func normalizeBaseDiskPayload(uid string, payload map[string]any) error {
 }
 
 func (s *vmServer) saveConfig(item map[string]any) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveConfigLocked(item)
+}
+
+func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error) {
 	if item == nil {
 		return nil, fmt.Errorf("config payload is required")
 	}
@@ -1339,21 +1555,43 @@ func (s *vmServer) saveConfig(item map[string]any) (map[string]any, error) {
 		return nil, errors.New("SSH provisioning cannot be saved")
 	}
 	id := strings.TrimSpace(asString(item, "id", ""))
+	if id == "global-default" {
+		return nil, errors.New("the global default configuration is read-only")
+	}
 	if id == "" {
 		id = fmt.Sprintf("saved-%d", time.Now().UnixNano())
+	}
+	items := s.loadSavedConfigs()
+	source := "saved"
+	createdAt := asString(item, "created_at", time.Now().UTC().Format(time.RFC3339))
+	for _, cfg := range items {
+		if cfg["id"] == id {
+			// Legacy browser imports may be replayed by another tab. Never
+			// overwrite an entry that has already been saved or promoted.
+			if item["import_only"] == true {
+				return cfg, nil
+			}
+			source = asString(cfg, "source", "saved")
+			createdAt = asString(cfg, "created_at", createdAt)
+			break
+		}
+	}
+	source = strings.ToLower(strings.TrimSpace(asString(item, "source", source)))
+	if source != "saved" && source != "template" && source != "recent" {
+		return nil, fmt.Errorf("invalid configuration source %q", source)
 	}
 	newItem := map[string]any{
 		"id":         id,
 		"name":       name,
 		"payload":    payload,
-		"created_at": asString(item, "created_at", time.Now().UTC().Format(time.RFC3339)),
+		"created_at": createdAt,
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
-		"source":     "saved",
+		"source":     source,
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	items := s.loadSavedConfigs()
+	// Legacy browser recents retain their original ordering when first imported.
+	if source == "recent" {
+		newItem["updated_at"] = asString(item, "updated_at", asString(newItem, "updated_at", ""))
+	}
 	updated := false
 	for i, cfg := range items {
 		if cfg["id"] == id {
@@ -1375,6 +1613,9 @@ func (s *vmServer) deleteConfig(id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return fmt.Errorf("id is required")
+	}
+	if id == "global-default" {
+		return errors.New("the global default configuration is read-only")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1414,9 +1655,40 @@ func (s *vmServer) defaultConfigs() []map[string]any {
 		})
 	}
 	for _, cfg := range s.loadSavedConfigs() {
-		configs = append(configs, cfg)
+		if cfg != nil {
+			configs = append(configs, cfg)
+		}
 	}
+	sort.SliceStable(configs, func(i, j int) bool {
+		return asString(configs[i], "updated_at", asString(configs[i], "created_at", "")) >
+			asString(configs[j], "updated_at", asString(configs[j], "created_at", ""))
+	})
 	return configs
+}
+
+// Both transports use the same catalog and persistence rules; clients never
+// infer a storage path from the socket (VMDir may be configured independently).
+func (s *vmServer) Configs() []map[string]any { return s.defaultConfigs() }
+
+func (s *vmServer) SaveConfig(item map[string]any) (map[string]any, error) {
+	return s.saveConfig(item)
+}
+
+func (s *vmServer) DeleteConfig(id string) error { return s.deleteConfig(id) }
+
+func (s *vmServer) PromoteConfig(id string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "global-default" {
+		return nil, errors.New("the global default configuration is read-only")
+	}
+	for _, cfg := range s.loadSavedConfigs() {
+		if cfg["id"] == id {
+			cfg["source"] = "template"
+			return s.saveConfigLocked(cfg)
+		}
+	}
+	return nil, fmt.Errorf("configuration %q not found", id)
 }
 
 func (s *vmServer) defaultStartPayload() map[string]any {

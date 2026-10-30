@@ -39,12 +39,17 @@ type Options struct {
 	MemMiB            int
 	NumCPU            int
 	TapName           string
+	MAC               string
+	Switch            bool
 	NATMode           bool
 	VhostNet          bool
+	NetworkInterfaces []virtio.NetworkConfig
 	VSOCKCID          uint64
 	VSOCKPort         uint32
-	ConsoleIn         io.Reader
-	ConsoleOut        io.Writer
+	// VSOCKSocket is the host Unix socket path for connections to VSOCKPort.
+	VSOCKSocket string
+	ConsoleIn   io.Reader
+	ConsoleOut  io.Writer
 	// OnBlockDevice transfers access to newly opened storage for caller cleanup.
 	OnBlockDevice func(*virtio.BlockDevice)
 }
@@ -115,7 +120,27 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		kernel = "bzImage"
 	}
 	cmdline := normalizeConsoleCmdline(opts.Cmdline, opts.SerialConsole)
-	if opts.NATMode {
+	if state == nil {
+		if port, present := cmdlineValue(cmdline, "ginit.vsock_port"); present {
+			parsed, err := strconv.ParseUint(port, 10, 32)
+			if err != nil || parsed == 0 {
+				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: invalid ginit.vsock_port %q (must be between 1 and 4294967295)", port)
+			}
+			if opts.VSOCKPort == 0 {
+				opts.VSOCKPort = uint32(parsed)
+			}
+			if uint32(parsed) != opts.VSOCKPort {
+				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: ginit.vsock_port=%s does not match vsock port %d", port, opts.VSOCKPort)
+			}
+		} else if opts.VSOCKPort != 0 {
+			cmdline += fmt.Sprintf(" ginit.vsock_port=%d", opts.VSOCKPort)
+		}
+	}
+	interfaces := opts.NetworkInterfaces
+	if interfaces == nil && (opts.NATMode || opts.TapName != "" || opts.VhostNet || opts.MAC != "" || opts.Switch) {
+		interfaces = []virtio.NetworkConfig{{Tap: opts.TapName, NAT: opts.NATMode, Vhost: opts.VhostNet, MAC: opts.MAC, Switch: opts.Switch}}
+	}
+	if hasNAT(interfaces) {
 		cmdline = ensureNATCmdline(cmdline)
 	}
 	if state != nil {
@@ -168,22 +193,23 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		SerialIn:  opts.ConsoleIn,
 		SerialOut: opts.ConsoleOut,
 		SnapshotConfig: vmm.SnapshotConfig{
-			UID:           opts.UID,
-			NetworkUID:    opts.NetworkUID,
-			MemSize:       memMiB << 20,
-			NumCPU:        numCPU,
-			FirmwarePath:  opts.FirmwarePath,
-			KernelPath:    snapshotKernel,
-			InitrdPath:    opts.InitrdPath,
-			ISOPath:       opts.ISOPath,
-			Cmdline:       cmdline,
-			TapName:       opts.TapName,
-			NATMode:       opts.NATMode,
-			VhostNet:      opts.VhostNet,
-			SerialConsole: opts.SerialConsole,
-			VSOCKCID:      opts.VSOCKCID,
-			VSOCKPort:     opts.VSOCKPort,
-			BlockSpecs:    append([]string(nil), opts.BlockSpecs...),
+			UID:               opts.UID,
+			NetworkUID:        opts.NetworkUID,
+			MemSize:           memMiB << 20,
+			NumCPU:            numCPU,
+			FirmwarePath:      opts.FirmwarePath,
+			KernelPath:        snapshotKernel,
+			InitrdPath:        opts.InitrdPath,
+			ISOPath:           opts.ISOPath,
+			Cmdline:           cmdline,
+			TapName:           opts.TapName,
+			NATMode:           opts.NATMode,
+			VhostNet:          opts.VhostNet,
+			NetworkInterfaces: cloneNetworkInterfaces(interfaces),
+			SerialConsole:     opts.SerialConsole,
+			VSOCKCID:          opts.VSOCKCID,
+			VSOCKPort:         opts.VSOCKPort,
+			BlockSpecs:        append([]string(nil), opts.BlockSpecs...),
 		},
 	}
 	if state != nil {
@@ -191,6 +217,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		cfg.SnapshotConfig = state.Config
 		cfg.SnapshotConfig.NetworkUID = opts.NetworkUID
 		cfg.SnapshotConfig.TapName = opts.TapName
+		cfg.SnapshotConfig.NetworkInterfaces = cloneNetworkInterfaces(interfaces)
 		cfg.SnapshotConfig.BlockSpecs = append([]string(nil), opts.BlockSpecs...)
 		cfg.SnapshotConfig.ISOPath = opts.ISOPath
 	} else if cfg.SnapshotConfig.NetworkUID == "" {
@@ -199,14 +226,16 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 	// Close private disk handles if a later device/backend fails to build.
 	success := false
 	defer func() {
-		if state != nil && !success {
+		if !success {
 			for _, device := range cfg.Devices {
 				switch device := device.(type) {
 				case *virtio.BlockDevice:
-					if storage, ok := device.Storage.(*virtio.FileStorage); ok {
+					if storage, ok := device.Storage.(*virtio.FileStorage); state != nil && ok {
 						_ = storage.File.Close()
 					}
 				case *virtio.NetDevice:
+					_ = device.Backend.Close()
+				case *virtio.VSockDevice:
 					_ = device.Backend.Close()
 				}
 			}
@@ -246,9 +275,14 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		}
 	}
 
-	netCfg, err := vmnet.AttachDevice(&cfg, cfg.SnapshotConfig.NetworkUID, opts.TapName, opts.NATMode, opts.VhostNet)
+	netCfg, err := vmnet.AttachDevices(&cfg, cfg.SnapshotConfig.NetworkUID, interfaces)
 	if err != nil {
 		return vmm.Config{}, vmnet.Config{}, err
+	}
+	if len(interfaces) > 0 {
+		cfg.SnapshotConfig.TapName = interfaces[0].Tap
+		cfg.SnapshotConfig.NATMode = interfaces[0].NAT
+		cfg.SnapshotConfig.VhostNet = interfaces[0].Vhost
 	}
 
 	if opts.VSOCKPort != 0 {
@@ -259,7 +293,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		if cid <= 2 {
 			return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: virtio-vsock guest CID must be > 2")
 		}
-		backend, err := virtio.OpenVSOCK(opts.VSOCKPort)
+		backend, err := virtio.OpenVSOCK(opts.VSOCKPort, opts.VSOCKSocket)
 		if err != nil {
 			return vmm.Config{}, vmnet.Config{}, err
 		}
@@ -288,6 +322,22 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 	return cfg, netCfg, nil
 }
 
+func hasNAT(interfaces []virtio.NetworkConfig) bool {
+	for _, nic := range interfaces {
+		if nic.NAT {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneNetworkInterfaces(interfaces []virtio.NetworkConfig) []virtio.NetworkConfig {
+	if interfaces == nil {
+		return nil
+	}
+	return append([]virtio.NetworkConfig{}, interfaces...)
+}
+
 func normalizeConsoleCmdline(cmdline string, serialConsole bool) string {
 	if cmdline == "" {
 		if serialConsole {
@@ -299,6 +349,20 @@ func normalizeConsoleCmdline(cmdline string, serialConsole bool) string {
 		return DefaultSerialConsoleCmdline
 	}
 	return cmdline
+}
+
+func hasCmdlineKey(cmdline, key string) bool {
+	_, found := cmdlineValue(cmdline, key)
+	return found
+}
+
+func cmdlineValue(cmdline, key string) (string, bool) {
+	for _, field := range strings.Fields(cmdline) {
+		if value, ok := strings.CutPrefix(field, key+"="); ok {
+			return value, true
+		}
+	}
+	return "", false
 }
 
 func readURL(s string) (body []byte, err error) {

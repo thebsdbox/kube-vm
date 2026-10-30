@@ -26,6 +26,7 @@ import (
 	"kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	"kube-vm/pkg/identity"
+	"kube-vm/virtio"
 	"kube-vm/vmconfig"
 	"kube-vm/vmm"
 )
@@ -66,9 +67,13 @@ var (
 	numCPU        int
 	snapshot      string
 	tapName       string
+	macAddress    string
+	switchEnabled bool
 	baseDisk      string
 	natMode       bool
 	vhostNet      bool
+	vsockPort     uint32
+	vsockCID      uint64
 	blkdev        flagStrings
 	cowblk        flagStrings
 )
@@ -106,10 +111,10 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newExamineCmd())
 	rootCmd.AddCommand(newStatusCmd())
 	rootCmd.AddCommand(newStartCmd())
-	rootCmd.AddCommand(newSwitchRegisterCmd())
 	rootCmd.AddCommand(newPauseCmd())
 	rootCmd.AddCommand(newResumeCmd())
 	rootCmd.AddCommand(newConsoleCmd())
+	rootCmd.AddCommand(newVSockCmd())
 	rootCmd.AddCommand(newSSHCmd())
 	rootCmd.AddCommand(newSSHKeyCmd())
 	rootCmd.AddCommand(newBuildDiskCmd())
@@ -194,42 +199,20 @@ func printSnapshotSummary(w io.Writer, path string, fileSize int64, snap *vmm.VM
 	}
 }
 
-func templateConfigPath(socketPath string) string {
-	if strings.TrimSpace(socketPath) == "" {
-		socketPath = defaultSocketPath()
-	}
-	return filepath.Join(filepath.Dir(socketPath), "saved-configs.json")
-}
-
 func loadSavedTemplates(socketPath string) ([]map[string]any, error) {
-	path := templateConfigPath(socketPath)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if len(data) == 0 {
-		return nil, nil
-	}
-	var out []map[string]any
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	resp, err := catalogRequest(socketPath, "configs-list", nil)
+	return resp.Configs, err
 }
 
-func writeSavedTemplates(socketPath string, templates []map[string]any) error {
-	path := templateConfigPath(socketPath)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(templates, "", "  ")
+func catalogRequest(socketPath, action string, payload map[string]any) (control.Response, error) {
+	resp, err := controlDial(socketPath, action, payload)
 	if err != nil {
-		return err
+		return resp, fmt.Errorf("daemon configuration catalog: %w", err)
 	}
-	return os.WriteFile(path, data, 0o644)
+	if !resp.OK {
+		return resp, fmt.Errorf("daemon configuration catalog: %s", resp.Error)
+	}
+	return resp, nil
 }
 
 func saveTemplate(socketPath, name string, payload map[string]any) (map[string]any, error) {
@@ -251,37 +234,20 @@ func saveTemplate(socketPath, name string, payload map[string]any) (map[string]a
 	if err != nil {
 		return nil, err
 	}
-	if templates == nil {
-		templates = []map[string]any{}
-	}
-	updatedAt := time.Now().UTC().Format(time.RFC3339)
 	newItem := map[string]any{
-		"id":         fmt.Sprintf("template-%d", time.Now().UnixNano()),
-		"name":       name,
-		"payload":    payload,
-		"source":     "saved",
-		"created_at": updatedAt,
-		"updated_at": updatedAt,
+		"name":    name,
+		"payload": payload,
+		"source":  "template",
 	}
-	for i, item := range templates {
-		if !strings.EqualFold(strings.TrimSpace(fmt.Sprint(item["name"])), name) {
+	for _, item := range templates {
+		if item["source"] == "global" || !strings.EqualFold(strings.TrimSpace(fmt.Sprint(item["name"])), name) {
 			continue
 		}
 		newItem["id"] = item["id"]
-		if newItem["id"] == nil {
-			newItem["id"] = fmt.Sprintf("template-%d", time.Now().UnixNano())
-		}
-		templates[i] = newItem
-		if err := writeSavedTemplates(socketPath, templates); err != nil {
-			return nil, err
-		}
-		return newItem, nil
+		break
 	}
-	templates = append(templates, newItem)
-	if err := writeSavedTemplates(socketPath, templates); err != nil {
-		return nil, err
-	}
-	return newItem, nil
+	resp, err := catalogRequest(socketPath, "config-save", newItem)
+	return resp.Config, err
 }
 
 func deleteTemplate(socketPath, name string) error {
@@ -293,13 +259,29 @@ func deleteTemplate(socketPath, name string) error {
 	if err != nil {
 		return err
 	}
-	filtered := make([]map[string]any, 0, len(templates))
 	for _, item := range templates {
-		if !strings.EqualFold(strings.TrimSpace(fmt.Sprint(item["name"])), name) {
-			filtered = append(filtered, item)
+		if fmt.Sprint(item["id"]) == name || strings.EqualFold(strings.TrimSpace(fmt.Sprint(item["name"])), name) {
+			_, err := catalogRequest(socketPath, "config-delete", map[string]any{"id": item["id"]})
+			return err
 		}
 	}
-	return writeSavedTemplates(socketPath, filtered)
+	return fmt.Errorf("configuration %q not found", name)
+}
+
+func validateMACFlag() error {
+	if switchEnabled && (tapName == "" || natMode || macAddress == "") {
+		return fmt.Errorf("--switch requires --tap and --mac without --nat")
+	}
+	if macAddress == "" {
+		return nil
+	}
+	if _, err := virtio.ParseMAC(macAddress); err != nil {
+		return err
+	}
+	if tapName == "" && !natMode {
+		return fmt.Errorf("--mac requires --tap or --nat")
+	}
+	return nil
 }
 
 func templatePayloadFromFlags() (map[string]any, error) {
@@ -318,8 +300,12 @@ func templatePayloadFromFlags() (map[string]any, error) {
 		"mem":            memSize,
 		"cpu":            numCPU,
 		"tap":            tapName,
+		"mac":            macAddress,
+		"switch":         switchEnabled,
 		"nat":            natMode,
 		"vhost":          vhostNet,
+		"vsock":          vsockPort,
+		"vsock-cid":      vsockCID,
 	}
 	if strings.TrimSpace(baseDisk) != "" {
 		payload["base_disk"] = baseDisk
@@ -377,6 +363,7 @@ func newTemplateCmd() *cobra.Command {
 	cmd.AddCommand(newTemplateListCmd())
 	cmd.AddCommand(newTemplateSaveCmd())
 	cmd.AddCommand(newTemplateDeleteCmd())
+	cmd.AddCommand(newTemplatePromoteCmd())
 	cmd.AddCommand(newTemplateStartCmd())
 	return cmd
 }
@@ -384,7 +371,7 @@ func newTemplateCmd() *cobra.Command {
 func newTemplateListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List saved VM templates",
+		Short: "List the daemon configuration catalog (same entries as the web UI)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			templates, err := listTemplates(socketPath)
@@ -395,10 +382,10 @@ func newTemplateListCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), "no saved templates")
 				return nil
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "NAME\tID\tSUMMARY")
+			fmt.Fprintln(cmd.OutOrStdout(), "NAME\tTYPE\tID\tSUMMARY")
 			for _, item := range templates {
 				name := strings.TrimSpace(fmt.Sprint(item["name"]))
-				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", name, fmt.Sprint(item["id"]), templateSummary(item["payload"]))
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", name, item["source"], fmt.Sprint(item["id"]), templateSummary(item["payload"]))
 			}
 			return nil
 		},
@@ -412,6 +399,9 @@ func newTemplateSaveCmd() *cobra.Command {
 		Short: "Save the current VM configuration as a template",
 		Args:  cobra.ExactArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateMACFlag(); err != nil {
+				return err
+			}
 			if natMode && tapName != "" {
 				return fmt.Errorf("-nat and -tap are mutually exclusive")
 			}
@@ -447,9 +437,13 @@ func newTemplateSaveCmd() *cobra.Command {
 	cmd.Flags().IntVar(&numCPU, "cpu", 1, "set the number of VCPUs")
 	cmd.Flags().StringVar(&snapshot, "snapshot", "", "path to a snapshot to restore before starting the VM")
 	cmd.Flags().StringVar(&tapName, "tap", "", "attach a virtio-net device backed by TAP (optional name)")
+	cmd.Flags().StringVar(&macAddress, "mac", "", "optional guest virtio-net MAC address (requires --tap or --nat)")
+	cmd.Flags().BoolVar(&switchEnabled, "switch", false, "register the TAP and guest MAC with kube-vm-switch before running the VM")
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
+	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock proxy port (0 disables unless ginit.vsock_port is set in --cmdline)")
+	cmd.Flags().Uint64Var(&vsockCID, "vsock-cid", 0, "guest vsock CID (default 3 when enabled)")
 	cmd.Flags().Var(&blkdev, "block", "add a block device (multiple OK), append :ro for read-only")
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
 	return cmd
@@ -469,6 +463,32 @@ func newTemplateDeleteCmd() *cobra.Command {
 		},
 	}
 	return cmd
+}
+
+func newTemplatePromoteCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "promote <name-or-id>",
+		Short: "Turn a saved or recent configuration into a template",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			items, err := listTemplates(socketPath)
+			if err != nil {
+				return err
+			}
+			for _, item := range items {
+				if fmt.Sprint(item["id"]) != args[0] && !strings.EqualFold(fmt.Sprint(item["name"]), args[0]) {
+					continue
+				}
+				resp, err := catalogRequest(socketPath, "config-promote", map[string]any{"id": item["id"]})
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "promoted template %s id=%s\n", resp.Config["name"], resp.Config["id"])
+				return nil
+			}
+			return fmt.Errorf("configuration %q not found", args[0])
+		},
+	}
 }
 
 func newTemplateStartCmd() *cobra.Command {
@@ -494,10 +514,11 @@ func newTemplateStartCmd() *cobra.Command {
 				return fmt.Errorf("template %q not found", args[0])
 			}
 			if uid != "" {
-				payload = map[string]any{}
+				copyPayload := map[string]any{}
 				for k, v := range payload {
-					payload[k] = v
+					copyPayload[k] = v
 				}
+				payload = copyPayload
 				payload["uid"] = uid
 			}
 			resp, err := controlDial(socketPath, "start", payload)
@@ -587,7 +608,7 @@ func newListCmd() *cobra.Command {
 					uptime = 0
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", vm.UID, vm.State, ip,
-					(time.Duration(uptime)*time.Second).String(), baseDisk)
+					(time.Duration(uptime) * time.Second).String(), baseDisk)
 			}
 			return w.Flush()
 		},
@@ -653,6 +674,8 @@ func printVMDetails(w io.Writer, vm control.VMDetails) {
 	fmt.Fprintf(w, "tap=%s\n", vm.Tap)
 	fmt.Fprintf(w, "nat=%t\n", vm.NAT)
 	fmt.Fprintf(w, "vhost_net=%t\n", vm.VhostNet)
+	fmt.Fprintf(w, "vsock_cid=%d\n", vm.VSOCKCID)
+	fmt.Fprintf(w, "vsock_port=%d\n", vm.VSOCKPort)
 	fmt.Fprintf(w, "nat_subnet=%s\n", vm.NATSubnet)
 	fmt.Fprintf(w, "nat_gateway=%s\n", vm.NATGateway)
 	fmt.Fprintf(w, "nat_guest_ip=%s\n", vm.NATGuestIP)
@@ -710,6 +733,9 @@ func newStartCmd() *cobra.Command {
 		Short:   "Start a VM",
 		Args:    cobra.MaximumNArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := validateMACFlag(); err != nil {
+				return err
+			}
 			if err := vmconfig.ValidateIOUringOptions(ioUring, ioUringQueueDepth); err != nil {
 				return err
 			}
@@ -743,8 +769,12 @@ func newStartCmd() *cobra.Command {
 				"mem":                  memSize,
 				"cpu":                  numCPU,
 				"tap":                  tapName,
+				"mac":                  macAddress,
+				"switch":               switchEnabled,
 				"nat":                  natMode,
 				"vhost":                vhostNet,
+				"vsock":                vsockPort,
+				"vsock-cid":            vsockCID,
 				"io_uring_block":       ioUring,
 				"io_uring_queue_depth": ioUringQueueDepth,
 			}
@@ -802,9 +832,13 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&snapshot, "snapshot", "", "path to a snapshot to restore before starting the VM")
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "start VM and return without attaching console")
 	cmd.Flags().StringVar(&tapName, "tap", "", "attach a virtio-net device backed by TAP (optional name)")
+	cmd.Flags().StringVar(&macAddress, "mac", "", "optional guest virtio-net MAC address (requires --tap or --nat)")
+	cmd.Flags().BoolVar(&switchEnabled, "switch", false, "register the TAP and guest MAC with kube-vm-switch before running the VM")
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
+	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock proxy port (also inferred from ginit.vsock_port in --cmdline)")
+	cmd.Flags().Uint64Var(&vsockCID, "vsock-cid", 0, "guest vsock CID (default 3 when --vsock is set)")
 	cmd.Flags().Var(&blkdev, "block", "add a block device (multiple OK), append :ro for read-only")
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
 	provisioning.register(cmd)
@@ -1070,7 +1104,6 @@ func main() {
 		os.Exit(1)
 	}
 }
-
 
 func resolveSSHTarget(socketPath, target, user string) (string, error) {
 	host, _, err := resolveSSHConnection(socketPath, target)
@@ -1413,7 +1446,7 @@ func defaultSocketPath() string {
 	if s := os.Getenv("KUBEVM_SOCKET"); s != "" {
 		return s
 	}
-	return "/tmp/kube-vm/kube-vm.sock"
+	return protocol.DefaultControlSocket
 }
 
 // flagStrings is a flag.Value that collects strings.

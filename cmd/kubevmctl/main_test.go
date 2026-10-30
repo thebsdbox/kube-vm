@@ -1,24 +1,33 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"kube-vm/control"
+	"kube-vm/kubevm"
+	"kube-vm/vmconfig"
 )
 
 func TestTemplateConfigRoundTrip(t *testing.T) {
-	socketPath := filepath.Join(t.TempDir(), "kube-vm.sock")
+	socketPath := startCatalogDaemon(t)
 	payload := map[string]any{"mem": 2048, "cpu": 2, "kernel": "bzImage", "tap": "tap0"}
 
 	stored, err := saveTemplate(socketPath, "ubuntu-k8s", payload)
@@ -28,13 +37,16 @@ func TestTemplateConfigRoundTrip(t *testing.T) {
 	if stored["name"] != "ubuntu-k8s" {
 		t.Fatalf("stored name = %q, want %q", stored["name"], "ubuntu-k8s")
 	}
+	if stored["source"] != "template" {
+		t.Fatalf("stored source = %v, want template", stored["source"])
+	}
 
 	templates, err := listTemplates(socketPath)
 	if err != nil {
 		t.Fatalf("listTemplates returned error: %v", err)
 	}
-	if len(templates) != 1 {
-		t.Fatalf("len(templates) = %d, want 1", len(templates))
+	if len(templates) != 2 {
+		t.Fatalf("len(templates) = %d, want template and global default", len(templates))
 	}
 	if templates[0]["name"] != "ubuntu-k8s" {
 		t.Fatalf("template[0].name = %q, want %q", templates[0]["name"], "ubuntu-k8s")
@@ -45,8 +57,206 @@ func TestTemplateConfigRoundTrip(t *testing.T) {
 	}
 	if templates, err = listTemplates(socketPath); err != nil {
 		t.Fatalf("listTemplates after delete returned error: %v", err)
-	} else if len(templates) != 0 {
-		t.Fatalf("len(templates) after delete = %d, want 0", len(templates))
+	} else if len(templates) != 1 || templates[0]["source"] != "global" {
+		t.Fatalf("catalog after delete = %v, want only global default", templates)
+	}
+}
+
+func startCatalogDaemon(t *testing.T) string {
+	socket, _ := startCatalogDaemonWithWeb(t, false)
+	return socket
+}
+
+func startCatalogDaemonWithWeb(t *testing.T, web bool) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	opts := kubevm.DefaultOptions()
+	opts.ServerMode = true
+	opts.SocketPath = filepath.Join(root, "control.sock")
+	opts.VMDir = filepath.Join(root, "data", "vms")
+	opts.ImageDir = filepath.Join(root, "data", "images")
+	opts.SnapshotDir = filepath.Join(root, "data", "snapshots")
+	url := ""
+	if web {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.WebPort = listener.Addr().(*net.TCPAddr).Port
+		_ = listener.Close()
+		url = fmt.Sprintf("http://127.0.0.1:%d/api/v1/configs/global", opts.WebPort)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- kubevm.Run(ctx, opts) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("daemon: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("daemon did not stop")
+		}
+		_ = vmconfig.ConfigureStorage("", "", "")
+	})
+	deadline := time.After(3 * time.Second)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if resp, err := control.Dial(opts.SocketPath, "configs-list", nil); err == nil && resp.OK {
+			if !web {
+				return opts.SocketPath, url
+			}
+			client := &http.Client{Timeout: time.Second}
+			if response, err := client.Get(url); err == nil {
+				_ = response.Body.Close()
+				if response.StatusCode == http.StatusOK {
+					return opts.SocketPath, url
+				}
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("daemon socket did not become ready")
+		case <-tick.C:
+		}
+	}
+}
+
+func TestTemplateCatalogMatchesWebUIAndPromotesSavedConfig(t *testing.T) {
+	socket, url := startCatalogDaemonWithWeb(t, true)
+	client := &http.Client{Timeout: 2 * time.Second}
+	for _, source := range []string{"saved", "template", "recent"} {
+		data, _ := json.Marshal(map[string]any{
+			"id": source + "-id", "name": source + "-config", "source": source,
+			"payload": map[string]any{"kernel": "test-kernel", "mem": "2048", "cpu": "2"},
+		})
+		resp, err := client.Post(url, "application/json", bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("save %s: HTTP %d", source, resp.StatusCode)
+		}
+	}
+	assertParity := func() []map[string]any {
+		t.Helper()
+		resp, err := client.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var body struct {
+			Configs []map[string]any `json:"configs"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		items, err := listTemplates(socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(items, body.Configs) {
+			t.Fatalf("CLI catalog = %#v; web catalog = %#v", items, body.Configs)
+		}
+		return items
+	}
+	before := assertParity()
+	if len(before) != 4 {
+		t.Fatalf("catalog has %d records, want saved/template/recent/global", len(before))
+	}
+	var saved map[string]any
+	for _, item := range before {
+		if item["id"] == "saved-id" {
+			saved = item
+		}
+	}
+	resp, err := catalogRequest(socket, "config-promote", map[string]any{"id": "saved-id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Config["source"] != "template" || resp.Config["id"] != saved["id"] || resp.Config["created_at"] != saved["created_at"] || !reflect.DeepEqual(resp.Config["payload"], saved["payload"]) {
+		t.Fatalf("promotion changed identity/payload or lost source: %#v", resp.Config)
+	}
+	assertParity()
+	// The GUI promotes by ID only, and replayed local-history imports must not
+	// downgrade that template or replace its current boot settings.
+	promoteURL := strings.TrimSuffix(url, "/global") + "/promote"
+	httpResponse, err := client.Post(promoteURL, "application/json", strings.NewReader(`{"id":"recent-id"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = httpResponse.Body.Close()
+	if httpResponse.StatusCode != http.StatusOK {
+		t.Fatalf("GUI promotion: HTTP %d", httpResponse.StatusCode)
+	}
+	httpResponse, err = client.Post(url, "application/json", strings.NewReader(`{"id":"recent-id","name":"stale","source":"recent","import_only":true,"payload":{"kernel":"stale-kernel"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = httpResponse.Body.Close()
+	if httpResponse.StatusCode != http.StatusOK {
+		t.Fatalf("replayed migration: HTTP %d", httpResponse.StatusCode)
+	}
+	for _, item := range assertParity() {
+		if item["id"] == "recent-id" && (item["source"] != "template" || item["payload"].(map[string]any)["kernel"] != "test-kernel") {
+			t.Fatalf("migration overwrote promoted template: %#v", item)
+		}
+	}
+	oldSocket := socketPath
+	socketPath = socket
+	t.Cleanup(func() { socketPath = oldSocket })
+	cmd := newTemplateListCmd()
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"saved-config", "template-config", "recent-config", "Global Default"} {
+		if !strings.Contains(output.String(), name) {
+			t.Errorf("CLI omitted %q: %s", name, output.String())
+		}
+	}
+	if !strings.Contains(output.String(), "TYPE") {
+		t.Errorf("CLI must display source types: %s", output.String())
+	}
+	if _, err := catalogRequest(socket, "config-delete", map[string]any{"id": "global-default"}); err == nil {
+		t.Fatal("deleted global default")
+	}
+	if err := deleteTemplate(socket, "recent-config"); err != nil {
+		t.Fatal(err)
+	}
+	if got := assertParity(); len(got) != 3 {
+		t.Fatalf("catalog after delete = %#v", got)
+	}
+}
+
+func TestTemplateStartPreservesBootSettingsWithUIDOverride(t *testing.T) {
+	socket := startCatalogDaemon(t)
+	if _, err := saveTemplate(socket, "boot", map[string]any{"kernel": "test-kernel", "mem": 2048, "cpu": 2}); err != nil {
+		t.Fatal(err)
+	}
+	oldDial, oldSocket, oldUID, oldDetach := controlDial, socketPath, uid, detach
+	t.Cleanup(func() { controlDial, socketPath, uid, detach = oldDial, oldSocket, oldUID, oldDetach })
+	var started map[string]any
+	controlDial = func(path, action string, payload map[string]any) (control.Response, error) {
+		if action == "start" {
+			started = payload
+			return control.Response{OK: true, UID: "new-vm"}, nil
+		}
+		return control.Dial(path, action, payload)
+	}
+	socketPath = socket
+	cmd := newTemplateStartCmd()
+	cmd.SetArgs([]string{"boot", "--uid", "new-vm", "--detach"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if started["uid"] != "new-vm" || started["kernel"] != "test-kernel" || started["mem"] != float64(2048) || started["cpu"] != float64(2) {
+		t.Fatalf("start payload = %#v", started)
 	}
 }
 

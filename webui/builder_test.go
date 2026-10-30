@@ -131,6 +131,7 @@ func TestBuilderNavigationSavesCurrentToken(t *testing.T) {
 		t.Fatal("missing builder navigation")
 	}
 	section := strings.Replace(frontendHTML[start:end], "__BUILDER_ENABLED__", "true", 1)
+	section = strings.Replace(section, "__SWITCH_ENABLED__", "false", 1)
 	source := `
 const assert=require("node:assert/strict"),handlers={},saved={};
 const tokenEl={value:"",addEventListener:(event,fn)=>handlers[event]=fn};

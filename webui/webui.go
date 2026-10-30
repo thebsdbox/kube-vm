@@ -17,14 +17,13 @@ import (
 
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm/control"
-	"kube-vm/switchclient"
 )
 
 // Service provides the VM operations used by the web UI.
 type Service struct {
 	TLSCert, TLSKey     string
 	BuilderSocket       string
-	RegisterSwitch      func(uid, mac string) (switchclient.Port, error)
+	SwitchEnabled       bool
 	Start               func(uid string, payload map[string]any) (string, error)
 	Stop                func(uid string) error
 	Pause               func(uid string) error
@@ -40,6 +39,7 @@ type Service struct {
 	BaseDisks           func() []string
 	BaseDisksWithError  func() ([]string, error)
 	SaveConfig          func(item map[string]any) (map[string]any, error)
+	PromoteConfig       func(id string) (map[string]any, error)
 	DeleteConfig        func(id string) error
 	ConsoleSocket       func(uid string) (string, error)
 	GuestIP             func(uid string) (string, error)
@@ -73,6 +73,20 @@ func Serve(ctx context.Context, addr string, svc Service, token string) error {
 	return nil
 }
 
+func switchRequested(payload map[string]any) bool {
+	if selected, _ := payload["switch"].(bool); selected {
+		return true
+	}
+	if nics, ok := payload["nics"].([]any); ok {
+		for _, raw := range nics {
+			if nic, ok := raw.(map[string]any); ok && nic["switch"] == true {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	mux := http.NewServeMux()
 	ports := newPortSessions(svc.GuestIP)
@@ -87,8 +101,9 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
 		html := strings.Replace(frontendHTML, "__BUILDER_ENABLED__", strconv.FormatBool(builderEnabled(svc.BuilderSocket, token)), 1)
-		_, _ = io.WriteString(w, strings.Replace(html, "__SWITCH_ENABLED__", strconv.FormatBool(svc.RegisterSwitch != nil && token != ""), 1))
+		_, _ = io.WriteString(w, strings.Replace(html, "__SWITCH_ENABLED__", strconv.FormatBool(svc.SwitchEnabled && token != ""), 1))
 	})
 	mux.HandleFunc("/console", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/console" {
@@ -221,6 +236,41 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 	}))
 
+	mux.HandleFunc("/api/v1/configs/promote", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			return
+		}
+		if svc.PromoteConfig == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "config promotion is not available"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var item struct {
+			ID string `json:"id"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		if err := decoder.Decode(&item); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON config promotion"})
+			return
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON config promotion"})
+			return
+		}
+		id := strings.TrimSpace(item.ID)
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "id is required"})
+			return
+		}
+		cfg, err := svc.PromoteConfig(id)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": cfg})
+	}))
+
 	mux.HandleFunc("/api/v1/vms/start", api(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			fmt.Fprintf(os.Stderr, "kube-vm: webui: /api/v1/vms/start rejected method=%s from %s\n", r.Method, r.RemoteAddr)
@@ -236,6 +286,10 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		if len(payload) == 0 && svc.DefaultStartPayload != nil {
 			payload = svc.DefaultStartPayload()
 		}
+		if (!svc.SwitchEnabled || token == "") && switchRequested(payload) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "switch registration requires a configured switch socket and web token"})
+			return
+		}
 		fmt.Fprintf(os.Stderr, "kube-vm: webui: start request remote=%s uid=%q\n", r.RemoteAddr, uid)
 		started, err := svc.Start(uid, payload)
 		if err != nil {
@@ -245,38 +299,6 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 		fmt.Fprintf(os.Stderr, "kube-vm: webui: start accepted remote=%s uid=%q started=%q\n", r.RemoteAddr, uid, started)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": started})
-	}))
-
-	mux.HandleFunc("/api/v1/vms/switch/register", api(func(w http.ResponseWriter, r *http.Request) {
-		if token == "" {
-			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "switch registration requires a configured web token"})
-			return
-		}
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
-			return
-		}
-		if svc.RegisterSwitch == nil {
-			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "switch registration is not available"})
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		var input struct {
-			UID string `json:"uid"`
-			MAC string `json:"mac"`
-		}
-		if err := decoder.Decode(&input); err != nil || decoder.Decode(new(any)) != io.EOF || input.UID == "" || input.MAC == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "expected a single JSON object with uid and guest mac"})
-			return
-		}
-		port, err := svc.RegisterSwitch(input.UID, input.MAC)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "port": port})
 	}))
 
 	mux.HandleFunc("/api/v1/vms/stop", api(func(w http.ResponseWriter, r *http.Request) {

@@ -645,9 +645,11 @@ func TestPausedRAMCloseSignalsShutdownBeforeWakingCPU(t *testing.T) {
 
 func TestPausedRAMRejectsActualVSockBeforeChangingState(t *testing.T) {
 	m := ramTestVM(t)
-	backend, peer := net.Pipe()
-	defer peer.Close()
-	var err error
+	backend, err := virtio.OpenVSOCK(1024, filepath.Join(t.TempDir(), "vm.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
 	m.mmio, err = mmio.NewBus([]virtio.DeviceConfig{
 		virtio.VSockDevice{GuestCID: 3, Backend: backend},
 	}, mmio.Config{MemAt: m.memoryAt})

@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Provision guest files &amp; SSH | kube-vm guides</title>
+    <meta name="description" content="Add files to fresh CoW overlays, authorize an existing SSH account, or provision offline." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / guides</span></a>
+    <div><a href="index.html#guides">All guides</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">05 / Practical guide</p>
+        <h1>Provision guest files &amp; SSH</h1>
+        <p>Add files to fresh CoW overlays, authorize an existing SSH account, or provision offline.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Practical guides">
+            <h2>Get started &amp; use</h2>
+            <ol>
+                <li><a href="howto-install.html">Install &amp; build</a></li>
+<li><a href="howto-configuration.html">Configure the services</a></li>
+<li><a href="howto-images.html">Build &amp; sign images</a></li>
+<li><a href="howto-running.html">Run &amp; control VMs</a></li>
+<li><a href="howto-provisioning.html" aria-current="page">Provision guest files &amp; SSH</a></li>
+<li><a href="howto-lifecycle.html">Pause &amp; checkpoint</a></li>
+<li><a href="howto-storage.html">Storage &amp; boot options</a></li>
+<li><a href="howto-networking.html">Network VMs</a></li>
+<li><a href="howto-web-api.html">Web UI &amp; API</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article howto">
+
+
+<h2 id="provision-files-when-starting-a-vm">Provision files when starting a VM</h2>
+<p><code>start</code> accepts the same file, directory, ownership, and permission options as
+<code>provision-disk</code>. The CLI reads files on the <strong>client</strong>, sends their contents to
+the daemon, and the daemon creates and syncs a private overlay before boot:</p>
+<pre><code class="language-sh">./bin/kube-vmctl start --detach --kernel ./bzImage \
+  --base-disk ubuntu.ext4 \
+  --directory /root/.ssh \
+  --file ./authorized_keys=/root/.ssh/authorized_keys \
+  --owner-uid 0 --owner-gid 0 \
+  --file-mode 0600 --directory-mode 0700
+</code></pre>
+<p>Select a managed <code>--base-disk</code> or supply a single <code>--cow-block BASE=NEW_OVERLAY</code>.
+The overlay must not already exist; existing guest files are never replaced.
+Provisioning is not supported with snapshot restores. If provisioning or VM
+setup fails before the start request succeeds, the newly provisioned overlay is
+removed. After a successful start request, the overlay remains persistent even
+if the guest later stops or fails.</p>
+<p>The web launch form also supports adding files from your browser and directory
+entries with guest paths, permissions, and UID/GID. Select a base disk or supply
+the CoW base/new overlay fields. Provisioning contents are one-shot: they are
+not saved in templates or recent configurations and must be supplied again for
+another launch. Start requests allow up to 128 entries and 4 MiB of file contents.
+Use a trusted connection to the web API (HTTPS when accessed remotely);
+base64 transport encoding is not encryption.</p>
+<p>For API clients, include a <code>provision</code> array in the start payload. Each entry
+accepts <code>path</code>, base64-encoded <code>data</code>, octal string <code>mode</code>, numeric <code>uid</code>/<code>gid</code>,
+and boolean <code>directory</code>. File/directory permissions default to <code>0600</code>/<code>0700</code>
+and ownership defaults to <code>0:0</code>. The API never interprets entry paths as host
+source files.</p>
+<p>All ext4 safeguards and plaintext-overlay warnings below also apply to startup
+provisioning.</p>
+<h3 id="automatic-ssh-access">Automatic SSH access</h3>
+<p>Opt in at launch to authorize the VM's generated SSH key for an <strong>existing
+guest account</strong>:</p>
+<pre><code class="language-sh">./bin/kube-vmctl start --detach --nat --kernel ./bzImage --base-disk ubuntu.ext4 \
+  --ssh-access --ssh-user ubuntu
+./bin/kube-vmctl ssh &lt;vm-uid&gt;
+</code></pre>
+<p>Alternatively, select the account by its home directory with
+<code>--ssh-access --ssh-home /home/ubuntu</code>. If neither target is supplied, the CLI
+asks for a guest username or absolute home directory on the terminal; scripts
+must supply one explicitly. These are guest account details, not host users.
+The web launch form has the same unchecked SSH-access opt-in and target fields.</p>
+<p>The account's UID, GID, and home are resolved from the image's <code>/etc/passwd</code>.
+Only the <strong>public key</strong> is installed in the CoW layer's
+<code>HOME/.ssh/authorized_keys</code>; existing authorized keys are retained. The home and
+<code>.ssh</code> directories are owned by that account with mode <code>0700</code>, and
+<code>authorized_keys</code> has mode <code>0600</code>. The private key stays in the daemon's existing
+per-VM key storage and is selected automatically by <code>ssh &lt;vm-uid&gt;</code>, along with
+the provisioned username. <code>ssh --user</code> and <code>--identity-file</code> override those
+defaults. You can also retrieve the key explicitly using <code>ssh-key &lt;vm-uid&gt;</code>.
+Direct IP connections continue using the normal local SSH credentials.</p>
+<p>This does not create guest accounts, install/start an SSH server, unlock
+accounts, or change SSH server policy; prepare those in the base image.
+Use a fresh CoW overlay and a normal boot, not a snapshot restore. Unsafe
+symlinks, hard-linked authorization files, conflicting file entries, and
+unsupported ext4 metadata are rejected. The SSH opt-in is one-shot and is not
+saved in templates or recent configurations. VM-managed keys are not restored
+from checkpoints; retain an explicit identity for later use if needed.</p>
+<h3 id="offline-disk-provisioning">Offline disk provisioning</h3>
+<p>Copy local configuration or credentials into a <strong>new</strong> copy-on-write overlay
+without mounting the guest filesystem or contacting the daemon:</p>
+<pre><code class="language-sh">./bin/kube-vmctl provision-disk \
+  --base ./base.ext4 --overlay ./vm1.overlay \
+  --directory /root/.ssh \
+  --file ./authorized_keys=/root/.ssh/authorized_keys \
+  --owner-uid 0 --owner-gid 0 \
+  --file-mode 0600 --directory-mode 0700
+
+./bin/kube-vmctl start --detach --kernel ./bzImage --initrd ./initrd.cpio.gz \
+  --cow-block ./base.ext4=./vm1.overlay
+</code></pre>
+<p>Repeat <code>--file HOST=GUEST</code> and <code>--directory GUEST</code> as needed; at least one entry
+is required. Host sources must be regular files without symlink traversal.
+Directories are applied before files; existing guest files are never replaced.
+Injection is create-only: choose new guest file paths. Explicit directories may
+already exist and receive the requested permissions and ownership.
+Guest paths must be absolute and canonical, cannot be <code>/</code>, cannot contain <code>.</code>
+or <code>..</code> components, and must not traverse symlinks.
+Missing parent directories are created with mode <code>0700</code> and
+the supplied ownership; existing parent permissions are preserved unless
+explicitly requested with <code>--directory</code>. Modes are octal permission strings
+(defaults: files <code>0600</code>, directories <code>0700</code>); ownership defaults to UID/GID <code>0</code>.
+On success, the command prints only the overlay path.</p>
+<p>Use only <strong>trusted, clean, unmounted raw ext4 bases</strong>, with no partition table.
+Only the supported ext4 feature allowlist is accepted; unsupported filesystem
+features are rejected rather than modified. Adding entries directly to indexed
+(htree), immutable, append-only, preallocated, or sparse directories is not
+supported. Modifying directories with extended attributes (including ACLs and
+SELinux labels) is rejected to avoid losing metadata.
+Allocations are limited to already-initialized block-group bitmaps; provisioning
+fails safely if it needs an uninitialized group.
+The base is opened read-only and remains unchanged. The overlay must not already
+exist and is created with host mode <code>0600</code>. Its host parent directory must
+already exist; the command does not create host directories.
+Never provision or edit disks used by
+a running VM; this is not a live-editing tool.</p>
+<p><strong>Security warning:</strong> overlays are plaintext, append-only storage, not encrypted
+secret stores. Credentials and previous versions of written data can remain
+recoverable in the overlay even after guest deletion or replacement. Protect
+both images and overlays, and dispose of sensitive overlays securely.</p>
+<p>Start-time flags accepted by <code>kube-vmctl</code>:</p>
+<ul>
+<li><code>-uid</code> fixed VM UID (optional)</li>
+<li><code>-firmware</code></li>
+<li><code>-kernel</code></li>
+<li><code>-initrd</code></li>
+<li><code>-iso</code></li>
+<li><code>-cmdline</code></li>
+<li><code>-mem</code></li>
+<li><code>-cpu</code></li>
+<li><code>-tap</code></li>
+<li><code>-nat</code> (Linux only, mutually exclusive with <code>-tap</code>)</li>
+<li><code>-vhost-net</code> (requires <code>-tap</code>; currently rejected)</li>
+<li><code>-block</code> (repeatable, supports <code>:ro</code>)</li>
+<li><code>--cow-block BASE=OVERLAY</code> (repeatable; adds a writable <code>cow:</code> block device)</li>
+<li><code>-detach</code></li>
+</ul>
+<p>Environment:</p>
+<ul>
+<li><code>KUBEVM_SOCKET</code>: default socket path for <code>kube-vmctl</code></li>
+</ul>
+<p>SSH:</p>
+<ul>
+<li><code>kube-vmctl ssh &lt;uid-or-ip&gt;</code> resolves a VM UID via <code>examine</code> and uses the guest NAT IP</li>
+<li>use <code>-l/--user</code> to select the SSH username and <code>-p/--port</code> to override port <code>22</code></li>
+<li>use <code>--insecure-ignore-host-key</code> or <code>KUBEVM_SSH_IGNORE_HOST_KEY=1</code> to skip SSH host key verification entirely</li>
+<li>if no remote command is provided, <code>kube-vmctl ssh</code> opens an interactive shell with a PTY when run from a terminal</li>
+<li>pass a remote command after <code>--</code> to run commands or pipe a script over standard input</li>
+<li>SSH auth tries agent and local keys first, then falls back to <code>KUBEVM_SSH_PASSWORD</code> or an interactive <code>/dev/tty</code> password prompt</li>
+<li>unknown host keys are confirmed on first connect and written to <code>~/.ssh/known_hosts</code>; set <code>KUBEVM_SSH_ACCEPT_NEW_HOSTS=1</code> for non-interactive acceptance</li>
+</ul>
+            <nav class="next-page" aria-label="Guide navigation">
+                <a href="index.html#guides">← All guides</a><a href="howto-lifecycle.html">Next: Pause &amp; checkpoint →</a>
+            </nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Practical guides · Linux + KVM + Go</footer>
+</body>
+</html>

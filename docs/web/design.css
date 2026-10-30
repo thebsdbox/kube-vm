@@ -67,6 +67,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .guide-toc a[aria-current="page"] { background: #146356; color: white; }
 .guide-article { min-width: 0; }
 .guide-article section { margin-bottom: 1.4rem; padding: clamp(1rem, 3vw, 1.8rem); background: #ffffffdc; border: 1px solid var(--line); border-radius: var(--radius); }
+.guide-article.howto { padding: clamp(1rem, 3vw, 1.8rem); background: #ffffffdc; border: 1px solid var(--line); border-radius: var(--radius); }
 .guide-article h2 { font-size: 1.45rem; line-height: 1.2; color: #0f3f31; margin: 0 0 1rem; letter-spacing: -.025em; }
 .guide-article h3 { font-size: 1.05rem; color: #114738; margin: 1.4rem 0 .35rem; }
 .guide-article p { margin: .6rem 0 1rem; }
@@ -81,6 +82,32 @@ pre code { font-size: inherit; }
 .source-links { font-size: .85rem; color: var(--muted); }
 .source-links a { display: inline-block; margin: .2rem .6rem .2rem 0; }
 .next-page { display: flex; justify-content: space-between; gap: 1rem; margin: 1.8rem 0; flex-wrap: wrap; }
+.howto > h2 {
+    margin: 2rem 0 1rem;
+    padding-bottom: .6rem;
+    border-bottom: 1px solid var(--line);
+    color: #0f3f31;
+    font-size: 1.5rem;
+    line-height: 1.2;
+}
+.howto > h3 { margin: 1.6rem 0 .4rem; color: #114738; }
+.howto > h4 { margin: 1.2rem 0 .3rem; }
+.howto > p, .howto > ul, .howto > ol, .howto > pre, .howto > table {
+    margin: .8rem 0 1.2rem;
+}
+.howto > :first-child { margin-top: 0; }
+.howto > pre { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
+.howto > pre code { overflow-wrap: normal; }
+.howto table { display: block; overflow-x: auto; border-collapse: collapse; }
+.howto th, .howto td { border: 1px solid var(--line); padding: .5rem .7rem; text-align: left; }
+.howto > .next-page { border-top: 1px solid var(--line); padding-top: 1rem; }
+.howto .next-page a { font-weight: 700; }
+.guide-hero { animation: guide-enter .65s ease-out both; }
+.howto > h2 { animation: guide-enter .6s ease-out both; }
+@keyframes guide-enter {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+}
 .site-footer { width: min(1120px, 92vw); margin: 2rem auto; text-align: center; font-size: .85rem; color: #4f6d59; }
 .contents-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; list-style: none; padding: 0; counter-reset: chapters; }
 .contents-grid li { counter-increment: chapters; }

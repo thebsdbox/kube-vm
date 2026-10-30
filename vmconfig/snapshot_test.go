@@ -34,6 +34,7 @@ func snapshotFixture(t *testing.T) (string, *vmm.VMSnapshot) {
 		Mem: make([]byte, 2<<20), CPU: make([]vmm.VMSnapshotCPU, 2),
 		StorageDir: "saved.vm.storage",
 	}
+
 	// Seed the full CPU/kernel state pointers without invoking KVM. The fixture
 	// intentionally contains no usable boot image or live host device state.
 	seedSnapshotPointers(reflect.ValueOf(state).Elem())
@@ -45,6 +46,46 @@ func snapshotFixture(t *testing.T) (string, *vmm.VMSnapshot) {
 		t.Fatal(err)
 	}
 	return path, state
+}
+
+func TestSnapshotOptionsRetainsDestinationVSockPath(t *testing.T) {
+	_, state := snapshotFixture(t)
+	state.Config.VSOCKPort = 9000
+	got, err := snapshotOptions(Options{VSOCKSocket: "/run/guest-new.sock"}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.VSOCKSocket != "/run/guest-new.sock" || got.VSOCKPort != 9000 {
+		t.Fatalf("restored vsock: %+v", got)
+	}
+}
+
+func TestSnapshotOptionsPreservesGuestMAC(t *testing.T) {
+	_, state := snapshotFixture(t)
+	state.Config.NetworkInterfaces = []virtio.NetworkConfig{{Tap: "tap0", MAC: "02:00:00:00:00:01"}}
+	got, err := snapshotOptions(Options{MAC: "02:00:00:00:00:02"}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.NetworkInterfaces) != 1 || got.NetworkInterfaces[0].MAC != "02:00:00:00:00:01" {
+		t.Fatalf("restored MAC: %+v", got.NetworkInterfaces)
+	}
+}
+
+func TestSnapshotOptionsPreservesSwitchSelection(t *testing.T) {
+	_, state := snapshotFixture(t)
+	state.Config.NetworkInterfaces = []virtio.NetworkConfig{
+		{Tap: "tap0", MAC: "02:00:00:00:00:01", Switch: true},
+	}
+	got, err := snapshotOptions(Options{RestoreTapName: "tap-new"}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.NetworkInterfaces) != 1 || !got.NetworkInterfaces[0].Switch ||
+		got.NetworkInterfaces[0].MAC != "02:00:00:00:00:01" ||
+		got.NetworkInterfaces[0].Tap != "tap-new" {
+		t.Fatalf("restored switch NIC: %+v", got.NetworkInterfaces)
+	}
 }
 
 func seedSnapshotPointers(value reflect.Value) {
@@ -320,6 +361,44 @@ func TestSnapshotNetworkIdentityAndTapOverrides(t *testing.T) {
 		if err != nil || opts.TapName != "target0" || opts.NATMode {
 			t.Fatalf("TAP override: %+v, %v", opts, err)
 		}
+	}
+}
+
+func TestSnapshotOptionsRetainsMultipleInterfaces(t *testing.T) {
+	_, state := snapshotFixture(t)
+	state.Config.NetworkInterfaces = []virtio.NetworkConfig{
+		{Tap: "saved0"}, {NAT: true}, {Tap: "saved1"},
+	}
+	restored, err := snapshotOptions(Options{RestoreTapName: "target0"}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []virtio.NetworkConfig{{Tap: "target0"}, {NAT: true}, {Tap: "saved1"}}
+	if !reflect.DeepEqual(restored.NetworkInterfaces, want) || restored.NetworkUID != "original-network" {
+		t.Fatalf("restored interfaces: %+v", restored)
+	}
+	if state.Config.NetworkInterfaces[0].Tap != "saved0" {
+		t.Fatal("restore modified saved topology")
+	}
+	state.Config.NetworkInterfaces[0] = virtio.NetworkConfig{NAT: true}
+	if _, err := snapshotOptions(Options{RestoreTapName: "target0"}, state); err == nil {
+		t.Fatal("allowed TAP override of NAT interface")
+	}
+}
+
+func TestSnapshotDeviceOrderRetainsMultipleNICs(t *testing.T) {
+	first := &virtio.NetDevice{}
+	second := &virtio.NetDevice{}
+	block := &virtio.BlockDevice{}
+	state := &vmm.VMSnapshot{DeviceState: []mmio.DeviceState{
+		{Type: virtio.NetworkDeviceID}, {Type: virtio.BlockDeviceID}, {Type: virtio.NetworkDeviceID},
+	}}
+	ordered, err := snapshotDeviceOrder([]virtio.DeviceConfig{block, first, second}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ordered[0] != first || ordered[1] != block || ordered[2] != second {
+		t.Fatalf("NIC order changed: %v", ordered)
 	}
 }
 

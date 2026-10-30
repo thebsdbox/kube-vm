@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Web UI &amp; API | kube-vm guides</title>
+    <meta name="description" content="Use the browser console, inspect metrics, and call authenticated VM endpoints." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / guides</span></a>
+    <div><a href="index.html#guides">All guides</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">09 / Practical guide</p>
+        <h1>Web UI &amp; API</h1>
+        <p>Use the browser console, inspect metrics, and call authenticated VM endpoints.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Practical guides">
+            <h2>Get started &amp; use</h2>
+            <ol>
+                <li><a href="howto-install.html">Install &amp; build</a></li>
+<li><a href="howto-configuration.html">Configure the services</a></li>
+<li><a href="howto-images.html">Build &amp; sign images</a></li>
+<li><a href="howto-running.html">Run &amp; control VMs</a></li>
+<li><a href="howto-provisioning.html">Provision guest files &amp; SSH</a></li>
+<li><a href="howto-lifecycle.html">Pause &amp; checkpoint</a></li>
+<li><a href="howto-storage.html">Storage &amp; boot options</a></li>
+<li><a href="howto-networking.html">Network VMs</a></li>
+<li><a href="howto-web-api.html" aria-current="page">Web UI &amp; API</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article howto">
+
+
+<h2 id="web-frontend-and-api">Web Frontend and API</h2>
+<p>Enable web UI/API:</p>
+<pre><code class="language-sh">./bin/kube-vm -server -web-host 127.0.0.1 -web-port 9090
+</code></pre>
+<p>For remote access, configure a strong token and a certificate valid for the
+remote hostname or IP in <a href="howto-configuration.html">Configure the services</a> before
+binding to a non-loopback interface. Do not expose unauthenticated HTTP on a
+public interface. The generated self-signed certificate covers localhost only.</p>
+<p>Open:</p>
+<pre><code class="language-text">http://127.0.0.1:9090
+# For a remote listener with TLS: https://&lt;configured-host&gt;:9090
+</code></pre>
+<p>Web features:</p>
+<ul>
+<li>start/stop VM</li>
+<li>list VM state</li>
+<li>configure a copy-on-write base image and overlay file from the Start VM form</li>
+<li>daemon stats</li>
+<li>per-VM host metrics (<code>host_cpu_pct</code>, <code>host_cpu_sec</code>, <code>host_mem_bytes</code>)</li>
+<li>web console attach/input/close</li>
+<li>browse an HTTP service on a running NAT VM via <strong>Web port</strong> (enter its TCP port); the isolated browser session expires after 15 minutes or on disconnect. The guest service must listen on its guest IP, not only localhost. Use HTTPS for the web UI when exposing it remotely. Dynamically constructed root-relative URLs and authentication cookies are not supported by the isolated proxy.</li>
+</ul>
+<p>Auth accepted by API when <code>-web-token</code> is set:</p>
+<ul>
+<li><code>Authorization: Bearer TOKEN_VALUE</code></li>
+<li><code>X-Auth-Token: &lt;token&gt;</code></li>
+<li>query parameter <code>?token=&lt;token&gt;</code></li>
+</ul>
+<p>Prefer the <code>Authorization</code> header. Tokens in URLs can leak into logs and browser
+history; use the query parameter only when required by a legacy client.</p>
+<h2 id="web-api-current">Web API (Current)</h2>
+<ul>
+<li><code>GET /api/v1/vms</code></li>
+<li><code>POST /api/v1/vms/start</code></li>
+<li><code>POST /api/v1/vms/stop?uid=&lt;uid&gt;</code></li>
+<li><code>GET /api/v1/stats</code></li>
+<li><code>POST /api/v1/console/open?uid=&lt;uid&gt;</code></li>
+<li><code>GET /api/v1/console/poll?id=&lt;session_id&gt;</code></li>
+<li><code>POST /api/v1/console/input?id=&lt;session_id&gt;</code></li>
+<li><code>POST /api/v1/console/close?id=&lt;session_id&gt;</code></li>
+<li><code>POST /api/v1/vms/port?uid=&lt;uid&gt;&amp;port=&lt;tcp_port&gt;</code> creates a short-lived guest HTTP proxy URL; <code>DELETE /api/v1/vms/port?id=&lt;session_id&gt;</code> revokes it. The URL is a capability: treat it as private.</li>
+</ul>
+<h2 id="notes">Notes</h2>
+<ul>
+<li>shutdown paths are defensive and include panic recovery in API and VM close wrappers to avoid daemon crashes from stop requests.</li>
+<li>the firmware path is experimental and not a full PC BIOS/UEFI platform emulation.</li>
+<li>this project currently focuses on Linux amd64 hosts.</li>
+</ul>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<ul>
+<li><code>kube-vmctl: vm: instance is not running</code>: check <code>kube-vmctl list</code> for valid UID.</li>
+<li>web API <code>unauthorized</code>: provide token matching <code>-web-token</code>.</li>
+<li>KVM open/compat errors: verify host virtualization support and <code>/dev/kvm</code> access.</li>
+<li>TAP failures: verify privileges and host network policy.</li>
+</ul>
+            <nav class="next-page" aria-label="Guide navigation">
+                <a href="index.html#guides">← All guides</a><a href="index.html#contents">Explore the design guide →</a>
+            </nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Practical guides · Linux + KVM + Go</footer>
+</body>
+</html>

@@ -1,11 +1,29 @@
 package webui
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
 )
+
+func TestFrontendExposesVSockLaunchFieldsWithoutCaching(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	newHandler(Service{}, "", nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recorder.Code != http.StatusOK || recorder.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("frontend status=%d cache=%q", recorder.Code, recorder.Header().Get("Cache-Control"))
+	}
+	for _, field := range []string{`name="vsock"`, `name="vsock-cid"`} {
+		if !strings.Contains(recorder.Body.String(), field) {
+			t.Errorf("frontend missing %s", field)
+		}
+	}
+	if strings.Index(recorder.Body.String(), `name="vsock"`) > strings.Index(recorder.Body.String(), `id="advanced-start-fields"`) {
+		t.Fatal("guest vsock port must be visible in the main launch form")
+	}
+}
 
 func TestProvisionAndSSHAccessFrontend(t *testing.T) {
 	node, err := exec.LookPath("node")
@@ -43,14 +61,26 @@ const startFormEl = new Element(), startConnectEl = {checked: false};
 startFormEl.elements = {namedItem: () => null};
 function revealPanel() {}
 function refreshNetworkModeUI() {}
+function syncAutoTAPNames() {}
 const natModeEl = {checked: false}, cmdlineInputEl = {};
 const serialConsoleEl = {checked: false}, vhostNetEl = {checked: false};
 const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
+const nicRowsEl = {children: [], replaceChildren() { this.children = []; }};
+function addNICRow(nic) { nicRowsEl.children.push({querySelector: selector => {
+	const key = selector.match(/data-nic="([^"]+)"/)[1];
+	return key === 'tap' ? {value: nic.tap || '', dataset: {autoTap: 'false'}} : {value: nic.nat ? 'nat' : nic.vhost ? 'tap-vhost' : nic.tap ? 'tap' : 'none'};
+}}); }
 const container = document.getElementById('provision-rows');
 let config = {base_disk: '/base.img', uid: 'test'};
-class FormData { constructor() {} entries() { return Object.entries(config); } get(key) { return config[key]; } }
+class FormData {
+	constructor() { this.values = {...config}; }
+	entries() { return Object.entries(this.values); }
+	get(key) { return this.values[key]; }
+	set(key, value) { this.values[key] = value; }
+}
 const collectFormConfig = () => normalizeConfigPayload(config);
-let skipRememberRecentOnce = false, failAPI = false;
+let skipRememberRecentOnce = false, failAPI = false, failRemember = false, failRefresh = false;
+let consoleOpened = false;
 const requests = [], remembered = [], stored = new Map();
 const localStorage = {setItem(key, value) { stored.set(key, value); }};
 const recentConfigKey = 'recent';
@@ -59,13 +89,18 @@ async function api(url, options) {
 	if (failAPI) throw new Error('rejected');
 	return {uid: 'test'};
 }
-async function refresh() {}
-function rememberRecentConfig(cfg) { remembered.push(cfg); saveRecentConfigs([{payload: cfg}]); }
-` + section("function normalizeConfigPayload(", "function addProvisionRow(") +
+async function refresh() { if (failRefresh) throw new Error('refresh rejected'); }
+async function openConsoleWithRetry() { consoleOpened = true; }
+async function rememberRecentConfig(cfg) {
+	if (failRemember) { assert.equal(consoleOpened, true); throw new Error('recent upload rejected'); }
+	remembered.push(cfg); saveRecentConfigs([{payload: cfg}]);
+}
+` + section("function guestVSockPortFromCmdline(", "function addProvisionRow(") +
 		section("function addProvisionRow(", "function collectFormConfig(") +
-		section("function saveRecentConfigs(", "function normalizeConfigPayload(") +
+		section("function saveRecentConfigs(", "function guestVSockPortFromCmdline(") +
 		section("async function saveConfigToServer(", "async function deleteConfigFromServer(") +
 		section("function applyFormConfig(", "function configSummary(") +
+		section("function ensureDHCPInCmdline(", "function applyTheme(") +
 		section("let startPending = false;", "const refreshBtn =") + `
 const field = (row, key) => row.querySelector('[data-provision="' + key + '"]');
 function fileRow(path = '/etc/key', bytes = [0, 255, 128, 10]) {
@@ -146,17 +181,54 @@ const sshHome = document.getElementById('ssh-access-home');
 	assert.equal(JSON.parse(request.options.body).provision[0].data, 'AP+ACg==');
 	assert.equal('ssh_access' in JSON.parse(request.options.body), false);
 	config.io_uring_block = true; config.io_uring_queue_depth = 64;
+	config.vsock = '1024'; config['vsock-cid'] = '7';
 	await submit();
 	assert.equal(JSON.parse(requests.at(-1).options.body).io_uring_block, true);
 	assert.equal(JSON.parse(requests.at(-1).options.body).io_uring_queue_depth, 64);
 	assert.equal(remembered.at(-1).io_uring_block, true);
 	assert.equal(remembered.at(-1).io_uring_queue_depth, 64);
+	assert.equal(JSON.parse(requests.at(-1).options.body).vsock, '1024');
+	assert.equal(JSON.parse(requests.at(-1).options.body)['vsock-cid'], '7');
+	assert.equal(remembered.at(-1).vsock, '1024');
+	assert.equal(remembered.at(-1)['vsock-cid'], '7');
+	config.nics = [{tap: '', nat: true, vhost: false, mac: '02:00:00:00:00:01'}, {tap: 'tap1', nat: false, vhost: true}];
+	assert.deepEqual(collectFormConfig().nics, config.nics);
+	await submit();
+	assert.equal(statusEl.textContent, 'started test');
+	const multiNICStart = JSON.parse(requests.at(-1).options.body);
+	assert.deepEqual(multiNICStart.nics, config.nics);
+	assert.equal(multiNICStart.nat, true);
+	assert.equal(multiNICStart.tap, '');
+	assert.match(multiNICStart.cmdline, /ip=dhcp/);
+	assert.deepEqual(remembered.at(-1).nics, config.nics);
+	await saveConfigToServer(config, 'network', '');
+	assert.deepEqual(JSON.parse(requests.at(-1).options.body).payload.nics, config.nics);
+	saveRecentConfigs([{payload: config}]);
+	assert.deepEqual(JSON.parse(stored.get('recent'))[0].payload.nics, config.nics);
+	config.nics = [{tap: 'myvm-1', nat: false, vhost: false, auto_tap: true}];
+	await submit();
+	assert.deepEqual(JSON.parse(requests.at(-1).options.body).nics, [{tap: 'myvm-1', nat: false, vhost: false}]);
+	assert.equal(remembered.at(-1).nics[0].auto_tap, true);
+	config.nics = [];
+	await submit();
+	assert.deepEqual(JSON.parse(requests.at(-1).options.body).nics, []);
+	assert.equal('tap' in JSON.parse(requests.at(-1).options.body), false);
+	delete config.nics;
 	config.io_uring_block = false;
 	assert.equal(container.children.length, 0);
-	assert.equal(remembered.length, 2);
+	assert.equal(remembered.length, 5);
+	config.vsock = ''; config['vsock-cid'] = '';
+	config.cmdline = 'console=hvc0 ginit.vsock_port=1024';
+	await submit();
+	assert.equal(JSON.parse(requests.at(-1).options.body).vsock, '1024');
+	assert.equal(remembered.at(-1).vsock, '1024');
+	assert.equal(normalizeConfigPayload({cmdline: config.cmdline}).vsock, '1024');
 	assert.equal('provision' in remembered[0], false);
 	assert.equal(stored.get('recent').includes('AP+ACg=='), false);
 	assert.equal('provision' in normalizeConfigPayload({...config, provision: entries}), false);
+	const withVSock = normalizeConfigPayload({...config, vsock: 1024, 'vsock-cid': 7});
+	assert.equal(withVSock.vsock, '1024');
+	assert.equal(withVSock['vsock-cid'], '7');
 	saveRecentConfigs([{payload: {...config, provision: entries}}]);
 	assert.equal(stored.get('recent').includes('provision'), false);
 	await saveConfigToServer({...config, provision: entries}, 'safe', '');
@@ -194,12 +266,198 @@ const sshHome = document.getElementById('ssh-access-home');
 	const savedStart = JSON.parse(requests.at(-1).options.body);
 	assert.equal('ssh_access' in savedStart, false);
 	assert.equal('provision' in savedStart, false);
+	startConnectEl.checked = true; failRemember = true; failRefresh = true;
+	await submit();
+	assert.equal(consoleOpened, true);
+	assert.equal(statusEl.textContent, 'started test');
+	assert.match(configStatusEl.textContent, /recent upload rejected/);
+	assert.equal(startPending, false);
+	assert.equal(document.getElementById('provision-fields').disabled, false);
+	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
 })().catch(err => { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(script)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("provision and SSH access frontend: %v\n%s", err, output)
+	}
+}
+
+func TestDaemonConfigCatalogFrontend(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	section := func(start, end string) string {
+		t.Helper()
+		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
+		if a < 0 || b <= a {
+			t.Fatalf("missing script section %q", start)
+		}
+		return frontendHTML[a:b]
+	}
+	script := `
+const assert = require('node:assert/strict');
+class Element {
+	constructor() { this.children = []; this.events = {}; this.value = ''; }
+	set textContent(value) { this.text = value; this.children = []; }
+	get textContent() { return this.text || ''; }
+	appendChild(child) { this.children.push(child); return child; }
+	addEventListener(event, callback) { this.events[event] = callback; }
+}
+const document = {createElement: () => new Element()};
+function uiElement(tag, className, text) { const el = new Element(); el.textContent = text; return el; }
+const window = {}, configRowsEl = new Element(), configStatusEl = {}, configNameEl = new Element();
+const stored = new Map(), recentConfigKey = 'recent';
+const localStorage = {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)};
+const safeParseJSON = (text, fallback) => { try { return JSON.parse(text); } catch { return fallback; } };
+const normalizeConfigPayload = cfg => { const {provision, ssh_access, ...payload} = cfg; return payload; };
+const configSummary = cfg => cfg.kernel || '';
+const collectFormConfig = () => ({kernel: 'edited'});
+function applyFormConfig() {}
+let catalog = [], failGet = false, failPost = '', releasePost = null, blockPost = false;
+const requests = [];
+async function api(url, options = {}) {
+	const request = {url, method: options.method || 'GET', body: options.body && JSON.parse(options.body)};
+	requests.push(request);
+	if (request.method === 'POST') {
+		if (blockPost) { blockPost = false; await new Promise(resolve => { releasePost = resolve; }); }
+		if (failPost && request.body.id === failPost) throw new Error('upload rejected');
+		const existing = catalog.find(x => x.id === request.body.id);
+		if (url === '/api/v1/configs/promote') {
+			assert.deepEqual(Object.keys(request.body), ['id']);
+			assert.ok(existing);
+			const item = {...existing, source: 'template'};
+			catalog = catalog.filter(x => x.id !== item.id).concat(item);
+			return {config: item};
+		}
+		assert.equal(url, '/api/v1/configs/global');
+		if (request.body.import_only && existing) return {config: existing};
+		const {import_only, ...saved} = request.body;
+		const item = {...saved, id: request.body.id || 'generated'};
+		catalog = catalog.filter(x => x.id !== item.id).concat(item);
+		return {config: item};
+	}
+	if (request.method === 'DELETE') {
+		const id = decodeURIComponent(url.split('id=')[1]);
+		catalog = catalog.filter(x => x.id !== id);
+		return {};
+	}
+	if (failGet) throw new Error('catalog unavailable');
+	return {configs: catalog.map(x => ({...x}))};
+}
+` + section("function loadSavedConfigs(", "function normalizeConfigPayload(") +
+		section("function newConfigID(", "function setSavedConfigsVisible(") +
+		section("async function saveCurrentConfig(", "function ensureDHCPInCmdline(") +
+		section("let configRefreshPending =", "\n\t\tinitTheme();") + `
+const post = () => requests.filter(x => x.method === 'POST').at(-1).body;
+const buttons = row => row.children.at(-1).children;
+const rowFor = name => configRowsEl.children.find(row => row.children[0].textContent === name);
+const click = (name, action) => buttons(rowFor(name)).find(button => button.textContent === action).events.click();
+const legacy = [
+	{id: 'old-1', name: 'legacy one', payload: {kernel: 'old', provision: ['secret']}, created_at: '2020-01-01', updated_at: '2021-01-01'},
+	{id: 'old-2', name: 'legacy two', payload: {kernel: 'other'}, created_at: '2022-01-01', updated_at: '2023-01-01'}
+];
+(async () => {
+	catalog = [
+		{id: 'g', name: 'default', source: 'global', payload: {kernel: 'global'}},
+		{id: 's', name: 'saved', source: 'saved', payload: {kernel: 'saved'}},
+		{id: 't', name: 'template', source: 'template', payload: {kernel: 'template'}},
+		{id: 'r', name: 'recent', source: 'recent', payload: {kernel: 'recent'}},
+		{id: 'missing', name: 'older saved', payload: {kernel: 'older'}}
+	];
+	window.__kubevmGlobalConfigs = catalog;
+	stored.set(recentConfigKey, JSON.stringify(legacy));
+	renderConfigRows();
+	assert.equal(configRowsEl.children.length, catalog.length); // Never render browser-only rows.
+	assert.deepEqual(configRowsEl.children.map(row => row.children[1].textContent), ['global', 'saved', 'template', 'recent', 'saved']);
+	assert.deepEqual(buttons(rowFor('default')).map(x => x.textContent), ['Load', 'Start']);
+	assert.deepEqual(buttons(rowFor('template')).map(x => x.textContent), ['Load', 'Start', 'Delete']);
+	stored.set(recentConfigKey, '[]');
+	for (const name of ['saved', 'recent']) {
+		const id = catalog.find(x => x.name === name).id;
+		// A different client edited this record after the browser rendered it.
+		const newer = {kernel: 'newer', vsock: {cid: 42}, future_setting: 'preserve'};
+		catalog = catalog.map(x => x.id === id ? {...x, payload: newer} : x);
+		await click(name, 'Template');
+		assert.equal(requests.filter(x => x.method === 'POST').at(-1).url, '/api/v1/configs/promote');
+		assert.deepEqual(post(), {id});
+		assert.deepEqual(catalog.find(x => x.id === id).payload, newer);
+		assert.equal(rowFor(name).children[1].textContent, 'template');
+		assert.equal(buttons(rowFor(name)).some(x => x.textContent === 'Template'), false);
+	}
+	failPost = 'missing';
+	await click('older saved', 'Template');
+	assert.match(configStatusEl.textContent, /template failed/);
+	assert.equal(rowFor('older saved').children[1].textContent, 'saved');
+	failPost = '';
+	configNameEl.value = 'template';
+	await saveCurrentConfig();
+	assert.equal(post().id, 't'); assert.equal(post().source, 'template');
+	assert.equal(post().payload.kernel, 'edited');
+	configNameEl.value = 'default';
+	await saveCurrentConfig();
+	assert.equal(post().id, ''); assert.equal(post().source, 'saved');
+	assert.equal(catalog.find(x => x.id === 'g').payload.kernel, 'global');
+	await saveConfigToServer({kernel: 'plain'}, 'plain', 'plain');
+	assert.equal(post().source, 'saved');
+	assert.equal('import_only' in post(), false);
+	await rememberRecentConfig({kernel: 'run', provision: ['secret'], ssh_access: {user: 'root'}}, 'vm-id');
+	assert.equal(post().source, 'recent'); assert.equal(post().name, 'run:vm-id');
+	assert.equal('import_only' in post(), false);
+	assert.deepEqual(post().payload, {kernel: 'run'});
+	assert.equal(stored.get(recentConfigKey), '[]');
+	assert.ok(rowFor('run:vm-id'));
+	await click('run:vm-id', 'Delete');
+	assert.equal(rowFor('run:vm-id'), undefined);
+	await click('template', 'Delete');
+	assert.equal(rowFor('template'), undefined);
+
+	stored.set(recentConfigKey, JSON.stringify(legacy));
+	failPost = 'old-2'; blockPost = true;
+	const first = refreshGlobalConfigs(), concurrent = refreshGlobalConfigs();
+	assert.deepEqual(JSON.parse(stored.get(recentConfigKey)), legacy); // Retain until upload resolves.
+	const uploadsBefore = requests.filter(x => x.method === 'POST').length;
+	releasePost();
+	const results = await Promise.allSettled([first, concurrent]);
+	assert.ok(results.every(x => x.status === 'rejected'));
+	assert.equal(requests.filter(x => x.method === 'POST').length, uploadsBefore + 1); // No overlapping migration.
+	assert.deepEqual(JSON.parse(stored.get(recentConfigKey)), [legacy[1]]);
+	const migrated = catalog.find(x => x.id === 'old-1');
+	assert.equal(migrated.name, legacy[0].name);
+	assert.equal(migrated.source, 'recent');
+	assert.equal(migrated.created_at, legacy[0].created_at);
+	assert.equal(migrated.updated_at, legacy[0].updated_at);
+	assert.deepEqual(migrated.payload, {kernel: 'old'});
+	assert.ok(requests.filter(x => x.method === 'POST' && x.body.id.startsWith('old-')).every(x => x.body.import_only === true));
+	assert.ok(rowFor('legacy one')); assert.equal(rowFor('legacy two'), undefined);
+	failPost = '';
+	await refreshGlobalConfigs(); // Retry only entries whose upload failed.
+	assert.equal(stored.get(recentConfigKey), '[]');
+	assert.equal(catalog.find(x => x.id === 'old-2').updated_at, legacy[1].updated_at);
+	assert.equal(requests.filter(x => x.method === 'POST' && x.body.id === 'old-1').length, 1);
+	assert.deepEqual(configRowsEl.children.map(row => row.children[0].textContent).sort(), catalog.map(x => x.name).sort());
+	// Another browser can retry a stale legacy record without reverting daemon edits.
+	const edited = {...catalog.find(x => x.id === 'old-1'), source: 'template', payload: {kernel: 'daemon edit', vsock: true}};
+	catalog = catalog.map(x => x.id === edited.id ? edited : x);
+	stored.set(recentConfigKey, JSON.stringify([legacy[0]]));
+	await refreshGlobalConfigs();
+	assert.deepEqual(catalog.find(x => x.id === edited.id), edited);
+	assert.equal(stored.get(recentConfigKey), '[]');
+	assert.equal(rowFor('legacy one').children[1].textContent, 'template');
+	const previous = window.__kubevmGlobalConfigs;
+	failGet = true;
+	await assert.rejects(loadGlobalConfigRows(), /catalog unavailable/);
+	await assert.rejects(refreshGlobalConfigs(), /catalog unavailable/);
+	assert.equal(window.__kubevmGlobalConfigs, previous); // Failed load must not erase the displayed catalog.
+	failGet = false;
+	await refreshGlobalConfigs();
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(script)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("daemon configuration catalog frontend: %v\n%s", err, output)
 	}
 }
 
@@ -235,14 +493,21 @@ func TestIOUringFrontendConfig(t *testing.T) {
 const assert = require('node:assert/strict');
 const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
 const natModeEl = {checked: false}, vhostNetEl = {checked: false}, serialConsoleEl = {checked: false};
-const startFormEl = {elements: {namedItem: () => null}};
+const nicRowsEl = {children: [], replaceChildren() { this.children = []; }};
+function addNICRow(nic) { nicRowsEl.children.push({querySelector: selector => {
+	const key = selector.match(/data-nic="([^"]+)"/)[1];
+	return key === 'tap' ? {value: nic.tap || '', dataset: {autoTap: 'false'}} : {value: nic.nat ? 'nat' : nic.vhost ? 'tap-vhost' : nic.tap ? 'tap' : 'none'};
+}}); }
+const fields = new Map([['vsock', {value: ''}], ['vsock-cid', {value: ''}]]);
+const startFormEl = {elements: {namedItem: key => fields.get(key)}};
 const document = {getElementById: () => ({checked: false, value: ''})};
 function revealPanel() {}
 function clearProvisionRows() {}
 function clearSSHAccess() {}
 function refreshNetworkModeUI() {}
-class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepthEl.value : ''; } }
-` + section("function normalizeConfigPayload(", "function addProvisionRow(") +
+function syncAutoTAPNames() {}
+class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepthEl.value : (fields.get(key)?.value || ''); } }
+` + section("function guestVSockPortFromCmdline(", "function addProvisionRow(") +
 		section("function collectFormConfig(", "function newConfigID(") + `
 let cfg = collectFormConfig();
 assert.equal(cfg.io_uring_block, false);
@@ -259,6 +524,26 @@ applyFormConfig(saved);
 assert.equal(ioUringEl.checked, true);
 assert.equal(ioUringDepthEl.value, '64');
 assert.deepEqual(collectFormConfig(), cfg);
+fields.get('vsock').value = '1024';
+fields.get('vsock-cid').value = '7';
+cfg = collectFormConfig();
+assert.equal(cfg.vsock, '1024');
+assert.equal(cfg['vsock-cid'], '7');
+assert.match(configSummary(cfg), /vsock port 1024/);
+const vsockSaved = JSON.parse(JSON.stringify(cfg));
+fields.get('vsock').value = ''; fields.get('vsock-cid').value = '';
+applyFormConfig(vsockSaved);
+assert.deepEqual(collectFormConfig(), cfg);
+for (const port of ['-1', '4294967296', '1.5', 'abc']) {
+	fields.get('vsock').value = port;
+	assert.throws(collectFormConfig, /vsock port/);
+}
+fields.get('vsock').value = '1024';
+for (const cid of ['1', '4294967296', 'abc']) {
+	fields.get('vsock-cid').value = cid;
+	assert.throws(collectFormConfig, /vsock CID/);
+}
+fields.get('vsock-cid').value = '7';
 for (const depth of ['-1', '257', '1.5', 'abc']) {
 	ioUringDepthEl.value = depth;
 	assert.throws(collectFormConfig, /queue depth/);
@@ -271,11 +556,163 @@ applyFormConfig({kernel: 'bzImage'}); // Older configurations remain disabled.
 assert.equal(ioUringEl.checked, false);
 assert.equal(ioUringDepthEl.value, '32');
 assert.equal(collectFormConfig().io_uring_block, false);
+assert.equal(collectFormConfig().vsock, '');
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(script)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("io_uring frontend: %v\n%s", err, output)
+	}
+}
+
+func TestNICFrontendConfig(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	section := func(start, end string) string {
+		t.Helper()
+		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
+		if a < 0 || b <= a {
+			t.Fatalf("missing script section %q", start)
+		}
+		return frontendHTML[a:b]
+	}
+	script := `
+const assert = require('node:assert/strict');
+class Element {
+	constructor() { this.children = []; this.dataset = {}; this.events = {}; this.value = ''; this.checked = false; }
+	appendChild(child) { this.children.push(child); child.parent = this; return child; }
+	replaceChildren() { this.children = []; }
+	remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
+	addEventListener(name, fn) { this.events[name] = fn; }
+	setAttribute(key, value) { this[key] = value; }
+	querySelector(selector) {
+		const key = selector.match(/data-nic="([^"]+)"/)[1];
+		const find = el => el.dataset?.nic === key ? el : (el.children || []).map(find).find(Boolean);
+		return find(this);
+	}
+}
+const addButton = new Element(), nicRowsEl = new Element();
+const switchEnabled = true;
+const crypto = {getRandomValues(bytes) { bytes.set([0xff, 0, 1, 2, 3, 4]); return bytes; }};
+const otherElements = new Map();
+const document = {
+	createElement: () => new Element(),
+	createTextNode: text => ({text}),
+	getElementById: id => {
+		if (id === 'nic-add') return addButton;
+		if (!otherElements.has(id)) otherElements.set(id, new Element());
+		return otherElements.get(id);
+	}
+};
+const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
+const serialConsoleEl = {checked: false};
+const fields = new Map([['uid', document.getElementById('start-uid')], ['vsock', {value: ''}], ['vsock-cid', {value: ''}]]);
+const startFormEl = {elements: {namedItem: key => fields.get(key)}};
+function revealPanel() {}
+function clearProvisionRows() {}
+function clearSSHAccess() {}
+class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepthEl.value : (fields.get(key)?.value || ''); } }
+` + section("function addNICRow(", "if (serialConsoleEl && cmdlineInputEl)") +
+		section("function guestVSockPortFromCmdline(", "function addProvisionRow(") +
+		section("function collectFormConfig(", "function newConfigID(") +
+		section("function networkLabel(", "function fmtBytes(") + `
+assert.equal(nicRowsEl.children.length, 1);
+let cfg = collectFormConfig();
+assert.deepEqual(cfg.nics, []);
+assert.equal(cfg.nat, false);
+let first = nicRowsEl.children[0];
+assert.equal(first.querySelector('[data-nic="mac"]').value, '');
+first.querySelector('[data-nic="mode"]').value = 'nat';
+first.querySelector('[data-nic="mode"]').events.change();
+const generateMAC = first.querySelector('[data-nic="generate-mac"]');
+assert.equal(generateMAC.type, 'button');
+assert.equal(generateMAC['aria-label'], 'Generate guest MAC address');
+generateMAC.events.click();
+assert.equal(first.querySelector('[data-nic="mac"]').value, 'fe:00:01:02:03:04');
+assert.equal(collectFormConfig().nics[0].mac, 'fe:00:01:02:03:04');
+first.querySelector('[data-nic="mac"]').value = ' 02:AA:bb:00:00:01 ';
+cfg = collectFormConfig();
+assert.equal(cfg.nics[0].mac, '02:AA:bb:00:00:01');
+for (const invalid of ['bad', '02:00:00:00:00', '02:00:00:00:00:GG', '01:00:00:00:00:01', '00:00:00:00:00:00']) {
+	first.querySelector('[data-nic="mac"]').value = invalid;
+	assert.throws(collectFormConfig, /interface 1 guest MAC/);
+}
+first.querySelector('[data-nic="mac"]').value = '';
+addButton.events.click();
+const second = nicRowsEl.children[1];
+second.querySelector('[data-nic="mode"]').value = 'tap';
+second.querySelector('[data-nic="mode"]').events.change();
+const generatedUID = fields.get('uid').value;
+assert.match(generatedUID, /^[a-z0-9]{6}$/);
+assert.equal(second.querySelector('[data-nic="tap"]').value, generatedUID + '-2');
+assert.equal(second.querySelector('[data-nic="tap"]').dataset.autoTap, 'true');
+cfg = collectFormConfig();
+assert.deepEqual(cfg.nics, [{tap: '', nat: true, vhost: false}, {tap: generatedUID + '-2', nat: false, vhost: false, auto_tap: true}]);
+second.querySelector('[data-nic="switch"]').checked = true;
+assert.throws(collectFormConfig, /needs a guest MAC/);
+second.querySelector('[data-nic="mac"]').value = '02:00:00:00:00:02';
+assert.equal(collectFormConfig().nics[1].switch, true);
+assert.equal(normalizeConfigPayload(collectFormConfig()).nics[1].switch, true);
+second.querySelector('[data-nic="switch"]').checked = false;
+second.querySelector('[data-nic="mac"]').value = '';
+assert.equal(cfg.uid, generatedUID);
+fields.get('uid').value = 'renamed-vm';
+fields.get('uid').events.input();
+assert.equal(second.querySelector('[data-nic="tap"]').value, 'renamed-vm-2');
+fields.get('uid').value = 'very-long-vm-identifier';
+fields.get('uid').events.input();
+assert.ok(second.querySelector('[data-nic="tap"]').value.length <= 15);
+assert.match(second.querySelector('[data-nic="tap"]').value, /-2$/);
+second.querySelector('[data-nic="tap"]').value = ' tap1 ';
+second.querySelector('[data-nic="tap"]').events.input();
+second.querySelector('[data-nic="mode"]').value = 'tap-vhost';
+second.querySelector('[data-nic="mode"]').events.change();
+cfg = collectFormConfig();
+assert.deepEqual(cfg.nics, [{tap: '', nat: true, vhost: false}, {tap: 'tap1', nat: false, vhost: true}]);
+assert.equal(cfg.nat, true);
+assert.match(configSummary(cfg), /nat, tap:tap1 vhost/);
+second.querySelector('[data-nic="mac"]').value = ' 02:00:00:00:00:02 ';
+cfg = collectFormConfig();
+assert.equal(cfg.nics[1].mac, '02:00:00:00:00:02');
+assert.deepEqual(normalizeConfigPayload(JSON.parse(JSON.stringify(cfg))).nics, cfg.nics);
+applyFormConfig(cfg);
+assert.equal(nicRowsEl.children[1].querySelector('[data-nic="mac"]').value, '02:00:00:00:00:02');
+assert.deepEqual(collectFormConfig().nics, cfg.nics);
+first = nicRowsEl.children[0];
+first.querySelector('[data-nic="mode"]').value = 'none';
+first.querySelector('[data-nic="mode"]').events.change();
+assert.equal(first.querySelector('[data-nic="tap"]').disabled, true);
+assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]);
+applyFormConfig(cfg);
+assert.deepEqual(collectFormConfig().nics, cfg.nics);
+nicRowsEl.children[0].children[0].children[4].events.click();
+assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]);
+nicRowsEl.children[0].children[0].children[4].events.click();
+assert.deepEqual(collectFormConfig().nics, []);
+assert.equal(nicRowsEl.children.length, 0);
+applyFormConfig({tap: 'legacy0', vhost: true});
+assert.deepEqual(collectFormConfig().nics, [{tap: 'legacy0', nat: false, vhost: true}]);
+applyFormConfig({nics: [], tap: 'stale'});
+assert.deepEqual(collectFormConfig().nics, []);
+assert.deepEqual(normalizeConfigPayload({nics: cfg.nics, tap: 'stale'}).nics, cfg.nics);
+applyFormConfig({uid: 'myvm', nics: [{tap: 'myvm-1', nat: false, vhost: false, auto_tap: true}]});
+assert.equal(nicRowsEl.children[0].querySelector('[data-nic="tap"]').value, 'myvm-1');
+assert.equal(collectFormConfig().nics[0].auto_tap, true);
+applyFormConfig({uid: 'myvm', nics: [
+	{tap: 'myvm-1', auto_tap: true}, {tap: 'myvm-2', auto_tap: true}
+]});
+nicRowsEl.children[0].children[0].children[4].events.click();
+assert.equal(nicRowsEl.children[0].querySelector('[data-nic="tap"]').value, 'myvm-1');
+assert.equal(networkLabel({network_interfaces: [{tap: 'tap0', nat: false, vhost: true}, {tap: 'nat1', nat: true, nat_guest_ip: '10.0.0.2'}], nics: [{name: 'counter'}]}), 'tap tap0 vhost, nat ip:10.0.0.2 tap:nat1');
+assert.equal(networkLabel({network_interfaces: [], tap: 'stale'}), 'none');
+assert.match(networkLabel({nat: true, tap: 'legacy0'}), /^nat /);
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(script)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("NIC frontend: %v\n%s", err, output)
 	}
 }
 
@@ -441,7 +878,7 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.deepEqual(configRowsEl.querySelectorAll('button').map(button => button.textContent), ['Load', 'Start']);
 	savedConfigs[0].source = 'saved';
 	renderConfigRows();
-	assert.deepEqual(configRowsEl.querySelectorAll('button').map(button => button.textContent), ['Load', 'Start', 'Delete']);
+	assert.deepEqual(configRowsEl.querySelectorAll('button').map(button => button.textContent), ['Load', 'Start', 'Template', 'Delete']);
 	showRows([]);
 	assert.match(text(rows), /Your next machine starts here/);
 	rows.querySelectorAll('button')[0].events.click();

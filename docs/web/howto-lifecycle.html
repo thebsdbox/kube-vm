@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pause &amp; checkpoint | kube-vm guides</title>
+    <meta name="description" content="Pause RAM in place or on disk, save complete checkpoints, and restore on compatible hosts." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / guides</span></a>
+    <div><a href="index.html#guides">All guides</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">06 / Practical guide</p>
+        <h1>Pause &amp; checkpoint</h1>
+        <p>Pause RAM in place or on disk, save complete checkpoints, and restore on compatible hosts.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Practical guides">
+            <h2>Get started &amp; use</h2>
+            <ol>
+                <li><a href="howto-install.html">Install &amp; build</a></li>
+<li><a href="howto-configuration.html">Configure the services</a></li>
+<li><a href="howto-images.html">Build &amp; sign images</a></li>
+<li><a href="howto-running.html">Run &amp; control VMs</a></li>
+<li><a href="howto-provisioning.html">Provision guest files &amp; SSH</a></li>
+<li><a href="howto-lifecycle.html" aria-current="page">Pause &amp; checkpoint</a></li>
+<li><a href="howto-storage.html">Storage &amp; boot options</a></li>
+<li><a href="howto-networking.html">Network VMs</a></li>
+<li><a href="howto-web-api.html">Web UI &amp; API</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article howto">
+
+
+<h2 id="pause-to-disk-and-network-wake-up">Pause to disk and network wake-up</h2>
+<pre><code class="language-sh"># Default: pause CPUs and retain RAM in memory.
+./bin/kube-vmctl pause --uid vm1
+
+# Opt in to moving RAM to disk.
+./bin/kube-vmctl pause --uid vm1 --to-disk
+
+# Optionally resume automatically when network traffic arrives.
+./bin/kube-vmctl pause --uid vm1 --to-disk --wake-on-network
+./bin/kube-vmctl resume --uid vm1
+</code></pre>
+<p>By default, pause stops guest CPUs without writing RAM to disk or enabling
+automatic network resume. <code>--to-disk</code> additionally quiesces device I/O, writes
+guest RAM to a private temporary file, then releases its resident memory without
+changing guest memory addresses. Resuming a disk-paused VM loads RAM back before
+allowing device I/O and CPUs to run.
+The memory file is temporary, not a restartable checkpoint; the daemon must stay
+running. Use <strong>save</strong> for checkpoints that survive daemon shutdown.</p>
+<p>In the dashboard's <strong>Details &amp; actions</strong>, <strong>Pause</strong> keeps RAM in memory and
+<strong>Pause to disk</strong> explicitly spills it. Enable <strong>Wake on network activity</strong>
+before pausing to opt in to automatic resume; it is off by default and can be
+used with either pause mode. <code>POST /api/v1/vms/pause?uid=&lt;uid&gt;</code> accepts a JSON
+body with boolean options <code>to_disk</code> and <code>wake_on_network</code>, both defaulting to
+<code>false</code>; query parameters and form fields also accept literal <code>true</code> or <code>false</code>.
+Repeating pause can enable additional options, but does not disable
+ones already enabled; resume first to reset them.</p>
+<p>Memory files require space approximately equal to the VM's configured RAM. Set
+<code>TMPDIR</code> for the daemon to a directory on a disk-backed filesystem to move RAM
+to disk; a memory-backed temporary directory such as tmpfs does not provide the
+same host-memory savings. RAM can contain credentials and other sensitive data;
+the temporary files are private, but are not encrypted.
+Pause and resume wait for disk I/O to complete, so large VMs can take longer.
+If restoring RAM fails, the VM remains paused rather than running with incomplete
+memory; correct the storage problem and retry resume.</p>
+<p>With <code>--wake-on-network</code>, an incoming TAP or NAT frame automatically resumes a
+paused VM.
+The triggering frame is held until RAM is restored, then processed normally.
+Any incoming traffic, including broadcasts and ARP, can wake the VM; this is not
+limited to established connections or a particular port. Host routing and
+firewall rules must allow traffic to reach the VM's network backend. Without a
+network device, use an explicit resume.
+Pause-to-disk is unavailable for VSock devices, whose I/O cannot currently be
+quiesced safely.</p>
+<h2 id="vm-checkpoints-save-resume-and-move-hosts">VM checkpoints: save, resume, and move hosts</h2>
+<p>New <strong>version 3</strong> checkpoints save guest RAM, vCPU registers and extended state,
+MSRs/CPUID, interrupt controllers, timers/clock, UART registers, virtio registers,
+packed-ring cursors, and logical contents of every disk (including COW, RAM disks,
+and read-only ISO media). Saving pauses guest CPUs and quiesces device I/O while
+capturing RAM and copying disks, then preserves the previous running/paused state.
+This is a full checkpoint, not an incremental snapshot or live migration: large
+disks can cause significant downtime and require equivalent additional space.</p>
+<pre><code class="language-sh"># Save a running VM. Paths are on the daemon host.
+./bin/kube-vmctl save --uid vm1 --path /var/lib/kube-vm/checkpoints/vm1.snap
+
+# Inspect metadata, the sibling storage directory, sizes and disk checksums.
+./bin/kube-vmctl snapshot inspect /var/lib/kube-vm/checkpoints/vm1.snap
+
+# Start a NEW VM from the checkpoint; no kernel/initrd/base image is needed.
+./bin/kube-vmctl start --uid resumed --detach \
+  --snapshot /var/lib/kube-vm/checkpoints/vm1.snap
+
+# Or resume as a standalone VM, without a daemon.
+./bin/kube-vm --snapshot /var/lib/kube-vm/checkpoints/vm1.snap
+
+# Replace an existing VM with its saved checkpoint.
+./bin/kube-vmctl restore --uid vm1 --path /var/lib/kube-vm/checkpoints/vm1.snap
+</code></pre>
+<p>Create the checkpoint's parent directory first. Saving produces <strong>two artifacts</strong>:
+the compressed state file and a uniquely named sibling storage directory shown
+as <code>storage_dir</code> by <code>snapshot inspect</code>. Keep both, with the same relative layout,
+when copying to another host. The original kernel, initrd, disk base and overlays
+are not required at the destination. Disk sizes and SHA-256 hashes are checked
+before restore; do not edit the checkpoint's disk assets.</p>
+<p>Each restore creates a private <code>.kube-vm-restore-*</code> directory beside the checkpoint
+and runs against those disk copies, never the saved assets. These directories hold
+persistent guest changes and are <strong>not automatically deleted</strong>. VM details expose
+their disk paths. Re-saving an existing checkpoint publishes new uniquely named
+assets; old asset directories are retained for safety and can be removed manually
+when no checkpoint references them. Protect/transfer all artifacts as sensitive
+data: RAM and disks may contain credentials; encryption is not supplied.</p>
+<p><strong>Restore replaces the current VM</strong>, including its disks, with the saved state.
+Current changes are not carried over; save them separately first. Existing
+console sessions disconnect and must reconnect. In the dashboard use <strong>Details &amp;
+actions → Save snapshot / Restore snapshot</strong>, or <strong>New VM → Advanced → Resume from
+checkpoint</strong> to boot a new instance. Saved memory/CPU/network settings override
+ordinary launch-form and CLI boot defaults.</p>
+<h3 id="host-and-device-compatibility">Host and device compatibility</h3>
+<ul>
+<li>Destination must run compatible Linux/amd64 KVM and this checkpoint format.
+  CPU execution features, XSAVE layout, and KVM capabilities are checked
+  conservatively. Different physical cache geometry or APIC IDs are permitted,
+  but arbitrary Intel/AMD/model/kernel changes are not promised. TSC frequency
+  differences require supported KVM scaling. Test target hosts before relying on
+  checkpoints for recovery or migration.</li>
+<li>TAP/NAT backends are recreated. Saved NAT identity is retained even if the new
+  VM UID differs. <strong>Stop the original before resuming the copy on a shared
+  network</strong> to avoid duplicate IP/network identities. A TAP-mode checkpoint can
+  use <code>--tap &lt;destination-interface&gt;</code>; this does not change its network mode.
+  Destination permissions, routing, and firewall configuration must be suitable.</li>
+<li>Host-side NAT connection tracking, external TCP connections, shared console
+  sessions, and host descriptors are not checkpointed. Connections may need
+  re-establishing. Live VSock and vhost-net checkpoints are explicitly unsupported.</li>
+<li>Newly booted guests do not advertise nested VMX/SVM or supervisor XSAVES state,
+  which are not supported by this format. Already-running guests exposing these
+  features may be rejected when saving; restart them with the updated VMM first.</li>
+<li>Old version 1/2 files remain inspectable but <strong>cannot be safely resumed</strong>:
+  they omitted essential CPU, device-queue, and disk state. Create a new checkpoint
+  with the updated VMM rather than attempting a partial restore.</li>
+<li>Only restore trusted checkpoints. Disk hashes detect accidental corruption,
+  not authenticity; checkpoints are neither signed nor encrypted. In-memory state
+  of remote services is outside the VM and cannot be rolled back with the guest.</li>
+</ul>
+            <nav class="next-page" aria-label="Guide navigation">
+                <a href="index.html#guides">← All guides</a><a href="howto-storage.html">Next: Storage &amp; boot options →</a>
+            </nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Practical guides · Linux + KVM + Go</footer>
+</body>
+</html>

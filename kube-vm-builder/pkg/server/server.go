@@ -19,12 +19,13 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"kube-vm-builder/pkg/builder"
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm-builder/pkg/frontend"
 	"kube-vm-builder/pkg/imageauth"
 	"kube-vm-builder/pkg/protocol"
+
+	"golang.org/x/sys/unix"
 )
 
 type Config struct {
@@ -406,25 +407,19 @@ func (w *eventWriter) Write(p []byte) (int, error) {
 // ListenUnix never removes an existing entry. Its parent must be operator-owned
 // and not writable by other users.
 func ListenUnix(path string) (net.Listener, error) {
-	if imageauth.Elevated() {
-		return nil, fmt.Errorf("setuid/setgid execution refused")
-	}
-	if !filepath.IsAbs(path) {
-		return nil, fmt.Errorf("socket path must be absolute")
-	}
-	if err := secureParents(filepath.Dir(path)); err != nil {
+	if err := validateSocketPath(path); err != nil {
 		return nil, err
 	}
-	parent, err := os.Stat(filepath.Dir(path))
-	if err != nil {
-		return nil, err
-	}
-
-	if parent.Mode().Perm()&0022 != 0 || parent.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return nil, fmt.Errorf("socket parent must be owner-controlled and not group/world writable")
-	}
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("socket path already exists or cannot be inspected; remove stale sockets explicitly")
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("socket path %q exists and is not a socket; refusing to replace it", path)
+		}
+		if err := probeStaleSocket(path); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("stale socket at %q; stop any builder service and retry with --remove-stale-socket", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect socket %q: %w", path, err)
 	}
 	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -452,6 +447,71 @@ func ListenUnix(path string) (net.Listener, error) {
 	}
 	listener.(*net.UnixListener).SetUnlinkOnClose(true)
 	return listener, nil
+}
+
+func validateSocketPath(path string) error {
+	if imageauth.Elevated() {
+		return fmt.Errorf("setuid/setgid execution refused")
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("socket path must be absolute")
+	}
+	if err := secureParents(filepath.Dir(path)); err != nil {
+		return err
+	}
+	parent, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+
+	if parent.Mode().Perm()&0022 != 0 || parent.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("socket parent must be owner-controlled and not group/world writable")
+	}
+	return nil
+}
+
+// probeStaleSocket treats only connection refusal as proof of a stale stream
+// socket. Permission failures, timeouts and other errors must fail closed.
+func probeStaleSocket(path string) error {
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
+		_ = conn.Close()
+		return fmt.Errorf("builder socket %q is already accepting connections; stop the running builder before starting another instance", path)
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("cannot confirm socket %q is stale: %w", path, err)
+	}
+	return nil
+}
+
+// RemoveStaleSocket is an explicit operator recovery operation. The builder
+// service must be stopped first; do not run it concurrently with a startup.
+// It never follows symlinks or removes a non-socket or another owner's socket.
+func RemoveStaleSocket(path string) error {
+	if err := validateSocketPath(path); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect socket %q: %w", path, err)
+	}
+	if info.Mode()&os.ModeSocket == 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("refusing to remove %q: not an operator-owned socket", path)
+	}
+	if err := probeStaleSocket(path); err != nil {
+		return err
+	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("reinspect socket %q: %w", path, err)
+	}
+	if !os.SameFile(info, current) {
+		return fmt.Errorf("socket %q changed during inspection; refusing to remove it", path)
+	}
+	return os.Remove(path)
 }
 
 func secureParents(path string) error {

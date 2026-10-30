@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Configure the services | kube-vm guides</title>
+    <meta name="description" content="Bootstrap protected credentials, configure paths and TLS, and connect the VM and builder services." />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" />
+    <link rel="stylesheet" href="design.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<nav class="site-nav" aria-label="Main navigation">
+    <a class="wordmark" href="index.html">kube-vm<span> / guides</span></a>
+    <div><a href="index.html#guides">All guides</a><a href="index.html#contents">Design guide</a></div>
+</nav>
+<main class="guide-wrap" id="main">
+    <header class="guide-hero">
+        <p class="eyebrow">02 / Practical guide</p>
+        <h1>Configure the services</h1>
+        <p>Bootstrap protected credentials, configure paths and TLS, and connect the VM and builder services.</p>
+    </header>
+    <div class="guide-layout">
+        <nav class="guide-toc" aria-label="Practical guides">
+            <h2>Get started &amp; use</h2>
+            <ol>
+                <li><a href="howto-install.html">Install &amp; build</a></li>
+<li><a href="howto-configuration.html" aria-current="page">Configure the services</a></li>
+<li><a href="howto-images.html">Build &amp; sign images</a></li>
+<li><a href="howto-running.html">Run &amp; control VMs</a></li>
+<li><a href="howto-provisioning.html">Provision guest files &amp; SSH</a></li>
+<li><a href="howto-lifecycle.html">Pause &amp; checkpoint</a></li>
+<li><a href="howto-storage.html">Storage &amp; boot options</a></li>
+<li><a href="howto-networking.html">Network VMs</a></li>
+<li><a href="howto-web-api.html">Web UI &amp; API</a></li>
+            </ol>
+        </nav>
+        <article class="guide-article howto">
+
+
+<h2 id="shared-configuration-and-coordinated-startup">Shared configuration and coordinated startup</h2>
+<p>Initialize a protected installation without manually creating credentials:</p>
+<pre><code class="language-sh">sudo kube-vm config init
+# Stop both services before replacing their configuration and credentials:
+sudo systemctl stop kube-vm.target
+sudo kube-vm config reset --force
+sudo systemctl start kube-vm.target
+</code></pre>
+<p><code>init</code> refuses existing configuration or signing keys. It creates mode <code>0700</code>
+directories, a mode <code>0600</code> configuration, independent 256-bit VM/builder API
+tokens, an Ed25519 image signing identity in <code>/etc/kube-vm/keys/image.key</code>
+and <code>image.pub</code>, and a one-year self-signed ECDSA P-256 localhost TLS certificate/key.
+The configuration contains key <strong>paths</strong>, not private-key material. Both services
+use the generated certificate for HTTPS on <code>https://127.0.0.1:9090</code> and
+<code>https://127.0.0.1:9091</code>; SANs include <code>localhost</code>, <code>127.0.0.1</code>, and <code>::1</code>.
+Trust that certificate explicitly in your browser or use <code>curl --cacert PATH</code>
+(the <code>kube_vm.tls_cert</code> path); do not disable certificate verification. Obtain
+the relevant API token locally from the protected configuration, not logs.
+Replace the pair with operator-issued certificates valid for the actual hostname
+or IP used by remote clients, not the wildcard bind address <code>0.0.0.0</code> or <code>::</code>.
+Both <code>tls_cert</code> and <code>tls_key</code> must be configured together; omitting both retains
+legacy HTTP. CLI <code>--tls-cert</code> / <code>--tls-key</code> override the respective fields.</p>
+<p>Upgrading does not replace existing Ed25519 TLS files. If a client reports
+<code>tls: peer doesn't support any of the certificate's signature algorithms</code>, use
+the stop/reset/start sequence above to generate ECDSA P-256 TLS credentials.
+<strong><code>config reset --force</code> also rotates both API tokens and resets configuration</strong>;
+update API clients and reapply any custom settings. Image signing remains Ed25519,
+and signing keys and stored data are retained. Alternatively, stop both services
+and configure an operator-issued compatible certificate/key using <code>kube_vm.tls_cert</code>
+and <code>kube_vm.tls_key</code>, plus <code>builder.tls_cert</code> and <code>builder.tls_key</code>, then start
+both services; this avoids rotating tokens. Self-signed certificate trust and
+hostname/IP validation for LAN access are separate issues: the generated
+certificate must still be trusted and only covers the localhost SANs listed above.</p>
+<p>The generated layout uses <code>/var/lib/kube-vm/{vms,snapshots,base-disks,builder}</code>,
+<code>/run/kube-vm/control.sock</code>, and <code>/run/kube-vm-builder/builder.sock</code>. VM disks
+and <code>saved-configs.json</code> use <code>kube_vm.vm_dir</code> (saved configs remain beside the
+control socket when no VM directory is configured); base-image discovery and selection use
+<code>kube_vm.image_dir</code>; relative snapshot save/restore/boot paths are resolved
+under <code>kube_vm.snapshot_dir</code> (parent traversal is rejected). Absolute snapshot
+paths remain explicit overrides. These optional fields also have <code>--vm-dir</code>,
+<code>--image-dir</code>, and <code>--snapshot-dir</code> overrides; absent fields retain the old
+defaults and <code>KUBE_VM_VM_DIR</code> / <code>KUBE_VM_BASE_DISK_DIR</code> behavior. The builder also
+uses <code>kube_vm.image_dir</code> for completed disks (default
+<code>/var/lib/kube-vm/base-disks</code> without configuration); <code>kube-vm-builder serve
+--image-dir /absolute/path</code> overrides it. Keep both daemons pointed at the same
+directory. Its private <code>builder.work_dir</code> contains only jobs, not new completed
+outputs. Successful builds appear in the VM BaseDisks dropdown on returning to
+the VM page; signing <code>.manifest</code>/<code>.sig</code> sidecars and nonregular files are excluded.
+The dropdown refreshes when the connection token changes, the New VM form opens,
+or an open form regains focus. Lookup errors appear below Base disk; check the
+token and access to the reported image directory rather than resetting config.
+Initialization does not enforce image-signature policy.</p>
+<p>Older generated configurations containing both <code>layout.data_dir</code> and
+<code>kube_vm.image_dir</code> equal to that data directory's <code>images</code> subdirectory are
+recognized automatically: new builds and primary discovery use <code>base-disks</code>,
+while VM discovery/selection also retains that layout's old <code>images</code> directory.
+Restart both upgraded services; <strong>no config reset or token rotation is needed</strong>.
+Custom image paths (including <code>images</code> without managed layout metadata) and
+explicit <code>--image-dir</code> overrides are honored without adding fallback directories.
+No existing files are moved, deleted, overwritten, or automatically imported
+into builder-session ownership. Old <code>builder.work_dir/artifacts</code> outputs remain
+untouched; operators may verify and copy them and their sidecars into the shared
+base-disk directory offline, using new names if necessary. Before resetting an
+old layout or changing its image path, migrate any needed old <code>images</code> files
+offline; the legacy fallback applies only to recognized old generated configs.</p>
+<p>For an unprivileged, separate layout, use clean absolute paths under directories
+you own (never shared writable or symlinked directories):</p>
+<pre><code class="language-sh">kube-vm config init --config &quot;$HOME/kube-vm/etc/config.json&quot; \
+  --data-dir &quot;$HOME/kube-vm/data&quot; --runtime-dir &quot;$HOME/kube-vm/run&quot;
+</code></pre>
+<p>The builder runtime directory is <code>--runtime-dir</code> plus <code>-builder</code>; custom service
+units must recreate both runtime directories with mode <code>0700</code> after reboot.
+Existing private layout directories must already have mode <code>0700</code>. Setuid/setgid
+initialization is always rejected; normal <code>sudo</code> root execution is supported.
+<code>reset --force</code> retains a managed configuration's saved layout and refuses
+relocation or a changed signing-key path.
+It atomically replaces configuration, renews tokens and TLS, and writes a <code>0600</code>
+<code>config.json.backup-*</code>. <strong>VM disks, snapshots, images, builder artifacts and
+signing keys are never deleted or rotated.</strong> Old TLS files and backups are kept
+for recovery and may be removed manually once no service uses them. Renew TLS
+before expiry; reset requires re-trusting the new certificate and updating API
+clients. Recovery of malformed/manual configuration additionally requires
+explicit <code>--data-dir</code> and <code>--runtime-dir</code>, a protected existing configuration,
+and the existing valid <code>0600</code> signing pair at the fixed <code>keys/image.key</code> and
+<code>keys/image.pub</code> paths. Recovery never guesses paths from corrupt JSON and
+never creates a replacement signing identity.</p>
+<p>All three binaries accept <code>--config /etc/kube-vm/config.json</code> (also after
+<code>kube-vm start</code>, <code>run</code>, or <code>boot</code>). An absent default file preserves the old
+defaults; an explicit file must exist. Configuration is bounded to 64 KiB and
+rejects unknown fields, trailing JSON, symlinks, and nonregular files. It must
+be mode <code>0600</code>, owned by the effective user or root, with nonsymlink,
+operator/root-owned ancestors that are not group/world writable. Shared
+temporary directories are intentionally unsupported. Setuid/setgid execution
+permits only the fixed system path, with root ownership throughout.</p>
+<p>Example (replace the token placeholders with independent random tokens of at
+least 32 characters; these are not usable credentials):</p>
+<pre><code class="language-json">{
+  &quot;kube_vm&quot;: {
+    &quot;server&quot;: true,
+    &quot;socket&quot;: &quot;/run/kube-vm/control.sock&quot;,
+    &quot;web_host&quot;: &quot;127.0.0.1&quot;,
+    &quot;web_port&quot;: 9090,
+    &quot;image_dir&quot;: &quot;/var/lib/kube-vm/base-disks&quot;,
+    &quot;web_token&quot;: &quot;&lt;random VM API token&gt;&quot;
+  },
+  &quot;builder&quot;: {
+    &quot;enabled&quot;: true,
+    &quot;socket&quot;: &quot;/run/kube-vm-builder/builder.sock&quot;,
+    &quot;http&quot;: &quot;127.0.0.1:9091&quot;,
+    &quot;token&quot;: &quot;&lt;independent random builder API token&gt;&quot;,
+    &quot;work_dir&quot;: &quot;/var/lib/kube-vm-builder&quot;,
+    &quot;signing_key&quot;: &quot;/var/lib/kube-vm-builder/image.key&quot;,
+    &quot;max_size&quot;: &quot;64G&quot;
+  }
+}
+</code></pre>
+<p>All fields are optional; explicit empty strings, <code>false</code>, and <code>0</code> are retained.
+CLI flags override configuration. For builder HTTP authentication the order is
+<code>--token</code>, <code>KUBEVM_BUILDER_TOKEN</code> (including an explicitly empty value), config,
+then the empty default. Disable builder TCP with <code>"http": ""</code>. Builder TCP accepts
+literal IP addresses only; non-loopback addresses require HTTPS. Use explicit
+<code>0.0.0.0:9091</code> or <code>[::]:9091</code> for wildcard binding, not an empty host.
+Keys are <strong>file paths</strong>, never private-key contents. Provision
+an Ed25519 key with <code>local-image keygen</code> as described below, or use the builder
+key-generation API once <code>signing_key</code> is configured.</p>
+<p><code>kubevmctl</code> and builder socket commands discover sockets from the shared file;
+explicit <code>--socket</code> / <code>--builder-socket</code> take precedence. An unprivileged client
+may skip an inaccessible, verified root-only default file; it must then use
+the default socket, an explicit socket flag, or an explicit user-owned <code>0600</code>
+configuration containing just socket settings. Malformed or unsafe files are
+not silently ignored. Clients never send configured tokens or private keys
+over the Unix socket.</p>
+<p>With <code>builder.enabled: true</code> (or an explicitly configured builder socket),
+the VM server proxies <code>POST /api/v1/builder/api/operate</code> and
+<code>GET /api/v1/builder/api/artifacts/NAME</code> to that fixed Unix socket. Use the
+<strong>VM</strong> web token for these requests. NDJSON build logs stream unchanged;
+downloads preserve the builder response. The builder's TCP token is neither
+needed nor forwarded over the private socket. All proxy endpoints require
+VM authentication and same-origin requests; with an empty VM token or
+<code>builder.enabled: false</code>, the proxy is disabled. Without any builder settings,
+integration remains disabled. In the VM web UI, enter your VM token in
+<strong>Connection</strong>, then choose <strong>Image builder</strong> to open <code>/builder/</code> on the same
+origin. No second token entry is needed: build, sign, streaming logs, cancellation,
+and downloads use the existing VM token, never a token in a URL. The navigation
+is disabled until integration is configured and a VM token is entered.
+Both workspaces share the light/dark appearance preference. The public page and
+assets contain no credentials; all builder API operations still require explicit
+VM authentication. The builder daemon must be running and its Unix socket
+accessible to the VM service; an unavailable daemon returns an error.
+The separate standalone builder UI stays at port 9091 and still requires its
+independent builder token.
+Both builder UIs include selectable Dockerfile presets from <code>/Dockerfiles</code>,
+embedded at compile time with no runtime file dependency. Selecting a preset
+populates the Dockerfile editor; edits are submitted with the build. Choose
+<strong>Custom / Existing Docker image</strong> to keep editing, or clear the editor to export
+an existing image. Embedded copies in <code>kube-vm-builder/pkg/frontend/Dockerfiles</code>
+must remain byte-identical to the root examples (checked by tests).
+The Ubuntu example includes the demo login <strong>ubuntu/ubuntu</strong> and passwordless
+sudo; change these before deployment. Build it with tag <strong>ubuntu:systemd</strong>
+before using the Kubernetes preset, which depends on that base image.
+The proxy does not enforce VM image signature verification.</p>
+            <nav class="next-page" aria-label="Guide navigation">
+                <a href="index.html#guides">← All guides</a><a href="howto-images.html">Next: Build &amp; sign images →</a>
+            </nav>
+        </article>
+    </div>
+</main>
+<footer class="site-footer">kube-vm / Practical guides · Linux + KVM + Go</footer>
+</body>
+</html>

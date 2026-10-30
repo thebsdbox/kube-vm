@@ -141,7 +141,7 @@ func TestTemplateRejectsProvisioningContents(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "one-shot") {
 		t.Fatalf("template error = %v", err)
 	}
-	if _, err := os.Stat(templateConfigPath(socket)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(socket), "saved-configs.json")); !os.IsNotExist(err) {
 		t.Fatal("provisioning contents were persisted")
 	}
 }

@@ -519,7 +519,7 @@
     <a class="skip-link" href="#main">Skip to content</a>
     <nav class="site-nav" aria-label="Main navigation">
         <a class="wordmark" href="index.html">kube-vm<span> / under the hood</span></a>
-        <div><a href="#use-cases">Use-cases</a><a href="#contents">Design guide</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
+        <div><a href="#guides">Get started</a><a href="#use-cases">Use-cases</a><a href="#contents">Design guide</a><a href="https://github.com/thebsdbox/kube-vm">Source ↗</a></div>
     </nav>
     <main class="page-wrap" id="main">
         <section class="hero">
@@ -544,6 +544,22 @@
                     Capture and restore VM state to speed up repeatable test scenarios.
                 </div>
             </div>
+        </section>
+
+        <section class="section" id="guides" style="--delay: .02s;" aria-labelledby="guides-title">
+            <h2 id="guides-title">Get started &amp; use kube-vm</h2>
+            <p class="section-sub">Practical, step-by-step guides from host setup to VM operations. Start with installation, then choose the features you need.</p>
+            <ol class="contents-grid">
+                <li><a href="howto-install.html"><strong>Install &amp; build</strong><span>Check prerequisites, build the binaries and start the services.</span></a></li>
+                <li><a href="howto-configuration.html"><strong>Configure the services</strong><span>Initialize credentials, TLS, paths and builder integration.</span></a></li>
+                <li><a href="howto-images.html"><strong>Build &amp; sign images</strong><span>Turn Docker images into ext4 disks and manage artifacts.</span></a></li>
+                <li><a href="howto-running.html"><strong>Run &amp; control VMs</strong><span>Boot directly or use the daemon, CLI, console, SSH and vsock.</span></a></li>
+                <li><a href="howto-provisioning.html"><strong>Provision guest files &amp; SSH</strong><span>Inject files safely into new overlays and authorize guest accounts.</span></a></li>
+                <li><a href="howto-lifecycle.html"><strong>Pause &amp; checkpoint</strong><span>Spill RAM, save full checkpoints and restore VMs.</span></a></li>
+                <li><a href="howto-storage.html"><strong>Storage &amp; boot options</strong><span>Inspect I/O, use raw or CoW disks, ISO and firmware boot.</span></a></li>
+                <li><a href="howto-networking.html"><strong>Network VMs</strong><span>Configure TAP, NAT and multiple guest interfaces.</span></a></li>
+                <li><a href="howto-web-api.html"><strong>Web UI &amp; API</strong><span>Launch in the browser and call authenticated endpoints.</span></a></li>
+            </ol>
         </section>
 
         <section class="section" id="use-cases" style="--delay: .02s;" aria-labelledby="use-cases-title">
@@ -822,10 +838,10 @@
         <section class="cta">
             <div>
                 <h2>Start experimenting in minutes.</h2>
-                <p>Use the CLI to boot your first VM, then open the WebUI for live interaction and console visibility.
+                <p>Check your host, build the binaries, and choose a direct boot or managed service.
                 </p>
             </div>
-            <code>kube-vmctl start dev-node-01 --cpus 2 --memory 4096</code>
+            <a href="howto-install.html"><code>Start with installation →</code></a>
         </section>
 
         <p class="footer">kube-vm.io • KVM-powered Kubernetes virtualization with CLI and WebUI parity.</p>
