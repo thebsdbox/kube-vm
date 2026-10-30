@@ -27,6 +27,7 @@ http://127.0.0.1:9090
 Web features:
 
 - dark dashboard by default (switch to light mode with the appearance control); the sidebar links to instances, utilization, console, guest web port, configurations, and connection settings
+- expand **Workspace** → **Instances** for a live tree of VMs and their running, paused, or stopped status; select a VM to jump to its controls. **New instance** is also under **Workspace**.
 - utilization history graphs use live samples collected in the browser every five seconds; choose a source, metric, and time window under **Statistics** → **Show History** (history is cleared on reload)
 - start/stop VM
 - list VM state

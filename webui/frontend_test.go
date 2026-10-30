@@ -827,11 +827,19 @@ func TestWorkspaceCardsAndNavigation(t *testing.T) {
 	script := `
 const assert = require('node:assert/strict');
 class Element {
-	constructor(tag = 'div') { this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.events = {}; this.value = ''; this.open = false; }
+	constructor(tag = 'div') {
+		this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.events = {}; this.value = ''; this.open = false;
+		this.classes = new Set();
+		this.classList = {
+			add: name => this.classes.add(name),
+			toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name)
+		};
+	}
 	set textContent(value) { this.text = value; this.children = []; }
 	get textContent() { return this.text || ''; }
 	appendChild(child) { this.children.push(child); return child; }
 	setAttribute(name, value) { this.attributes[name] = value; }
+	removeAttribute(name) { delete this.attributes[name]; }
 	getAttribute(name) { return this.attributes[name] || null; }
 	addEventListener(name, callback) { this.events[name] = callback; }
 	get options() { return this.children; }
@@ -894,6 +902,9 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.deepEqual(configRowsEl.querySelectorAll('button').map(button => button.textContent), ['Load', 'Start', 'Template', 'Delete']);
 	showRows([]);
 	assert.match(text(rows), /Your next machine starts here/);
+	const tree = document.getElementById('instance-tree');
+	assert.equal(tree.children.length, 1);
+	assert.match(text(tree), /No instances/);
 	rows.querySelectorAll('button')[0].events.click();
 	assert.equal(document.getElementById('launch-panel').open, true);
 	const vm = {uid: '<script>unsafe</script>', state: 'running', num_cpu: 2, mem_mib: 512, uptime_sec: 60, kernel: '/kernel', nics: [], storage: []};
@@ -902,6 +913,7 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	const card = rows.children[0];
 	assert.equal(card.tagName, 'ARTICLE');
 	assert.ok(text(card).includes(vm.uid)); // Machine IDs are text, not innerHTML.
+	assert.equal(tree.children[0].children[0].children[0].textContent, vm.uid);
 	assert.ok(!text(card).includes('CPU seconds')); // Detailed metrics stay out of cards.
 	let buttons = rows.querySelectorAll('button');
 	assert.deepEqual(buttons.map(button => button.getAttribute('data-action')), ['console', 'statistics', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop']);
@@ -998,6 +1010,42 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.match(text(document.getElementById('vm-statistics')), /Storage activity/);
 	showRows([]);
 	assert.equal(expandedVMs.size, 0);
+	for (const state of ['running', 'paused', 'stopped', 'unknown']) {
+		showRows([{...vm, state}]);
+		const link = tree.children[0].children[0];
+		assert.equal(link.children[1].textContent, state);
+		assert.equal(link.children[1].className, 'state ' + state);
+	}
+	showRows([vm, {...vm, uid: 'paused-machine', state: 'paused'}, {...vm, uid: 'stopped-machine', state: 'stopped'}]);
+	assert.equal(tree.children.length, 3);
+	const instanceLinks = () => tree.querySelectorAll('[data-vm]');
+	const instancesNav = document.getElementById('instances-nav');
+	document.querySelectorAll = () => [instancesNav, ...instanceLinks()];
+	instanceLinks()[1].events.click();
+	assert.equal(selectedSidebarVM, 'paused-machine');
+	assert.equal(instanceLinks()[1].getAttribute('aria-current'), 'true');
+	assert.equal(rows.children[1].scrolled, true);
+	assert.equal(document.activeElement, rows.children[1]);
+	showRows([vm, {...vm, uid: 'paused-machine', state: 'running'}]);
+	assert.equal(tree.children.length, 2);
+	assert.equal(instanceLinks()[1].children[1].textContent, 'running');
+	assert.equal(instanceLinks()[1].getAttribute('aria-current'), 'true');
+	assert.equal(document.activeElement, rows.children[1]); // Keep card focus through polling.
+	instanceLinks()[1].focus();
+	showRows([vm, {...vm, uid: 'paused-machine', state: 'paused'}]);
+	assert.equal(document.activeElement, instanceLinks()[1]); // Keep keyboard focus in the tree.
+	assert.equal(instanceLinks()[1].children[1].textContent, 'paused');
+	selectSidebarItem(instancesNav);
+	showRows([vm]);
+	assert.equal(selectedSidebarVM, null);
+	assert.equal(instanceLinks()[0].getAttribute('aria-current'), null);
+	instanceLinks()[0].events.click();
+	showRows([]);
+	assert.equal(selectedSidebarVM, null);
+	assert.equal(instancesNav.getAttribute('aria-current'), 'true');
+	assert.equal(document.activeElement, instancesNav);
+	assert.equal(tree.children.length, 1);
+	assert.match(text(tree), /No instances/);
 })().catch(error => { console.error(error); process.exit(1); });
 `
 	cmd := exec.Command(node, "-e", script)
@@ -1016,9 +1064,17 @@ func TestDashboardThemeAndSidebar(t *testing.T) {
 			t.Errorf("missing navigation target %s", target)
 		}
 	}
+	workspaceNav := regexp.MustCompile(`(?s)<nav aria-label="Workspace">(.*?)</nav>`).FindString(frontendHTML)
+	manageNav := regexp.MustCompile(`(?s)<nav aria-label="Manage">(.*?)</nav>`).FindString(frontendHTML)
+	if !strings.Contains(workspaceNav, `data-reveal="launch-panel"`) || strings.Contains(manageNav, `data-reveal="launch-panel"`) {
+		t.Fatal("New instance must be under Workspace, not Manage")
+	}
+	if !strings.Contains(workspaceNav, `<details class="instance-branch" open>`) || !strings.Contains(workspaceNav, `id="instance-tree"`) {
+		t.Fatal("Instances must have an expandable navigation tree")
+	}
 	themeStart := strings.Index(frontendHTML, "function applyTheme(")
 	themeEnd := strings.Index(frontendHTML, "function token()")
-	workspaceStart := strings.Index(frontendHTML, "function initWorkspace()")
+	workspaceStart := strings.Index(frontendHTML, "function selectSidebarItem(")
 	workspaceEnd := strings.Index(frontendHTML, "async function refresh()")
 	if themeStart < 0 || themeEnd <= themeStart || workspaceStart < 0 || workspaceEnd <= workspaceStart {
 		t.Fatal("theme or workspace implementation not found")
@@ -1039,8 +1095,10 @@ class Element {
 	setAttribute(name, value) { this.attributes[name] = value; }
 	removeAttribute(name) { delete this.attributes[name]; }
 	closest() { return this.sidebar; }
+	focus() { document.activeElement = this; }
 }
 const links = [new Element(true, 'machines-panel'), new Element(true, 'statistics-panel')];
+links[0].tagName = 'SUMMARY';
 const toolbar = new Element(false, 'launch-panel');
 const document = {
 	body: new Element(),
@@ -1051,6 +1109,7 @@ const themeToggleEl = new Element();
 const preferences = new Map();
 const localStorage = {getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value)};
 const term = null;
+let selectedSidebarVM = null;
 const revealed = [];
 function revealPanel(target) { revealed.push(target); }
 ` + frontendHTML[themeStart:themeEnd] + frontendHTML[workspaceStart:workspaceEnd] + `
@@ -1067,6 +1126,7 @@ assert.equal(preferences.get('kubevm_web_theme'), 'light');
 assert.equal(document.body.classList.contains('dark'), false);
 initWorkspace();
 links[0].events.click();
+assert.equal(document.activeElement, links[0]);
 links[1].events.click();
 assert.equal(links[0].classes.has('active'), false);
 assert.equal(links[0].attributes['aria-current'], undefined);

@@ -53,14 +53,27 @@ const frontendHTML = `<!doctype html>
 		}
     @keyframes reveal { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 	.wrap { width: 100%; max-width: none; margin: 0 auto; display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: 0 28px; padding: 0 28px 48px 0; }
-	.sidebar { grid-column: 1; grid-row: 1 / span 20; position: sticky; top: 0; align-self: start; height: 100vh; display: flex; flex-direction: column; padding: 24px 12px; background: var(--sidebar); border-right: 1px solid var(--line); }
+	.sidebar { grid-column: 1; grid-row: 1 / span 20; position: sticky; top: 0; align-self: start; height: 100vh; display: flex; flex-direction: column; padding: 24px 12px; background: var(--sidebar); border-right: 1px solid var(--line); overflow-y: auto; }
 	.sidebar-brand { display: flex; align-items: center; gap: 12px; padding: 6px 12px 24px; border-bottom: 1px solid var(--line); font-weight: 600; }
 	.sidebar-group { padding: 26px 12px 8px; color: var(--muted); font: 0.72rem "IBM Plex Mono", monospace; letter-spacing: 0.09em; text-transform: uppercase; }
-	.sidebar nav { display: grid; gap: 4px; }
-	.sidebar nav button { width: 100%; min-height: 36px; padding: 8px 12px; text-align: left; background: transparent; color: var(--muted); font-weight: 400; }
-	.sidebar nav button:hover, .sidebar nav button.active { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); transform: none; }
-	.sidebar nav button.active { font-weight: 600; }
-	.sidebar nav button span { display: inline-block; width: 26px; font-family: "IBM Plex Mono", monospace; }
+	.sidebar nav { display: grid; gap: 4px; flex-shrink: 0; }
+	.sidebar nav button, .sidebar nav summary { width: 100%; min-height: 36px; padding: 8px 12px; text-align: left; background: transparent; color: var(--muted); font: 400 0.85rem "Sora", sans-serif; border-radius: 10px; cursor: pointer; }
+	.sidebar nav button:hover, .sidebar nav summary:hover, .sidebar nav .active { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); transform: none; }
+	.sidebar nav .active { font-weight: 600; }
+	.sidebar nav [aria-hidden="true"] { display: inline-block; width: 26px; font-family: "IBM Plex Mono", monospace; }
+	.sidebar-brand, .sidebar-group, .sidebar-footer { flex-shrink: 0; }
+	.instance-branch { min-width: 0; }
+	.instance-branch > summary { display: flex; align-items: center; list-style: none; }
+	.instance-branch > summary::-webkit-details-marker { display: none; }
+	.instance-branch > summary::after { content: '+'; margin-left: auto; }
+	.instance-branch[open] > summary::after { content: '-'; }
+	.instance-tree { list-style: none; margin: 4px 8px 8px 24px; padding: 0 0 0 10px; border-left: 1px solid var(--line); }
+	.instance-tree li { position: relative; min-width: 0; }
+	.instance-tree li::before { content: ''; position: absolute; top: 18px; left: -10px; width: 10px; border-top: 1px solid var(--line); }
+	.sidebar nav .instance-link { display: flex; align-items: center; gap: 8px; padding: 8px; font-size: 0.75rem; }
+	.instance-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+	.instance-link .state { flex-shrink: 0; font-size: 0.6rem; padding: 2px 4px; border-radius: 3px; }
+	.instance-empty { padding: 8px; color: var(--muted); font-size: 0.75rem; }
 	.sidebar-footer { margin-top: auto; padding: 14px 12px 0; border-top: 1px solid var(--line); color: var(--muted); font: 0.76rem "IBM Plex Mono", monospace; }
 	.wrap > header, .wrap > .panel { grid-column: 2; min-width: 0; }
 	.wrap > .panel { margin-top: 20px; }
@@ -153,7 +166,7 @@ const frontendHTML = `<!doctype html>
 	input:disabled { opacity: 0.55; }
 	input[type="checkbox"] { min-height: 18px; height: 18px; width: 18px; padding: 0; accent-color: var(--accent); }
 	button { min-height: 42px; font-size: 0.85rem; padding: 10px 16px; }
-	button:focus-visible, summary:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+	button:focus-visible, summary:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .vm-card:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 	.primary, .toggle-on { color: var(--panel); background: var(--accent); }
 	.ghost, .toggle-off { color: var(--ink); background: var(--bg); border: 1px solid var(--line); }
 	.danger { color: var(--stop); background: transparent; border: 1px solid var(--line); }
@@ -197,7 +210,7 @@ const frontendHTML = `<!doctype html>
 	.nic-mac-controls button { padding: 9px 10px; white-space: nowrap; }
 	.nic-row .nic-switch { grid-column: 1 / -2; display: flex; align-items: center; gap: 8px; }
 	@media (max-width: 960px) { .two { grid-template-columns: 1fr; } .console-tools { max-width: none; } }
-	@media (max-width: 800px) { .wrap { display: block; padding: 0 16px 32px; } .sidebar { position: static; height: auto; margin: 0 -16px 20px; padding: 12px 16px; border-right: 0; border-bottom: 1px solid var(--line); } .sidebar-brand { padding: 4px 8px 12px; } .sidebar-group, .sidebar-footer { display: none; } .sidebar nav { display: flex; overflow-x: auto; gap: 4px; } .sidebar nav button { white-space: nowrap; width: auto; } .wrap > .panel { margin-top: 18px; } }
+	@media (max-width: 800px) { .wrap { display: block; padding: 0 16px 32px; } .sidebar { position: static; height: auto; margin: 0 -16px 20px; padding: 12px 16px; border-right: 0; border-bottom: 1px solid var(--line); } .sidebar-brand { padding: 4px 8px 12px; } .sidebar-group, .sidebar-footer { display: none; } .sidebar nav { display: flex; align-items: start; overflow-x: auto; gap: 4px; } .sidebar nav button { white-space: nowrap; width: auto; } .instance-branch { flex: 0 0 230px; } .sidebar nav .instance-link { width: 100%; } .wrap > .panel { margin-top: 18px; } }
 	@media (max-width: 600px) { .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .nic-row .nic-controls { grid-template-columns: minmax(0, 1fr) auto; } .nic-row .nic-controls label:first-child, .nic-row .nic-mac-controls { grid-column: 1 / -1; } .vm-card { padding: 18px; } }
 	.masthead { padding: 22px 0; border-bottom: 1px solid var(--line); }
 	.brand-mark { border-radius: 4px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
@@ -222,14 +235,17 @@ const frontendHTML = `<!doctype html>
 			<div class="sidebar-brand"><span class="brand-mark" aria-hidden="true">kv</span><span>kube-vm</span></div>
 			<div class="sidebar-group">Workspace</div>
 			<nav aria-label="Workspace">
-				<button class="active" type="button" data-reveal="machines-panel" aria-current="true"><span aria-hidden="true">&#9635;</span>Instances</button>
+				<details class="instance-branch" open>
+					<summary class="active" id="instances-nav" data-reveal="machines-panel" aria-current="true"><span aria-hidden="true">&#9635;</span>Instances</summary>
+					<ul class="instance-tree" id="instance-tree" aria-label="Instances"><li class="instance-empty">Loading instances...</li></ul>
+				</details>
+				<button type="button" data-reveal="launch-panel"><span aria-hidden="true">+</span>New instance</button>
 				<button type="button" data-reveal="statistics-panel"><span aria-hidden="true">&#9685;</span>Utilization</button>
 				<button type="button" data-reveal="console-panel"><span aria-hidden="true">&gt;_</span>Console</button>
 				<button type="button" data-reveal="port-panel"><span aria-hidden="true">&#8599;</span>Guest web port</button>
 			</nav>
 			<div class="sidebar-group">Manage</div>
 			<nav aria-label="Manage">
-				<button type="button" data-reveal="launch-panel"><span aria-hidden="true">+</span>New instance</button>
 				<button type="button" data-reveal="saved-configurations"><span aria-hidden="true">&#9636;</span>Configurations</button>
 				<button type="button" data-reveal="connection-settings"><span aria-hidden="true">&#9881;</span>Connection</button>
 			</nav>
@@ -1739,6 +1755,7 @@ const frontendHTML = `<!doctype html>
     }
 
 		let dashboardVMs = [];
+		let selectedSidebarVM = null;
 		const expandedVMs = new Set();
 		const networkWakeVMs = new Set();
 
@@ -1834,9 +1851,11 @@ const frontendHTML = `<!doctype html>
 
 		function createVMCard(vm) {
 			const card = uiElement('article', 'vm-card');
+			card.setAttribute('data-instance', vm.uid);
+			card.tabIndex = -1;
 			const heading = uiElement('div', 'card-heading');
 			heading.appendChild(uiElement('h3', 'mono', vm.uid));
-			const state = ['running', 'paused', 'stopped'].includes(vm.state) ? vm.state : 'unknown';
+			const state = vmState(vm);
 			heading.appendChild(uiElement('span', 'state ' + state, state));
 			card.appendChild(heading);
 			const resources = uiElement('div', 'vm-resources');
@@ -1912,16 +1931,56 @@ const frontendHTML = `<!doctype html>
 			return card;
 		}
 
+		function vmState(vm) {
+			return ['running', 'paused', 'stopped'].includes(vm.state) ? vm.state : 'unknown';
+		}
+
+		function renderInstanceTree() {
+			const tree = document.getElementById('instance-tree');
+			tree.textContent = '';
+			if (!dashboardVMs.length) tree.appendChild(uiElement('li', 'instance-empty', 'No instances'));
+			for (const vm of dashboardVMs) {
+				const item = uiElement('li');
+				const link = uiElement('button', 'instance-link');
+				link.type = 'button';
+				link.setAttribute('data-vm', vm.uid);
+				link.setAttribute('data-action', 'instance');
+				link.title = vm.uid;
+				link.appendChild(uiElement('span', 'instance-name mono', vm.uid));
+				const state = vmState(vm);
+				link.appendChild(uiElement('span', 'state ' + state, state));
+				if (selectedSidebarVM === vm.uid) {
+					link.classList.add('active');
+					link.setAttribute('aria-current', 'true');
+				}
+				link.addEventListener('click', () => {
+					selectSidebarItem(link);
+					for (const card of rows.children) {
+						if (card.getAttribute('data-instance') === vm.uid) {
+							card.scrollIntoView({behavior: 'smooth', block: 'center'});
+							card.focus({preventScroll: true});
+						}
+					}
+				});
+				item.appendChild(link);
+				tree.appendChild(item);
+			}
+		}
+
 		function showRows(vms) {
 			dashboardVMs = Array.isArray(vms) ? vms : [];
 			const active = document.activeElement;
 			const focusVM = active && active.getAttribute('data-vm');
 			const focusAction = active && active.getAttribute('data-action');
+			const focusInstance = active && active.getAttribute('data-instance');
 			rows.textContent = '';
 			const present = new Set(dashboardVMs.map(vm => vm.uid));
 			for (const uid of storageSamples.keys()) if (!present.has(uid)) storageSamples.delete(uid);
 			for (const uid of expandedVMs) if (!present.has(uid)) expandedVMs.delete(uid);
 			for (const uid of networkWakeVMs) if (!present.has(uid)) networkWakeVMs.delete(uid);
+			if (selectedSidebarVM !== null && !present.has(selectedSidebarVM)) {
+				selectSidebarItem(document.getElementById('instances-nav'));
+			}
 			if (!dashboardVMs.length) {
 				const empty = uiElement('div', 'empty-state');
 				empty.appendChild(uiElement('strong', '', 'Your next machine starts here'));
@@ -1933,24 +1992,40 @@ const frontendHTML = `<!doctype html>
 				rows.appendChild(empty);
 			}
 			for (const vm of dashboardVMs) rows.appendChild(createVMCard(vm));
+			renderInstanceTree();
+			if (focusInstance) {
+				for (const card of rows.children) {
+					if (card.getAttribute('data-instance') === focusInstance) card.focus({preventScroll: true});
+				}
+			}
 			if (focusVM && focusAction) {
-				for (const button of rows.querySelectorAll('[data-vm]')) {
+				const container = focusAction === 'instance' ? document.getElementById('instance-tree') : rows;
+				for (const button of container.querySelectorAll('[data-vm]')) {
 					if (button.getAttribute('data-vm') === focusVM && button.getAttribute('data-action') === focusAction) button.focus({preventScroll: true});
 				}
 			}
+			if ((focusAction === 'instance' && !present.has(focusVM)) || (focusInstance && !present.has(focusInstance))) {
+				document.getElementById('instances-nav').focus({preventScroll: true});
+			}
 			updateVMStatisticsOptions();
+		}
+
+		function selectSidebarItem(item) {
+			selectedSidebarVM = item.getAttribute('data-action') === 'instance' ? item.getAttribute('data-vm') : null;
+			for (const link of document.querySelectorAll('.sidebar nav button, .sidebar nav summary')) {
+				link.classList.toggle('active', link === item);
+				if (link === item) link.setAttribute('aria-current', 'true');
+				else link.removeAttribute('aria-current');
+			}
 		}
 
 		function initWorkspace() {
 			for (const button of document.querySelectorAll('[data-reveal]')) {
 				button.addEventListener('click', () => {
 					revealPanel(button.getAttribute('data-reveal'));
+					if (button.tagName === 'SUMMARY') button.focus({preventScroll: true});
 					if (button.closest('.sidebar')) {
-						for (const link of document.querySelectorAll('.sidebar nav button')) {
-							link.classList.toggle('active', link === button);
-							if (link === button) link.setAttribute('aria-current', 'true');
-							else link.removeAttribute('aria-current');
-						}
+						selectSidebarItem(button);
 					}
 				});
 			}
