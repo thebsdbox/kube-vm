@@ -191,7 +191,7 @@ const sshHome = document.getElementById('ssh-access-home');
 	assert.equal(JSON.parse(requests.at(-1).options.body)['vsock-cid'], '7');
 	assert.equal(remembered.at(-1).vsock, '1024');
 	assert.equal(remembered.at(-1)['vsock-cid'], '7');
-	config.nics = [{tap: '', nat: true, vhost: false}, {tap: 'tap1', nat: false, vhost: true}];
+	config.nics = [{tap: '', nat: true, vhost: false, mac: '02:00:00:00:00:01'}, {tap: 'tap1', nat: false, vhost: true}];
 	assert.deepEqual(collectFormConfig().nics, config.nics);
 	await submit();
 	assert.equal(statusEl.textContent, 'started test');
@@ -201,6 +201,10 @@ const sshHome = document.getElementById('ssh-access-home');
 	assert.equal(multiNICStart.tap, '');
 	assert.match(multiNICStart.cmdline, /ip=dhcp/);
 	assert.deepEqual(remembered.at(-1).nics, config.nics);
+	await saveConfigToServer(config, 'network', '');
+	assert.deepEqual(JSON.parse(requests.at(-1).options.body).payload.nics, config.nics);
+	saveRecentConfigs([{payload: config}]);
+	assert.deepEqual(JSON.parse(stored.get('recent'))[0].payload.nics, config.nics);
 	config.nics = [{tap: 'myvm-1', nat: false, vhost: false, auto_tap: true}];
 	await submit();
 	assert.deepEqual(JSON.parse(requests.at(-1).options.body).nics, [{tap: 'myvm-1', nat: false, vhost: false}]);
@@ -590,6 +594,7 @@ class Element {
 	}
 }
 const addButton = new Element(), nicRowsEl = new Element();
+const crypto = {getRandomValues(bytes) { bytes.set([0xff, 0, 1, 2, 3, 4]); return bytes; }};
 const otherElements = new Map();
 const document = {
 	createElement: () => new Element(),
@@ -616,9 +621,24 @@ assert.equal(nicRowsEl.children.length, 1);
 let cfg = collectFormConfig();
 assert.deepEqual(cfg.nics, []);
 assert.equal(cfg.nat, false);
-const first = nicRowsEl.children[0];
+let first = nicRowsEl.children[0];
+assert.equal(first.querySelector('[data-nic="mac"]').value, '');
 first.querySelector('[data-nic="mode"]').value = 'nat';
 first.querySelector('[data-nic="mode"]').events.change();
+const generateMAC = first.querySelector('[data-nic="generate-mac"]');
+assert.equal(generateMAC.type, 'button');
+assert.equal(generateMAC['aria-label'], 'Generate guest MAC address');
+generateMAC.events.click();
+assert.equal(first.querySelector('[data-nic="mac"]').value, 'fe:00:01:02:03:04');
+assert.equal(collectFormConfig().nics[0].mac, 'fe:00:01:02:03:04');
+first.querySelector('[data-nic="mac"]').value = ' 02:AA:bb:00:00:01 ';
+cfg = collectFormConfig();
+assert.equal(cfg.nics[0].mac, '02:AA:bb:00:00:01');
+for (const invalid of ['bad', '02:00:00:00:00', '02:00:00:00:00:GG', '01:00:00:00:00:01', '00:00:00:00:00:00']) {
+	first.querySelector('[data-nic="mac"]').value = invalid;
+	assert.throws(collectFormConfig, /interface 1 guest MAC/);
+}
+first.querySelector('[data-nic="mac"]').value = '';
 addButton.events.click();
 const second = nicRowsEl.children[1];
 second.querySelector('[data-nic="mode"]').value = 'tap';
@@ -645,15 +665,23 @@ cfg = collectFormConfig();
 assert.deepEqual(cfg.nics, [{tap: '', nat: true, vhost: false}, {tap: 'tap1', nat: false, vhost: true}]);
 assert.equal(cfg.nat, true);
 assert.match(configSummary(cfg), /nat, tap:tap1 vhost/);
+second.querySelector('[data-nic="mac"]').value = ' 02:00:00:00:00:02 ';
+cfg = collectFormConfig();
+assert.equal(cfg.nics[1].mac, '02:00:00:00:00:02');
+assert.deepEqual(normalizeConfigPayload(JSON.parse(JSON.stringify(cfg))).nics, cfg.nics);
+applyFormConfig(cfg);
+assert.equal(nicRowsEl.children[1].querySelector('[data-nic="mac"]').value, '02:00:00:00:00:02');
+assert.deepEqual(collectFormConfig().nics, cfg.nics);
+first = nicRowsEl.children[0];
 first.querySelector('[data-nic="mode"]').value = 'none';
 first.querySelector('[data-nic="mode"]').events.change();
 assert.equal(first.querySelector('[data-nic="tap"]').disabled, true);
-assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true}]);
+assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]);
 applyFormConfig(cfg);
 assert.deepEqual(collectFormConfig().nics, cfg.nics);
-nicRowsEl.children[0].children[0].children[2].events.click();
-assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true}]);
-nicRowsEl.children[0].children[0].children[2].events.click();
+nicRowsEl.children[0].children[0].children[3].events.click();
+assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]);
+nicRowsEl.children[0].children[0].children[3].events.click();
 assert.deepEqual(collectFormConfig().nics, []);
 assert.equal(nicRowsEl.children.length, 0);
 applyFormConfig({tap: 'legacy0', vhost: true});
@@ -667,7 +695,7 @@ assert.equal(collectFormConfig().nics[0].auto_tap, true);
 applyFormConfig({uid: 'myvm', nics: [
 	{tap: 'myvm-1', auto_tap: true}, {tap: 'myvm-2', auto_tap: true}
 ]});
-nicRowsEl.children[0].children[0].children[2].events.click();
+nicRowsEl.children[0].children[0].children[3].events.click();
 assert.equal(nicRowsEl.children[0].querySelector('[data-nic="tap"]').value, 'myvm-1');
 assert.equal(networkLabel({network_interfaces: [{tap: 'tap0', nat: false, vhost: true}, {tap: 'nat1', nat: true, nat_guest_ip: '10.0.0.2'}], nics: [{name: 'counter'}]}), 'tap tap0 vhost, nat ip:10.0.0.2 tap:nat1');
 assert.equal(networkLabel({network_interfaces: [], tap: 'stale'}), 'none');

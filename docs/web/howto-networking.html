@@ -46,9 +46,11 @@
 <p>The web UI's <strong>Network interfaces</strong> section can add or remove NIC rows before
 launch. Each row chooses NAT or TAP from a dropdown. TAP names default to
 <code>&lt;VM UID&gt;-&lt;interface number&gt;</code> (shortened with a hash if needed to fit Linux's
-15-character limit), and can be overridden with a custom name. vhost-net
-remains unavailable. The VM start API and saved configurations accept a <code>nics</code> array:</p>
-<pre><code class="language-json">{&quot;nics&quot;:[{&quot;nat&quot;:true},{&quot;tap&quot;:&quot;tap1&quot;}]}
+15-character limit), and can be overridden with a custom name. Each row also
+accepts an optional guest MAC address, with a Generate button beside it;
+leave it blank to let the guest kernel
+choose one. vhost-net remains unavailable. The VM start API and saved configurations accept a <code>nics</code> array:</p>
+<pre><code class="language-json">{&quot;nics&quot;:[{&quot;nat&quot;:true},{&quot;tap&quot;:&quot;tap1&quot;,&quot;mac&quot;:&quot;02:00:00:00:00:01&quot;}]}
 </code></pre>
 <p>Each active row becomes a separate virtio-MMIO NIC in the guest. The existing
 <code>-nat</code>/<code>-tap</code> flags and top-level API fields still configure a single NIC when

@@ -24,6 +24,16 @@ remains unavailable. The VM start API and saved configurations accept a `nics` a
 {"nics":[{"nat":true},{"tap":"tap1"}]}
 ```
 
+Optionally set a guest MAC on each interface (or click **Generate** beside
+the MAC field in the web UI), for example
+`{"nics":[{"nat":true,"mac":"02:00:00:00:00:01"}]}`. For the single-NIC
+command-line path, use `--mac 02:00:00:00:00:01` with `--nat` or `--tap`
+(`kube-vm` also accepts `-mac` with `-nat` or `-tap`). The API's legacy
+single-NIC payload accepts top-level `mac` alongside `nat` or `tap`.
+MACs must be unique unicast Ethernet addresses. With no MAC specified,
+virtio-net does not advertise a MAC and the guest kernel selects one.
+The host TAP interface's MAC is separate from the guest MAC.
+
 Each active row becomes a separate virtio-MMIO NIC in the guest. The existing
 `-nat`/`-tap` flags and top-level API fields still configure a single NIC when
 `nics` is omitted. This is boot-time configuration, not device hotplug. Guest
