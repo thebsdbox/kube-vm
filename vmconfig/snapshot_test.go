@@ -72,6 +72,22 @@ func TestSnapshotOptionsPreservesGuestMAC(t *testing.T) {
 	}
 }
 
+func TestSnapshotOptionsPreservesSwitchSelection(t *testing.T) {
+	_, state := snapshotFixture(t)
+	state.Config.NetworkInterfaces = []virtio.NetworkConfig{
+		{Tap: "tap0", MAC: "02:00:00:00:00:01", Switch: true},
+	}
+	got, err := snapshotOptions(Options{RestoreTapName: "tap-new"}, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.NetworkInterfaces) != 1 || !got.NetworkInterfaces[0].Switch ||
+		got.NetworkInterfaces[0].MAC != "02:00:00:00:00:01" ||
+		got.NetworkInterfaces[0].Tap != "tap-new" {
+		t.Fatalf("restored switch NIC: %+v", got.NetworkInterfaces)
+	}
+}
+
 func seedSnapshotPointers(value reflect.Value) {
 	for i := 0; i < value.NumField(); i++ {
 		field := value.Field(i)

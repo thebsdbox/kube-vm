@@ -27,10 +27,11 @@ type NetDevice struct {
 // NetworkConfig describes one guest network interface and its host backend.
 // An empty TAP name with NAT disabled leaves the interface disconnected.
 type NetworkConfig struct {
-	Tap   string `json:"tap"`
-	NAT   bool   `json:"nat"`
-	Vhost bool   `json:"vhost"`
-	MAC   string `json:"mac,omitempty"`
+	Tap    string `json:"tap"`
+	NAT    bool   `json:"nat"`
+	Vhost  bool   `json:"vhost"`
+	MAC    string `json:"mac,omitempty"`
+	Switch bool   `json:"switch,omitempty"`
 }
 
 type netHandler struct {

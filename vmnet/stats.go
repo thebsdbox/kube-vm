@@ -30,6 +30,9 @@ func attachDevices(cfg *vmm.Config, uid string, interfaces []virtio.NetworkConfi
 	seenTAPs := make(map[string]bool)
 	seenMACs := make(map[string]bool)
 	for i, nic := range interfaces {
+		if nic.Switch && (nic.Tap == "" || nic.NAT || nic.MAC == "") {
+			return Config{}, fmt.Errorf("network interface %d: switch requires TAP and guest MAC, without NAT", i+1)
+		}
 		if nic.NAT && nic.Tap != "" {
 			return Config{}, fmt.Errorf("network interface %d: NAT and TAP are mutually exclusive", i+1)
 		}

@@ -68,6 +68,7 @@ var (
 	snapshot      string
 	tapName       string
 	macAddress    string
+	switchEnabled bool
 	baseDisk      string
 	natMode       bool
 	vhostNet      bool
@@ -268,6 +269,9 @@ func deleteTemplate(socketPath, name string) error {
 }
 
 func validateMACFlag() error {
+	if switchEnabled && (tapName == "" || natMode || macAddress == "") {
+		return fmt.Errorf("--switch requires --tap and --mac without --nat")
+	}
 	if macAddress == "" {
 		return nil
 	}
@@ -297,6 +301,7 @@ func templatePayloadFromFlags() (map[string]any, error) {
 		"cpu":            numCPU,
 		"tap":            tapName,
 		"mac":            macAddress,
+		"switch":         switchEnabled,
 		"nat":            natMode,
 		"vhost":          vhostNet,
 		"vsock":          vsockPort,
@@ -433,6 +438,7 @@ func newTemplateSaveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&snapshot, "snapshot", "", "path to a snapshot to restore before starting the VM")
 	cmd.Flags().StringVar(&tapName, "tap", "", "attach a virtio-net device backed by TAP (optional name)")
 	cmd.Flags().StringVar(&macAddress, "mac", "", "optional guest virtio-net MAC address (requires --tap or --nat)")
+	cmd.Flags().BoolVar(&switchEnabled, "switch", false, "register the TAP and guest MAC with kube-vm-switch before running the VM")
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
@@ -764,6 +770,7 @@ func newStartCmd() *cobra.Command {
 				"cpu":                  numCPU,
 				"tap":                  tapName,
 				"mac":                  macAddress,
+				"switch":               switchEnabled,
 				"nat":                  natMode,
 				"vhost":                vhostNet,
 				"vsock":                vsockPort,
@@ -826,6 +833,7 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "start VM and return without attaching console")
 	cmd.Flags().StringVar(&tapName, "tap", "", "attach a virtio-net device backed by TAP (optional name)")
 	cmd.Flags().StringVar(&macAddress, "mac", "", "optional guest virtio-net MAC address (requires --tap or --nat)")
+	cmd.Flags().BoolVar(&switchEnabled, "switch", false, "register the TAP and guest MAC with kube-vm-switch before running the VM")
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")

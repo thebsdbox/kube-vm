@@ -34,6 +34,29 @@ MACs must be unique unicast Ethernet addresses. With no MAC specified,
 virtio-net does not advertise a MAC and the guest kernel selects one.
 The host TAP interface's MAC is separate from the guest MAC.
 
+To opt a TAP NIC into kube-vm-switch forwarding, configure the VM daemon's
+`kube_vm.switch_socket` (or `kube-vm -switch-socket`) to point to the separate
+switch daemon's Unix socket, usually `/run/kube-vm-switch/control.sock`.
+Supply a guest MAC and select **Add to kube-vm-switch before boot** on that TAP
+row in the web UI, or run:
+
+```sh
+kube-vmctl start --tap tap0 --mac 02:00:00:00:00:01 --switch --detach
+```
+
+The start API accepts `{"nics":[{"tap":"tap0","mac":"02:00:00:00:00:01","switch":true}]}`
+(or legacy top-level `tap`, `mac`, and `switch`). Switch selection requires a
+TAP and guest MAC, not NAT. The VM daemon brings the TAP up, registers each
+selected NIC as `<VM UID>.eth<index>` before running the guest, and fails
+startup if any registration fails. It unregisters after the VM stops; the
+switch also retires registrations when TAP links disappear. Failed removals
+are reported and can be retried by stopping the VM again. Switch registrations are in-memory: after a switch
+restart, stop and restart affected VMs to register again. The VM daemon needs
+access to the switch socket; the CLI and browser do not. The web action
+requires a configured VM web token. The checkbox remains visible but disabled
+when the socket or web token is not configured; the launch form explains how
+to enable it. Restart the VM daemon after changing its configuration.
+
 Each active row becomes a separate virtio-MMIO NIC in the guest. The existing
 `-nat`/`-tap` flags and top-level API fields still configure a single NIC when
 `nics` is omitted. This is boot-time configuration, not device hotplug. Guest

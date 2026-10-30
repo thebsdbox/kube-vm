@@ -13,6 +13,7 @@ import (
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm-builder/pkg/protocol"
 	kubevm "kube-vm/kubevm"
+	"kube-vm/switchclient"
 	"kube-vm/vmconfig"
 
 	"golang.org/x/sys/unix"
@@ -50,6 +51,7 @@ func main() {
 	flag.Uint64Var(&opts.VSOCKCID, "vsock-cid", opts.VSOCKCID, "attach a virtio-vsock device with guest CID (0 disables, 1/2 reserved)")
 	flag.UintVar(&vsockPort, "vsock", vsockPort, "attach a virtio-vsock device and expose the guest socket proxy on this port (also inferred from ginit.vsock_port)")
 	flag.StringVar(&opts.SocketPath, "socket", opts.SocketPath, "path to the kube-vm control socket")
+	flag.StringVar(&opts.SwitchSocket, "switch-socket", "", "kube-vm-switch Unix socket (empty disables switch registration; usual path: "+switchclient.DefaultSocket+")")
 	flag.StringVar(&opts.WebHost, "web-host", opts.WebHost, "host to bind the web frontend")
 	flag.IntVar(&opts.WebPort, "web-port", opts.WebPort, "enable web frontend on this port (0 disables)")
 	flag.StringVar(&opts.WebToken, "web-token", opts.WebToken, "optional bearer token required for web API access")

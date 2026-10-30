@@ -594,6 +594,7 @@ class Element {
 	}
 }
 const addButton = new Element(), nicRowsEl = new Element();
+let switchEnabled = true;
 const crypto = {getRandomValues(bytes) { bytes.set([0xff, 0, 1, 2, 3, 4]); return bytes; }};
 const otherElements = new Map();
 const document = {
@@ -649,6 +650,13 @@ assert.equal(second.querySelector('[data-nic="tap"]').value, generatedUID + '-2'
 assert.equal(second.querySelector('[data-nic="tap"]').dataset.autoTap, 'true');
 cfg = collectFormConfig();
 assert.deepEqual(cfg.nics, [{tap: '', nat: true, vhost: false}, {tap: generatedUID + '-2', nat: false, vhost: false, auto_tap: true}]);
+second.querySelector('[data-nic="switch"]').checked = true;
+assert.throws(collectFormConfig, /needs a guest MAC/);
+second.querySelector('[data-nic="mac"]').value = '02:00:00:00:00:02';
+assert.equal(collectFormConfig().nics[1].switch, true);
+assert.equal(normalizeConfigPayload(collectFormConfig()).nics[1].switch, true);
+second.querySelector('[data-nic="switch"]').checked = false;
+second.querySelector('[data-nic="mac"]').value = '';
 assert.equal(cfg.uid, generatedUID);
 fields.get('uid').value = 'renamed-vm';
 fields.get('uid').events.input();
@@ -679,9 +687,9 @@ assert.equal(first.querySelector('[data-nic="tap"]').disabled, true);
 assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]);
 applyFormConfig(cfg);
 assert.deepEqual(collectFormConfig().nics, cfg.nics);
-nicRowsEl.children[0].children[0].children[3].events.click();
+nicRowsEl.children[0].children[0].children[4].events.click();
 assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]);
-nicRowsEl.children[0].children[0].children[3].events.click();
+nicRowsEl.children[0].children[0].children[4].events.click();
 assert.deepEqual(collectFormConfig().nics, []);
 assert.equal(nicRowsEl.children.length, 0);
 applyFormConfig({tap: 'legacy0', vhost: true});
@@ -695,11 +703,23 @@ assert.equal(collectFormConfig().nics[0].auto_tap, true);
 applyFormConfig({uid: 'myvm', nics: [
 	{tap: 'myvm-1', auto_tap: true}, {tap: 'myvm-2', auto_tap: true}
 ]});
-nicRowsEl.children[0].children[0].children[3].events.click();
+nicRowsEl.children[0].children[0].children[4].events.click();
 assert.equal(nicRowsEl.children[0].querySelector('[data-nic="tap"]').value, 'myvm-1');
 assert.equal(networkLabel({network_interfaces: [{tap: 'tap0', nat: false, vhost: true}, {tap: 'nat1', nat: true, nat_guest_ip: '10.0.0.2'}], nics: [{name: 'counter'}]}), 'tap tap0 vhost, nat ip:10.0.0.2 tap:nat1');
 assert.equal(networkLabel({network_interfaces: [], tap: 'stale'}), 'none');
 assert.match(networkLabel({nat: true, tap: 'legacy0'}), /^nat /);
+switchEnabled = false;
+applyFormConfig({nics: [{tap: 'tap0', mac: '02:00:00:00:00:01', switch: true}]});
+const unavailable = nicRowsEl.children[0].querySelector('[data-nic="switch"]');
+assert.equal(unavailable.checked, true);
+assert.equal(unavailable.disabled, true);
+assert.throws(collectFormConfig, /configured switch socket and VM web token/);
+unavailable.checked = false;
+assert.equal(collectFormConfig().nics[0].switch, undefined);
+const unavailableRow = nicRowsEl.children[0];
+unavailableRow.querySelector('[data-nic="mode"]').value = 'nat';
+unavailableRow.querySelector('[data-nic="mode"]').events.change();
+assert.equal(unavailableRow.querySelector('[data-nic="switch"]').disabled, true);
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(script)

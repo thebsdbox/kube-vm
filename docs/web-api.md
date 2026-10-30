@@ -47,6 +47,9 @@ history; use the query parameter only when required by a legacy client.
 
 - `GET /api/v1/vms`
 - `POST /api/v1/vms/start`
+  - Opt a TAP NIC into pre-run switch registration with
+    `{"nics":[{"tap":"tap0","mac":"02:00:00:00:00:01","switch":true}]}`.
+    Requires a configured switch socket and VM web token.
 - `POST /api/v1/vms/stop?uid=<uid>`
 - `GET /api/v1/stats`
 - `POST /api/v1/console/open?uid=<uid>`

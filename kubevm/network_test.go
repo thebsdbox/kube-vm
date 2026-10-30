@@ -31,6 +31,18 @@ func TestNetworkInterfacesPayload(t *testing.T) {
 	}
 }
 
+func TestNetworkInterfacesSwitchOption(t *testing.T) {
+	got, err := networkInterfaces(map[string]any{"nics": []any{map[string]any{
+		"tap": "tap0", "mac": "02:00:00:00:00:01", "switch": true,
+	}}})
+	if err != nil || len(got) != 1 || !got[0].Switch {
+		t.Fatalf("switch NIC = %+v, %v", got, err)
+	}
+	if _, err := networkInterfaces(map[string]any{"nics": []any{map[string]any{"switch": "true"}}}); err == nil {
+		t.Fatal("accepted non-boolean switch selection")
+	}
+}
+
 func TestNetworkInterfacesRejectsInvalidRows(t *testing.T) {
 	for _, row := range []any{
 		nil, map[string]any{"nat": "true"}, map[string]any{"tap": 42},

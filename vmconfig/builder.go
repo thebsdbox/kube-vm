@@ -40,6 +40,7 @@ type Options struct {
 	NumCPU            int
 	TapName           string
 	MAC               string
+	Switch            bool
 	NATMode           bool
 	VhostNet          bool
 	NetworkInterfaces []virtio.NetworkConfig
@@ -136,8 +137,8 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		}
 	}
 	interfaces := opts.NetworkInterfaces
-	if interfaces == nil && (opts.NATMode || opts.TapName != "" || opts.VhostNet || opts.MAC != "") {
-		interfaces = []virtio.NetworkConfig{{Tap: opts.TapName, NAT: opts.NATMode, Vhost: opts.VhostNet, MAC: opts.MAC}}
+	if interfaces == nil && (opts.NATMode || opts.TapName != "" || opts.VhostNet || opts.MAC != "" || opts.Switch) {
+		interfaces = []virtio.NetworkConfig{{Tap: opts.TapName, NAT: opts.NATMode, Vhost: opts.VhostNet, MAC: opts.MAC, Switch: opts.Switch}}
 	}
 	if hasNAT(interfaces) {
 		cmdline = ensureNATCmdline(cmdline)

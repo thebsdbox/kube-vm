@@ -23,6 +23,7 @@ import (
 type Service struct {
 	TLSCert, TLSKey     string
 	BuilderSocket       string
+	SwitchEnabled       bool
 	Start               func(uid string, payload map[string]any) (string, error)
 	Stop                func(uid string) error
 	Pause               func(uid string) error
@@ -72,6 +73,20 @@ func Serve(ctx context.Context, addr string, svc Service, token string) error {
 	return nil
 }
 
+func switchRequested(payload map[string]any) bool {
+	if selected, _ := payload["switch"].(bool); selected {
+		return true
+	}
+	if nics, ok := payload["nics"].([]any); ok {
+		for _, raw := range nics {
+			if nic, ok := raw.(map[string]any); ok && nic["switch"] == true {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	mux := http.NewServeMux()
 	ports := newPortSessions(svc.GuestIP)
@@ -87,7 +102,8 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = io.WriteString(w, strings.Replace(frontendHTML, "__BUILDER_ENABLED__", strconv.FormatBool(builderEnabled(svc.BuilderSocket, token)), 1))
+		html := strings.Replace(frontendHTML, "__BUILDER_ENABLED__", strconv.FormatBool(builderEnabled(svc.BuilderSocket, token)), 1)
+		_, _ = io.WriteString(w, strings.Replace(html, "__SWITCH_ENABLED__", strconv.FormatBool(svc.SwitchEnabled && token != ""), 1))
 	})
 	mux.HandleFunc("/console", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/console" {
@@ -269,6 +285,10 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 		if len(payload) == 0 && svc.DefaultStartPayload != nil {
 			payload = svc.DefaultStartPayload()
+		}
+		if (!svc.SwitchEnabled || token == "") && switchRequested(payload) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "switch registration requires a configured switch socket and web token"})
+			return
 		}
 		fmt.Fprintf(os.Stderr, "kube-vm: webui: start request remote=%s uid=%q\n", r.RemoteAddr, uid)
 		started, err := svc.Start(uid, payload)

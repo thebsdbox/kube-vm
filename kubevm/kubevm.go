@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"sort"
@@ -25,6 +26,7 @@ import (
 	"kube-vm/control"
 	"kube-vm/hoststats"
 	"kube-vm/pkg/diskimage"
+	"kube-vm/switchclient"
 	"kube-vm/virtio"
 	"kube-vm/vmconfig"
 	"kube-vm/vmm"
@@ -60,6 +62,7 @@ type Options struct {
 	BlockSpecs        []string
 	SnapshotPath      string
 	BuilderSocket     string
+	SwitchSocket      string
 	TLSCert           string
 	TLSKey            string
 	VMDir             string
@@ -134,10 +137,11 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	server := &vmServer{
-		ctx:         ctx,
-		socketPath:  opts.SocketPath,
-		configsPath: savedConfigsPath(opts),
-		startedAt:   time.Now(),
+		ctx:          ctx,
+		socketPath:   opts.SocketPath,
+		switchSocket: opts.SwitchSocket,
+		configsPath:  savedConfigsPath(opts),
+		startedAt:    time.Now(),
 	}
 	server.defaultStart = map[string]any{
 		"mem":                  opts.MemSize,
@@ -177,6 +181,7 @@ func Run(ctx context.Context, opts Options) error {
 			svc := webui.Service{
 				TLSCert: opts.TLSCert, TLSKey: opts.TLSKey,
 				BuilderSocket:       opts.BuilderSocket,
+				SwitchEnabled:       opts.SwitchSocket != "" && opts.WebToken != "",
 				Start:               server.Start,
 				Stop:                server.Shutdown,
 				Pause:               server.Pause,
@@ -285,6 +290,7 @@ type vmServer struct {
 	mu            sync.Mutex
 	ctx           context.Context
 	socketPath    string
+	switchSocket  string
 	configsPath   string
 	startedAt     time.Time
 	defaultStart  map[string]any
@@ -439,6 +445,12 @@ func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
 				nic.MAC = parsed.String()
 			}
 		}
+		if selected, exists := values["switch"]; exists {
+			nic.Switch, ok = selected.(bool)
+			if !ok {
+				return nil, fmt.Errorf("vm: nic %d switch must be a boolean", i+1)
+			}
+		}
 		if nic.NAT && nic.Tap != "" || nic.Vhost && nic.Tap == "" {
 			return nil, fmt.Errorf("vm: nic %d requires either NAT or TAP (vhost requires TAP)", i+1)
 		}
@@ -464,6 +476,11 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 			}
 			if _, err := virtio.ParseMAC(mac); err != nil {
 				return "", fmt.Errorf("vm: %w", err)
+			}
+		}
+		if value, exists := payload["switch"]; exists {
+			if _, ok := value.(bool); !ok {
+				return "", errors.New("vm: switch must be a boolean")
 			}
 		}
 	}
@@ -617,6 +634,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		NumCPU:            asInt(payload, "cpu", 1),
 		TapName:           asString(payload, "tap", ""),
 		MAC:               asString(payload, "mac", ""),
+		Switch:            asBool(payload, "switch", false),
 		NATMode:           asBool(payload, "nat", false),
 		VhostNet:          asBool(payload, "vhost", false),
 		NetworkInterfaces: interfaces,
@@ -639,6 +657,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		return "", err
 	}
 	vmc.closeDisks = closeDisks
+	vmc.switchSocket = s.switchSocket
 	// Snapshot hardware and disk copies replace CLI/form defaults.
 	vmc.memMiB, vmc.numCPU = cfg.MemSize>>20, cfg.NumCPU
 	vmc.firmware, vmc.kernel, vmc.initrd = cfg.SnapshotConfig.FirmwarePath, cfg.SnapshotConfig.KernelPath, cfg.SnapshotConfig.InitrdPath
@@ -696,6 +715,19 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	logVM(uid, "start", "VMM instance created")
 
 	vmc.vm = m
+	if err := vmc.registerSwitchPorts(func(name string) error {
+		return exec.Command("ip", "link", "set", "dev", name, "up").Run()
+	}); err != nil {
+		if cleanupErr := vmc.Shutdown(); cleanupErr != nil {
+			// Keep failed removals reachable through the control socket for retry.
+			close(vmc.runDone)
+			s.mu.Lock()
+			s.vms[uid] = vmc
+			s.mu.Unlock()
+			return "", errors.Join(err, fmt.Errorf("cleanup after switch registration: %w", cleanupErr))
+		}
+		return "", err
+	}
 	consolePath := s.socketPath + "." + uid + ".console"
 	consoleErrC := make(chan error, 1)
 	go func() {
@@ -902,6 +934,8 @@ func waitForConsoleSocket(ctx context.Context, socketPath string, errC <-chan er
 // It supports file, http, and https schemes.
 type vmController struct {
 	closeDisks        func()
+	switchSocket      string
+	switchPorts       []string
 	mu                sync.Mutex
 	ctx               context.Context
 	cancel            context.CancelFunc
@@ -1093,6 +1127,28 @@ func (c *vmController) Shutdown() error {
 	return c.shutdown(safeCloseVM)
 }
 
+func (c *vmController) registerSwitchPorts(prepareTAP func(string) error) error {
+	for i, nic := range c.networkInterfaces {
+		if !nic.Switch {
+			continue
+		}
+		if c.switchSocket == "" {
+			return errors.New("vm: switch socket is not configured")
+		}
+		if err := prepareTAP(nic.Tap); err != nil {
+			return fmt.Errorf("vm: bring switch TAP %s up: %w", nic.Tap, err)
+		}
+		port := switchclient.Port{
+			ID: fmt.Sprintf("%s.eth%d", c.uid, i), Interface: nic.Tap, MAC: nic.MAC,
+		}
+		if _, err := switchclient.Register(c.ctx, c.switchSocket, port); err != nil {
+			return fmt.Errorf("vm: register switch port %s: %w", port.ID, err)
+		}
+		c.switchPorts = append(c.switchPorts, port.ID)
+	}
+	return nil
+}
+
 func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	c.mu.Lock()
 	if c.vm == nil && !c.stoppedAt.IsZero() {
@@ -1128,6 +1184,23 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	}
 	if err == nil && c.closeDisks != nil {
 		c.closeDisks()
+	}
+	if len(c.switchPorts) > 0 {
+		remaining := c.switchPorts[:0]
+		for _, id := range c.switchPorts {
+			if removeErr := switchclient.Remove(context.Background(), c.switchSocket, id); removeErr != nil {
+				remaining = append(remaining, id)
+				err = errors.Join(err, fmt.Errorf("remove switch port %s: %w", id, removeErr))
+			}
+		}
+		c.switchPorts = remaining
+	}
+	if len(c.switchPorts) > 0 {
+		c.mu.Lock()
+		c.shuttingDown = false
+		c.lastError = err.Error()
+		c.mu.Unlock()
+		return err
 	}
 	if c.tap != "" {
 		if tapErr := virtio.RemoveTAP(c.tap); tapErr != nil {

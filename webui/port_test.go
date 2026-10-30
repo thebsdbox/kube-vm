@@ -158,7 +158,7 @@ func TestGuestPortFrontend(t *testing.T) {
 	}
 	dashboard := strings.SplitN(parts[1], "</script>", 2)[0]
 	check := exec.Command(node, "--check")
-	check.Stdin = strings.NewReader(strings.ReplaceAll(dashboard, "__BUILDER_ENABLED__", "false"))
+	check.Stdin = strings.NewReader(strings.ReplaceAll(strings.ReplaceAll(dashboard, "__BUILDER_ENABLED__", "false"), "__SWITCH_ENABLED__", "false"))
 	if output, err := check.CombinedOutput(); err != nil {
 		t.Fatalf("dashboard JavaScript syntax: %v\n%s", err, output)
 	}

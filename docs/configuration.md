@@ -44,7 +44,10 @@ hostname/IP validation for LAN access are separate issues: the generated
 certificate must still be trusted and only covers the localhost SANs listed above.
 
 The generated layout uses `/var/lib/kube-vm/{vms,snapshots,base-disks,builder}`,
-`/run/kube-vm/control.sock`, and `/run/kube-vm-builder/builder.sock`. VM disks
+`/run/kube-vm/control.sock`, and `/run/kube-vm-builder/builder.sock`. Optionally
+register TAP ports through a separate kube-vm-switch daemon by setting
+`"switch_socket": "/run/kube-vm-switch/control.sock"` under `kube_vm` or using
+`--switch-socket`. The empty default disables switch registration. VM disks
 and `saved-configs.json` use `kube_vm.vm_dir` (saved configs remain beside the
 control socket when no VM directory is configured); base-image discovery and selection use
 `kube_vm.image_dir`; relative snapshot save/restore/boot paths are resolved
