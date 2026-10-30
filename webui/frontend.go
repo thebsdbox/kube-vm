@@ -14,26 +14,28 @@ const frontendHTML = `<!doctype html>
     :root {
 	--bg: #f4f6fa;
 	--panel: #ffffff;
+	--sidebar: #edf1f6;
 	--ink: #17243b;
 	--muted: #63718a;
-	--accent: #4361d8;
-	--accent-2: #c77a20;
+	--accent: #16835d;
+	--accent-2: #657fc4;
       --ok: #176d39;
       --stop: #9a2f2f;
 	--line: #e2e7f0;
 	--shadow: 0 4px 20px rgba(23, 36, 59, 0.04);
     }
 		body.dark {
-			--bg: #10161c;
-			--panel: #17202a;
-			--ink: #e8eef5;
-			--muted: #b0bfce;
-			--accent: #91a5ff;
-			--accent-2: #e58d47;
-			--ok: #53d487;
+			--bg: #071012;
+			--panel: #0a1315;
+			--sidebar: #081113;
+			--ink: #e2e8e7;
+			--muted: #929fa0;
+			--accent: #47d9a6;
+			--accent-2: #8799ef;
+			--ok: #47d9a6;
 			--stop: #f18484;
-			--line: #2a3a49;
-			--shadow: 0 16px 30px rgba(0, 0, 0, 0.32);
+			--line: #273336;
+			--shadow: none;
 		}
     * { box-sizing: border-box; }
     body {
@@ -42,7 +44,7 @@ const frontendHTML = `<!doctype html>
       font-family: "Sora", sans-serif;
       color: var(--ink);
 			background: var(--bg);
-			padding: 32px;
+			padding: 0;
 			line-height: 1.6;
       animation: reveal 280ms ease-out;
     }
@@ -50,7 +52,18 @@ const frontendHTML = `<!doctype html>
 			background: var(--bg);
 		}
     @keyframes reveal { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-	.wrap { width: 100%; max-width: 1440px; margin: 0 auto; display: grid; gap: 24px; }
+	.wrap { width: 100%; max-width: none; margin: 0 auto; display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: 0 28px; padding: 0 28px 48px 0; }
+	.sidebar { grid-column: 1; grid-row: 1 / span 20; position: sticky; top: 0; align-self: start; height: 100vh; display: flex; flex-direction: column; padding: 24px 12px; background: var(--sidebar); border-right: 1px solid var(--line); }
+	.sidebar-brand { display: flex; align-items: center; gap: 12px; padding: 6px 12px 24px; border-bottom: 1px solid var(--line); font-weight: 600; }
+	.sidebar-group { padding: 26px 12px 8px; color: var(--muted); font: 0.72rem "IBM Plex Mono", monospace; letter-spacing: 0.09em; text-transform: uppercase; }
+	.sidebar nav { display: grid; gap: 4px; }
+	.sidebar nav button { width: 100%; min-height: 36px; padding: 8px 12px; text-align: left; background: transparent; color: var(--muted); font-weight: 400; }
+	.sidebar nav button:hover, .sidebar nav button.active { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); transform: none; }
+	.sidebar nav button.active { font-weight: 600; }
+	.sidebar nav button span { display: inline-block; width: 26px; font-family: "IBM Plex Mono", monospace; }
+	.sidebar-footer { margin-top: auto; padding: 14px 12px 0; border-top: 1px solid var(--line); color: var(--muted); font: 0.76rem "IBM Plex Mono", monospace; }
+	.wrap > header, .wrap > .panel { grid-column: 2; min-width: 0; }
+	.wrap > .panel { margin-top: 20px; }
     .title { margin: 0; font-size: clamp(1.4rem, 2.8vw, 2.2rem); letter-spacing: 0.01em; }
     .subtitle { margin: 6px 0 0; color: var(--muted); font-size: 0.95rem; }
     .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
@@ -66,13 +79,14 @@ const frontendHTML = `<!doctype html>
 	.stats-history { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
 	.stats-history[hidden] { display: none; }
 	.history-controls { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
-	.history-chart { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); overflow: hidden; }
+	.history-chart { margin-top: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: hidden; }
 	.history-chart svg { display: block; width: 100%; height: auto; min-height: 180px; }
 	.history-chart text { fill: var(--muted); font: 12px "IBM Plex Mono", monospace; }
 	.history-chart .chart-grid { stroke: var(--line); stroke-width: 1; }
-	.history-chart .chart-series { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+	.history-chart .chart-area { fill: var(--series-color); fill-opacity: 0.12; stroke: none; }
+	.history-chart .chart-series { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 	.history-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; font-size: 0.85rem; }
-	.history-key::before { content: ''; display: inline-block; width: 18px; height: 3px; margin-right: 7px; vertical-align: middle; background: var(--series-color); }
+	.history-key::before { content: ''; display: inline-block; width: 12px; height: 12px; margin-right: 7px; vertical-align: middle; border: 1px solid var(--series-color); background: color-mix(in srgb, var(--series-color) 20%, transparent); }
     .content { padding: 14px; }
     .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
     .compact-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
@@ -140,7 +154,7 @@ const frontendHTML = `<!doctype html>
 	input[type="checkbox"] { min-height: 18px; height: 18px; width: 18px; padding: 0; accent-color: var(--accent); }
 	button { min-height: 42px; font-size: 0.85rem; padding: 10px 16px; }
 	button:focus-visible, summary:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-	.primary, .toggle-on { color: #fff; background: #4361d8; }
+	.primary, .toggle-on { color: var(--panel); background: var(--accent); }
 	.ghost, .toggle-off { color: var(--ink); background: var(--bg); border: 1px solid var(--line); }
 	.danger { color: var(--stop); background: transparent; border: 1px solid var(--line); }
 	.actions { gap: 10px; margin-top: 20px; }
@@ -183,12 +197,44 @@ const frontendHTML = `<!doctype html>
 	.nic-mac-controls button { padding: 9px 10px; white-space: nowrap; }
 	.nic-row .nic-switch { grid-column: 1 / -2; display: flex; align-items: center; gap: 8px; }
 	@media (max-width: 960px) { .two { grid-template-columns: 1fr; } .console-tools { max-width: none; } }
-	@media (max-width: 600px) { body { padding: 16px; } .wrap { gap: 18px; } .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .nic-row .nic-controls { grid-template-columns: minmax(0, 1fr) auto; } .nic-row .nic-controls label:first-child, .nic-row .nic-mac-controls { grid-column: 1 / -1; } .vm-card { padding: 18px; } }
+	@media (max-width: 800px) { .wrap { display: block; padding: 0 16px 32px; } .sidebar { position: static; height: auto; margin: 0 -16px 20px; padding: 12px 16px; border-right: 0; border-bottom: 1px solid var(--line); } .sidebar-brand { padding: 4px 8px 12px; } .sidebar-group, .sidebar-footer { display: none; } .sidebar nav { display: flex; overflow-x: auto; gap: 4px; } .sidebar nav button { white-space: nowrap; width: auto; } .wrap > .panel { margin-top: 18px; } }
+	@media (max-width: 600px) { .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .nic-row .nic-controls { grid-template-columns: minmax(0, 1fr) auto; } .nic-row .nic-controls label:first-child, .nic-row .nic-mac-controls { grid-column: 1 / -1; } .vm-card { padding: 18px; } }
+	.masthead { padding: 22px 0; border-bottom: 1px solid var(--line); }
+	.brand-mark { border-radius: 4px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+	.panel, .card, .vm-card, .metric-section { border-radius: 6px; }
+	.panel { box-shadow: none; }
+	.panel-head h2, .panel > summary strong { color: var(--accent); }
+	.panel-head h2 { font-size: 1.5rem; }
+	.k, .sidebar-group, .history-controls label { font-family: "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: 0.04em; }
+	.vm-card .state { border-radius: 3px; font-family: "IBM Plex Mono", monospace; }
+	.stats-history { border-top: 1px solid var(--line); padding-top: 22px; }
+	.history-controls { align-items: end; }
+	.history-legend { font-family: "IBM Plex Mono", monospace; text-transform: uppercase; color: var(--muted); }
+	body.dark .running { background: #10362d; }
+	body.dark .paused { background: #3d3218; }
+	body.dark .stopped { background: #302326; }
 	@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } body { animation: none; } button { transition: none; } }
   </style>
 </head>
 <body>
   <main class="wrap">
+		<aside class="sidebar" aria-label="Workspace navigation">
+			<div class="sidebar-brand"><span class="brand-mark" aria-hidden="true">kv</span><span>kube-vm</span></div>
+			<div class="sidebar-group">Workspace</div>
+			<nav aria-label="Workspace">
+				<button class="active" type="button" data-reveal="machines-panel" aria-current="true"><span aria-hidden="true">&#9635;</span>Instances</button>
+				<button type="button" data-reveal="statistics-panel"><span aria-hidden="true">&#9685;</span>Utilization</button>
+				<button type="button" data-reveal="console-panel"><span aria-hidden="true">&gt;_</span>Console</button>
+				<button type="button" data-reveal="port-panel"><span aria-hidden="true">&#8599;</span>Guest web port</button>
+			</nav>
+			<div class="sidebar-group">Manage</div>
+			<nav aria-label="Manage">
+				<button type="button" data-reveal="launch-panel"><span aria-hidden="true">+</span>New instance</button>
+				<button type="button" data-reveal="saved-configurations"><span aria-hidden="true">&#9636;</span>Configurations</button>
+				<button type="button" data-reveal="connection-settings"><span aria-hidden="true">&#9881;</span>Connection</button>
+			</nav>
+			<div class="sidebar-footer">Virtual machine workspace</div>
+		</aside>
 		<header>
 			<div class="masthead">
 				<div class="brand"><span class="brand-mark" aria-hidden="true">kv</span><div><div class="eyebrow">Virtual machine workspace</div><h1 class="title">kube-vm</h1></div></div>
@@ -1191,7 +1237,7 @@ const frontendHTML = `<!doctype html>
 		function initTheme() {
 			let theme = localStorage.getItem('kubevm_web_theme');
 			if (theme !== 'dark' && theme !== 'light') {
-				theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+				theme = 'dark';
 			}
 			applyTheme(theme);
 			if (themeToggleEl) {
@@ -1586,7 +1632,11 @@ const frontendHTML = `<!doctype html>
 				let previousAt = null;
 				function flush() {
 					if (segment.length === 1) element('circle', {cx: segment[0][0], cy: segment[0][1], r: 3, fill: colors[index]});
-					if (segment.length > 1) element('polyline', {points: segment.map(point => point.join(',')).join(' '), stroke: colors[index], class: 'chart-series'});
+					if (segment.length > 1) {
+						const points = segment.map(point => point.join(',')).join(' ');
+						element('polygon', {points: points + ' ' + segment[segment.length - 1][0] + ',245 ' + segment[0][0] + ',245', style: '--series-color: ' + colors[index], class: 'chart-area'});
+						element('polyline', {points: points, stroke: colors[index], class: 'chart-series'});
+					}
 					segment = [];
 				}
 				for (const sample of samples) {
@@ -1893,7 +1943,16 @@ const frontendHTML = `<!doctype html>
 
 		function initWorkspace() {
 			for (const button of document.querySelectorAll('[data-reveal]')) {
-				button.addEventListener('click', () => revealPanel(button.getAttribute('data-reveal')));
+				button.addEventListener('click', () => {
+					revealPanel(button.getAttribute('data-reveal'));
+					if (button.closest('.sidebar')) {
+						for (const link of document.querySelectorAll('.sidebar nav button')) {
+							link.classList.toggle('active', link === button);
+							if (link === button) link.setAttribute('aria-current', 'true');
+							else link.removeAttribute('aria-current');
+						}
+					}
+				});
 			}
 			document.getElementById('console-panel').addEventListener('toggle', function() {
 				if (this.open && term && typeof term.fit === 'function') term.fit();

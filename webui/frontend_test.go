@@ -841,6 +841,7 @@ class Element {
 			.filter(child => selector === '[data-vm]' ? child.getAttribute('data-vm') : child.tagName === 'BUTTON');
 	}
 	scrollIntoView() { this.scrolled = true; }
+	closest() { return null; }
 	focus() { document.activeElement = this; }
 }
 const elements = new Map();
@@ -1002,6 +1003,81 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	cmd := exec.Command(node, "-e", script)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("workspace regression: %v\n%s", err, output)
+	}
+}
+
+func TestDashboardThemeAndSidebar(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	for _, target := range []string{"machines-panel", "statistics-panel", "console-panel", "port-panel", "launch-panel", "saved-configurations", "connection-settings"} {
+		if !strings.Contains(frontendHTML, `data-reveal="`+target+`"`) || !strings.Contains(frontendHTML, `id="`+target+`"`) {
+			t.Errorf("missing navigation target %s", target)
+		}
+	}
+	themeStart := strings.Index(frontendHTML, "function applyTheme(")
+	themeEnd := strings.Index(frontendHTML, "function token()")
+	workspaceStart := strings.Index(frontendHTML, "function initWorkspace()")
+	workspaceEnd := strings.Index(frontendHTML, "async function refresh()")
+	if themeStart < 0 || themeEnd <= themeStart || workspaceStart < 0 || workspaceEnd <= workspaceStart {
+		t.Fatal("theme or workspace implementation not found")
+	}
+	script := `
+const assert = require('node:assert/strict');
+class Element {
+	constructor(sidebar = false, target = '') {
+		this.sidebar = sidebar; this.target = target; this.events = {}; this.attributes = {};
+		this.classes = new Set();
+		this.classList = {
+			toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name),
+			contains: name => this.classes.has(name)
+		};
+	}
+	addEventListener(name, fn) { this.events[name] = fn; }
+	getAttribute(name) { return name === 'data-reveal' ? this.target : this.attributes[name]; }
+	setAttribute(name, value) { this.attributes[name] = value; }
+	removeAttribute(name) { delete this.attributes[name]; }
+	closest() { return this.sidebar; }
+}
+const links = [new Element(true, 'machines-panel'), new Element(true, 'statistics-panel')];
+const toolbar = new Element(false, 'launch-panel');
+const document = {
+	body: new Element(),
+	querySelectorAll: selector => selector === '[data-reveal]' ? [...links, toolbar] : links,
+	getElementById: () => new Element()
+};
+const themeToggleEl = new Element();
+const preferences = new Map();
+const localStorage = {getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value)};
+const term = null;
+const revealed = [];
+function revealPanel(target) { revealed.push(target); }
+` + frontendHTML[themeStart:themeEnd] + frontendHTML[workspaceStart:workspaceEnd] + `
+for (const saved of [undefined, 'invalid', 'dark', 'light']) {
+	preferences.set('kubevm_web_theme', saved);
+	initTheme();
+	assert.equal(document.body.classList.contains('dark'), saved !== 'light');
+}
+themeToggleEl.events.click();
+assert.equal(preferences.get('kubevm_web_theme'), 'dark');
+assert.equal(themeToggleEl.textContent, 'Light mode');
+themeToggleEl.events.click();
+assert.equal(preferences.get('kubevm_web_theme'), 'light');
+assert.equal(document.body.classList.contains('dark'), false);
+initWorkspace();
+links[0].events.click();
+links[1].events.click();
+assert.equal(links[0].classes.has('active'), false);
+assert.equal(links[0].attributes['aria-current'], undefined);
+assert.equal(links[1].classes.has('active'), true);
+assert.equal(links[1].attributes['aria-current'], 'true');
+toolbar.events.click();
+assert.equal(links[1].classes.has('active'), true);
+assert.deepEqual(revealed, ['machines-panel', 'statistics-panel', 'launch-panel']);
+`
+	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("dashboard theme and sidebar regression: %v\n%s", err, output)
 	}
 }
 
@@ -1217,6 +1293,12 @@ assert.equal(preferences.get(statsHistoryVisibilityKey), '1');
 const svg = document.getElementById('stats-history-chart').children[0];
 assert.equal(svg.attributes.role, 'img');
 assert.ok(svg.children.some(child => child.attributes.class === 'chart-series'));
+const areas = svg.children.filter(child => child.attributes.class === 'chart-area');
+assert.equal(areas.length, 2);
+for (const area of areas) {
+	assert.match(area.attributes.points, /,245 [\d.]+,245$/);
+	assert.match(area.attributes.style, /--series-color: var\(--accent/);
+}
 assert.ok(svg.children.every(child => !JSON.stringify(child.attributes).includes('NaN')));
 assert.equal(document.getElementById('stats-history-legend').children.length, 2);
 document.getElementById('stats-history-source').value = 'vm:one:nic:0';

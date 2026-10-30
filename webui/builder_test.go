@@ -69,7 +69,7 @@ func TestBuilderUIRoutes(t *testing.T) {
 						}
 					}
 					if path == "/builder/style.css" {
-						for _, text := range []string{"#f4f6fa", "#17243b", "#4361d8", "#10161c", "#17202a", "#91a5ff", `"Sora"`, `"IBM Plex Mono"`, "border-radius:14px"} {
+						for _, text := range []string{"#f4f6fa", "#17243b", `"Sora"`, `"IBM Plex Mono"`} {
 							if !strings.Contains(body, text) || !strings.Contains(strings.ReplaceAll(frontendHTML, " ", ""), strings.ReplaceAll(text, " ", "")) {
 								t.Fatalf("shared VM style missing %s", text)
 							}
