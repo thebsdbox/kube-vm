@@ -86,9 +86,9 @@ const frontendHTML = `<!doctype html>
 	.instance-resources dt { color: var(--muted); font-size: 0.8rem; }
 	.instance-resources dd { margin: 4px 0 0; font: 600 1rem "IBM Plex Mono", monospace; }
 	.instance-details > label { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
-	.switch-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 24px; align-items: start; }
+	.switch-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
 	.switch-diagram { width: 100%; height: auto; display: block; }
-	.switch-chassis { fill: var(--bg); stroke: var(--line); stroke-width: 2; }
+	.switch-chassis { fill: var(--bg); stroke: var(--accent); stroke-width: 2; }
 	.switch-top { fill: var(--sidebar); }
 	.switch-side { fill: var(--panel); }
 	.switch-label { fill: var(--muted); font: 14px "IBM Plex Mono", monospace; }
@@ -105,7 +105,6 @@ const frontendHTML = `<!doctype html>
 	.switch-details dd { margin: 4px 0 0; font-family: "IBM Plex Mono", monospace; font-size: 0.85rem; }
 	.switch-connect { margin-top: 24px; display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
 	.switch-connect .field { flex: 1 1 260px; }
-	@media (max-width: 700px) { .switch-layout { grid-template-columns: minmax(0, 1fr); } }
 	.instance-view .toolbar [data-reveal], .instance-view #open-builder { display: none; }
 	.masthead .brand { min-width: 0; max-width: 100%; }
 	.brand > div { min-width: 0; }

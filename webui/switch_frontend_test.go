@@ -23,6 +23,18 @@ func TestLogicalSwitchFrontend(t *testing.T) {
 	if !strings.Contains(markup[manage:], `data-reveal="switch-panel"`) {
 		t.Fatal("Switch must be under Manage")
 	}
+	for _, style := range []string{
+		".switch-layout { display: grid; grid-template-columns: minmax(0, 1fr);",
+		".switch-diagram { width: 100%;",
+		".switch-chassis { fill: var(--bg); stroke: var(--accent);",
+	} {
+		if !strings.Contains(markup, style) {
+			t.Errorf("missing full-width green switch style %q", style)
+		}
+	}
+	if strings.Index(markup, `id="switch-ports"`) > strings.Index(markup, `id="switch-details"`) {
+		t.Fatal("port details must follow the full-width switch")
+	}
 	script := `
 const assert = require('node:assert/strict');
 class Element {
