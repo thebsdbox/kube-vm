@@ -74,6 +74,17 @@ const frontendHTML = `<!doctype html>
 	.instance-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 	.instance-link .state { flex-shrink: 0; font-size: 0.6rem; padding: 2px 4px; border-radius: 3px; }
 	.instance-empty { padding: 8px; color: var(--muted); font-size: 0.75rem; }
+	[hidden] { display: none !important; }
+	.instance-back { margin-bottom: 12px; }
+	.instance-configuration { margin: 0; }
+	.instance-configuration dt { color: var(--muted); font-size: 0.8rem; }
+	.instance-configuration dd { margin: 6px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 0.85rem; }
+	.instance-view .vm-grid { grid-template-columns: minmax(0, 1fr); }
+	.instance-view .toolbar [data-reveal], .instance-view #open-builder { display: none; }
+	.masthead .brand { min-width: 0; max-width: 100%; }
+	.brand > div { min-width: 0; }
+	.brand-mark { flex-shrink: 0; }
+	.title { overflow-wrap: anywhere; }
 	.sidebar-footer { margin-top: auto; padding: 14px 12px 0; border-top: 1px solid var(--line); color: var(--muted); font: 0.76rem "IBM Plex Mono", monospace; }
 	.wrap > header, .wrap > .panel { grid-column: 2; min-width: 0; }
 	.wrap > .panel { margin-top: 20px; }
@@ -253,7 +264,7 @@ const frontendHTML = `<!doctype html>
 		</aside>
 		<header>
 			<div class="masthead">
-				<div class="brand"><span class="brand-mark" aria-hidden="true">kv</span><div><div class="eyebrow">Virtual machine workspace</div><h1 class="title">kube-vm</h1></div></div>
+				<div class="brand"><span class="brand-mark" aria-hidden="true">kv</span><div><div class="eyebrow" id="workspace-eyebrow">Virtual machine workspace</div><h1 class="title" id="workspace-title">kube-vm</h1></div></div>
 				<div class="toolbar">
 					<button class="ghost" type="button" data-reveal="statistics-panel">Statistics</button>
 					<button class="ghost" type="button" data-reveal="connection-settings">Connection</button>
@@ -261,18 +272,24 @@ const frontendHTML = `<!doctype html>
 					<button class="ghost" id="theme-toggle" type="button">Appearance</button>
 					<button class="primary" type="button" data-reveal="launch-panel">+ New VM</button>
 				</div>
+				<button class="ghost instance-back" id="all-instances" type="button" hidden>Back to all instances</button>
 			</div>
 			<div class="fleet-summary" id="fleet-summary">Connecting to your workspace…</div>
 			<div class="status" id="status" role="status" aria-live="polite"></div>
 		</header>
 
 		<section class="panel" id="machines-panel" aria-labelledby="machines-heading">
-			<div class="panel-head"><div><h2 id="machines-heading">Virtual machines</h2><p class="section-note">Your machines, without the noise. Open a console or explore details when you need them.</p></div><button class="ghost" type="button" id="refresh">Refresh</button></div>
+			<div class="panel-head"><div><h2 id="machines-heading">Virtual machines</h2><p class="section-note" id="machines-description">Your machines, without the noise. Open a console or explore details when you need them.</p></div><button class="ghost" type="button" id="refresh">Refresh</button></div>
 			<div class="content"><div class="vm-grid" id="vm-rows"><div class="empty-state">Loading virtual machines…</div></div></div>
 		</section>
 
+		<section class="panel" id="instance-configuration-panel" aria-labelledby="instance-configuration-heading" hidden>
+			<div class="panel-head"><div><h2 id="instance-configuration-heading">Configuration</h2><p class="section-note">Current instance configuration, reported by the daemon. Read-only.</p></div></div>
+			<div class="content"><dl class="grid instance-configuration" id="instance-configuration"></dl></div>
+		</section>
+
 		<details class="panel" id="console-panel" open>
-			<summary><div><strong>Console</strong><small>Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.</small></div></summary>
+			<summary><div><strong>Console</strong><small id="console-description">Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.</small></div></summary>
 			<div class="content two">
 				<div>
 					<div class="console"><div class="console-shell" id="console-terminal"></div></div>
@@ -313,7 +330,7 @@ const frontendHTML = `<!doctype html>
 		</details>
 
 		<details class="panel" id="statistics-panel">
-			<summary><div><strong>Statistics explorer</strong><small>Server health, VM resources, network traffic, storage I/O, and historical graphs</small></div></summary>
+			<summary><div><strong id="statistics-heading">Statistics explorer</strong><small id="statistics-description">Server health, VM resources, network traffic, storage I/O, and historical graphs</small></div></summary>
 			<div class="content">
 				<section class="cards" id="cards"></section>
 				<div class="stats-toolbar"><div class="field"><label for="statistics-vm">Inspect a virtual machine</label><select id="statistics-vm"><option value="">Select a VM for detailed statistics</option></select></div><button id="stats-history-toggle" class="toggle-off" type="button" aria-controls="stats-history" aria-expanded="false">Show History</button></div>
@@ -475,6 +492,8 @@ const frontendHTML = `<!doctype html>
 	const fallbackInput = document.getElementById('console-fallback-input');
 
     let consoleSessionID = '';
+		let consoleSessionUID = '';
+		let consoleOpenGeneration = 0;
     let consolePollTimer = null;
 	let consoleOffset = 0;
 	let consoleReadOnly = false;
@@ -1587,9 +1606,21 @@ const frontendHTML = `<!doctype html>
 			const select = document.getElementById('stats-history-source');
 			if (!select) return;
 			const selected = select.value;
-			const sources = new Map([['all', 'Server / all VMs']]);
+			const vm = dashboardVMs.find(item => item.uid === selectedSidebarVM);
+			const vmKey = vm ? 'vm:' + vm.uid : null;
+			const allowed = vm ? new Set([vmKey]) : null;
+			if (vm) {
+				for (const [field, kind] of [['storage', 'disk'], ['nics', 'nic']]) {
+					(Array.isArray(vm[field]) ? vm[field] : []).forEach((item, index) => {
+						if (item) allowed.add(vmKey + ':' + kind + ':' + index);
+					});
+				}
+			}
+			const sources = new Map(vm ? [[vmKey, 'VM ' + vm.uid]] : [['all', 'Server / all VMs']]);
 			for (const sample of statsHistory.samples) {
-				for (const [key, point] of sample.series) sources.set(key, point.label);
+				for (const [key, point] of sample.series) {
+					if (!allowed || allowed.has(key)) sources.set(key, point.label);
+				}
 			}
 			select.textContent = '';
 			for (const [key, label] of sources) {
@@ -1598,7 +1629,7 @@ const frontendHTML = `<!doctype html>
 				option.textContent = label;
 				select.appendChild(option);
 			}
-			select.value = sources.has(selected) ? selected : 'all';
+			select.value = sources.has(selected) ? selected : vmKey || 'all';
 		}
 
 		function renderStatsHistory() {
@@ -1767,6 +1798,9 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function revealPanel(id) {
+			if (selectedSidebarVM !== null && !['machines-panel', 'console-panel', 'statistics-panel', 'instance-configuration-panel'].includes(id)) {
+				showAllInstances();
+			}
 			const panel = document.getElementById(id);
 			if (!panel) return;
 			if (panel.tagName === 'DETAILS') panel.open = true;
@@ -1817,15 +1851,17 @@ const frontendHTML = `<!doctype html>
 			const select = document.getElementById('statistics-vm');
 			const selected = select.value;
 			select.textContent = '';
-			const placeholder = uiElement('option', '', 'Select a VM for detailed statistics');
-			placeholder.value = '';
-			select.appendChild(placeholder);
-			for (const vm of dashboardVMs) {
+			if (selectedSidebarVM === null) {
+				const placeholder = uiElement('option', '', 'Select a VM for detailed statistics');
+				placeholder.value = '';
+				select.appendChild(placeholder);
+			}
+			for (const vm of dashboardVMs.filter(vm => selectedSidebarVM === null || vm.uid === selectedSidebarVM)) {
 				const option = uiElement('option', '', vm.uid + ' · ' + vm.state);
 				option.value = vm.uid;
 				select.appendChild(option);
 			}
-			select.value = dashboardVMs.some(vm => vm.uid === selected) ? selected : '';
+			select.value = selectedSidebarVM !== null ? selectedSidebarVM : dashboardVMs.some(vm => vm.uid === selected) ? selected : '';
 		}
 
 		function openVMStatistics(uid, metric) {
@@ -1935,6 +1971,86 @@ const frontendHTML = `<!doctype html>
 			return ['running', 'paused', 'stopped'].includes(vm.state) ? vm.state : 'unknown';
 		}
 
+		function renderInstanceLayout() {
+			const vm = dashboardVMs.find(item => item.uid === selectedSidebarVM);
+			const detail = !!vm;
+			document.querySelector('.wrap').classList.toggle('instance-view', detail);
+			document.getElementById('workspace-title').textContent = vm ? vm.uid : 'kube-vm';
+			document.getElementById('workspace-eyebrow').textContent = detail ? 'Instance workspace' : 'Virtual machine workspace';
+			document.getElementById('all-instances').hidden = !detail;
+			document.getElementById('fleet-summary').hidden = detail;
+			document.getElementById('machines-heading').textContent = detail ? 'Instance overview' : 'Virtual machines';
+			document.getElementById('machines-description').textContent = detail ? 'Controls, configuration, terminal, and statistics for this instance.' : 'Your machines, without the noise. Open a console or explore details when you need them.';
+			document.getElementById('console-description').textContent = detail ? 'Terminal for ' + vm.uid + '. Open Console to connect.' : 'Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.';
+			document.getElementById('statistics-heading').textContent = detail ? 'Instance statistics' : 'Statistics explorer';
+			document.getElementById('statistics-description').textContent = detail ? 'CPU, memory, network, storage, and history for ' + vm.uid : 'Server health, VM resources, network traffic, storage I/O, and historical graphs';
+			for (const id of ['launch-panel', 'saved-configurations', 'connection-settings', 'port-panel', 'cards']) {
+				document.getElementById(id).hidden = detail;
+			}
+			document.getElementById('statistics-vm').closest('.field').hidden = detail;
+			document.getElementById('instance-configuration-panel').hidden = !detail;
+			consoleUID.readOnly = detail;
+			document.getElementById('console-open').disabled = detail && vm.state === 'stopped';
+			const config = document.getElementById('instance-configuration');
+			config.textContent = '';
+			if (!vm) return;
+			const interfaces = Array.isArray(vm.network_interfaces) ? vm.network_interfaces : [];
+			const fields = [
+				['Machine ID', vm.uid], ['State', vmState(vm)], ['Virtual CPUs', vm.num_cpu],
+				['Memory', fmtBytes(Number(vm.mem_mib || 0) * 1024 * 1024)],
+				['Kernel', vm.kernel], ['Initial RAM disk', vm.initrd], ['Firmware', vm.firmware],
+				['ISO image', vm.iso], ['Kernel command line', vm.cmdline],
+				['Block devices', blockValueToList(vm.block).join('\n')],
+				['Networking', networkLabel(vm)],
+				['Network interfaces', interfaces.map((nic, index) =>
+					'NIC ' + (index + 1) + ': ' + (nic.nat ? 'NAT' : nic.tap ? 'TAP ' + nic.tap : 'Disconnected') +
+					(nic.mac ? ' · MAC ' + nic.mac : '') + (nic.vhost ? ' · vhost' : '') +
+					(nic.switch ? ' · switch' : '') + (nic.nat_guest_ip ? ' · IP ' + nic.nat_guest_ip : '')).join('\n')],
+				['Guest IP', vm.nat_guest_ip], ['Guest vsock CID', vm.vsock_cid], ['Guest vsock proxy port', vm.vsock_port],
+				['Started at', vm.started_at], ['Last error', vm.last_error]
+			];
+			for (const [label, value] of fields) {
+				const field = uiElement('div');
+				field.appendChild(uiElement('dt', '', label));
+				field.appendChild(uiElement('dd', 'mono', value === undefined || value === null || value === '' ? 'Not configured' : value));
+				config.appendChild(field);
+			}
+		}
+
+		function openInstance(uid) {
+			const vm = dashboardVMs.find(item => item.uid === uid);
+			if (!vm) {
+				statusEl.textContent = 'Instance ' + uid + ' is no longer available.';
+				return;
+			}
+			if (consoleSessionUID !== uid || consoleUID.value.trim() !== uid) {
+				closeConsole().catch(err => consoleStatus.textContent = 'Console disconnect failed: ' + err.message);
+				if (term) term.reset();
+				document.getElementById('console-fallback-input').value = '';
+				consoleStatus.textContent = 'Open Console to connect to ' + uid + '.';
+			}
+			consoleUID.value = uid;
+			selectedSidebarVM = uid;
+			showRows(dashboardVMs);
+			for (const link of document.getElementById('instance-tree').querySelectorAll('[data-vm]')) {
+				if (link.getAttribute('data-vm') === uid) selectSidebarItem(link);
+			}
+			document.getElementById('console-panel').open = true;
+			document.getElementById('statistics-panel').open = true;
+			renderVMStatistics();
+			setStatsHistoryVisible(true);
+			const card = rows.children[0];
+			card.scrollIntoView({behavior: 'smooth', block: 'start'});
+			card.focus({preventScroll: true});
+			if (term && typeof term.fit === 'function') term.fit();
+		}
+
+		function showAllInstances() {
+			selectSidebarItem(document.getElementById('instances-nav'));
+			showRows(dashboardVMs);
+			renderStatsHistory();
+		}
+
 		function renderInstanceTree() {
 			const tree = document.getElementById('instance-tree');
 			tree.textContent = '';
@@ -1954,13 +2070,7 @@ const frontendHTML = `<!doctype html>
 					link.setAttribute('aria-current', 'true');
 				}
 				link.addEventListener('click', () => {
-					selectSidebarItem(link);
-					for (const card of rows.children) {
-						if (card.getAttribute('data-instance') === vm.uid) {
-							card.scrollIntoView({behavior: 'smooth', block: 'center'});
-							card.focus({preventScroll: true});
-						}
-					}
+					openInstance(vm.uid);
 				});
 				item.appendChild(link);
 				tree.appendChild(item);
@@ -1979,6 +2089,7 @@ const frontendHTML = `<!doctype html>
 			for (const uid of expandedVMs) if (!present.has(uid)) expandedVMs.delete(uid);
 			for (const uid of networkWakeVMs) if (!present.has(uid)) networkWakeVMs.delete(uid);
 			if (selectedSidebarVM !== null && !present.has(selectedSidebarVM)) {
+				statusEl.textContent = 'Instance ' + selectedSidebarVM + ' is no longer available. Showing all instances.';
 				selectSidebarItem(document.getElementById('instances-nav'));
 			}
 			if (!dashboardVMs.length) {
@@ -1991,7 +2102,7 @@ const frontendHTML = `<!doctype html>
 				empty.appendChild(create);
 				rows.appendChild(empty);
 			}
-			for (const vm of dashboardVMs) rows.appendChild(createVMCard(vm));
+			for (const vm of dashboardVMs.filter(vm => selectedSidebarVM === null || vm.uid === selectedSidebarVM)) rows.appendChild(createVMCard(vm));
 			renderInstanceTree();
 			if (focusInstance) {
 				for (const card of rows.children) {
@@ -2008,6 +2119,8 @@ const frontendHTML = `<!doctype html>
 				document.getElementById('instances-nav').focus({preventScroll: true});
 			}
 			updateVMStatisticsOptions();
+			updateHistorySources();
+			renderInstanceLayout();
 		}
 
 		function selectSidebarItem(item) {
@@ -2020,8 +2133,13 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function initWorkspace() {
+			document.getElementById('all-instances').addEventListener('click', () => {
+				showAllInstances();
+				revealPanel('machines-panel');
+			});
 			for (const button of document.querySelectorAll('[data-reveal]')) {
 				button.addEventListener('click', () => {
+					if (selectedSidebarVM !== null) showAllInstances();
 					revealPanel(button.getAttribute('data-reveal'));
 					if (button.tagName === 'SUMMARY') button.focus({preventScroll: true});
 					if (button.closest('.sidebar')) {
@@ -2050,7 +2168,6 @@ const frontendHTML = `<!doctype html>
     async function refresh() {
       const body = await api('/api/v1/vms');
 			statsHistory.record(body.daemon || {}, body.vms || [], Date.now());
-			updateHistorySources();
       showCards(body.daemon || {});
       showRows(body.vms || []);
 			const counts = ['running', 'paused', 'stopped'].map(state => dashboardVMs.filter(vm => vm.state === state).length + ' ' + state);
@@ -2450,6 +2567,7 @@ const frontendHTML = `<!doctype html>
         if (body.closed) {
           consoleStatus.textContent = 'console closed by backend';
 					consoleSessionID = '';
+					consoleSessionUID = '';
 				resetConsoleSessionState();
 				setConsoleMode(false, false);
           return;
@@ -2474,7 +2592,7 @@ const frontendHTML = `<!doctype html>
 			const url = new URL(window.location.origin + '/console');
 			url.searchParams.set('console_session', consoleSessionID);
 			url.searchParams.set('console_mode', mode === 'ro' ? 'ro' : 'rw');
-			const uid = consoleUID.value.trim();
+			const uid = consoleSessionUID || consoleUID.value.trim();
 			if (uid) {
 				url.searchParams.set('console_uid', uid);
 			}
@@ -2581,12 +2699,19 @@ const frontendHTML = `<!doctype html>
     async function openConsole() {
       const uid = consoleUID.value.trim();
       if (!uid) throw new Error('console uid is required');
+			if (selectedSidebarVM !== null && uid !== selectedSidebarVM) throw new Error('Console target does not match the selected instance.');
 			ensureTerminal();
-      if (consoleSessionID) {
-        await closeConsole();
-      }
+			const closing = closeConsole();
+			const generation = consoleOpenGeneration;
+			await closing;
+			if (generation !== consoleOpenGeneration) return;
       const body = await api('/api/v1/console/open?uid=' + encodeURIComponent(uid), { method: 'POST' });
+			if (generation !== consoleOpenGeneration || (selectedSidebarVM !== null && selectedSidebarVM !== uid)) {
+				await api('/api/v1/console/close?id=' + encodeURIComponent(body.session_id), {method: 'POST'});
+				return;
+			}
       consoleSessionID = body.session_id;
+			consoleSessionUID = uid;
 			resetConsoleSessionState();
 			setConsoleMode(false, false);
 			if (term) {
@@ -2608,10 +2733,13 @@ const frontendHTML = `<!doctype html>
 				throw new Error('console session is required');
 			}
 			ensureTerminal();
-			if (consoleSessionID) {
-				await closeConsole();
-			}
+			const closing = closeConsole();
+			const generation = consoleOpenGeneration;
+			await closing;
+			if (generation !== consoleOpenGeneration) return;
+			if (selectedSidebarVM !== null && selectedSidebarVM !== uid) throw new Error('Console target does not match the selected instance.');
 			consoleSessionID = sessionID;
+			consoleSessionUID = uid || '';
 			resetConsoleSessionState();
 			setConsoleMode(mode === 'ro', true);
 			if (term) {
@@ -2635,10 +2763,11 @@ const frontendHTML = `<!doctype html>
 		}
 
 		async function openConsoleWithRetry(uid, attempts, delayMs) {
-			consoleUID.value = uid;
 			let lastErr = null;
 			const tries = Math.max(1, attempts || 1);
 			for (let i = 0; i < tries; i++) {
+				if (selectedSidebarVM !== null && uid !== selectedSidebarVM) throw new Error('Console target does not match the selected instance.');
+				consoleUID.value = uid;
 				try {
 					if (i > 0) {
 						consoleStatus.textContent = 'retrying console connect for ' + uid + ' (' + (i + 1) + '/' + tries + ')';
@@ -2672,14 +2801,17 @@ const frontendHTML = `<!doctype html>
 		}
 
     async function closeConsole() {
+			const generation = ++consoleOpenGeneration;
       if (!consoleSessionID) return;
       const sid = consoleSessionID;
 			const wasShared = consoleShared;
       consoleSessionID = '';
+			consoleSessionUID = '';
 			resetConsoleSessionState();
 			setConsoleMode(false, false);
 			if (!wasShared) {
 				await api('/api/v1/console/close?id=' + encodeURIComponent(sid), { method: 'POST' });
+				if (generation !== consoleOpenGeneration) return;
 				consoleStatus.textContent = 'console closed';
 			} else {
 				consoleStatus.textContent = 'shared console closed locally';
