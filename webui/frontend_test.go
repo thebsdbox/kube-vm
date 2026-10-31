@@ -795,7 +795,12 @@ func TestDashboardProgressiveDisclosure(t *testing.T) {
 	if strings.Index(markup, `id="machines-panel"`) > strings.Index(markup, `id="statistics-panel"`) {
 		t.Error("machines should precede detailed statistics")
 	}
-	panels := regexp.MustCompile(`<(?:section|details) class="panel" id="([^"]+)"`).FindAllStringSubmatch(markup, -1)
+	var panels [][]string
+	for _, panel := range regexp.MustCompile(`<(?:section|details) class="panel" id="([^"]+)"[^>]*>`).FindAllStringSubmatch(markup, -1) {
+		if !regexp.MustCompile(`\bhidden\b`).MatchString(panel[0]) {
+			panels = append(panels, panel)
+		}
+	}
 	if len(panels) < 2 || panels[0][1] != "machines-panel" || panels[1][1] != "console-panel" {
 		t.Error("console must sit directly under virtual machines")
 	}
@@ -827,11 +832,19 @@ func TestWorkspaceCardsAndNavigation(t *testing.T) {
 	script := `
 const assert = require('node:assert/strict');
 class Element {
-	constructor(tag = 'div') { this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.events = {}; this.value = ''; this.open = false; }
+	constructor(tag = 'div') {
+		this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.events = {}; this.value = ''; this.open = false;
+		this.classes = new Set();
+		this.classList = {
+			add: name => this.classes.add(name),
+			toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name)
+		};
+	}
 	set textContent(value) { this.text = value; this.children = []; }
 	get textContent() { return this.text || ''; }
 	appendChild(child) { this.children.push(child); return child; }
 	setAttribute(name, value) { this.attributes[name] = value; }
+	removeAttribute(name) { delete this.attributes[name]; }
 	getAttribute(name) { return this.attributes[name] || null; }
 	addEventListener(name, callback) { this.events[name] = callback; }
 	get options() { return this.children; }
@@ -841,6 +854,7 @@ class Element {
 			.filter(child => selector === '[data-vm]' ? child.getAttribute('data-vm') : child.tagName === 'BUTTON');
 	}
 	scrollIntoView() { this.scrolled = true; }
+	closest(selector) { return selector === '.field' ? document.getElementById('statistics-vm-field') : null; }
 	focus() { document.activeElement = this; }
 }
 const elements = new Map();
@@ -849,15 +863,17 @@ const document = {
 	getElementById: id => {
 		if (!elements.has(id)) elements.set(id, new Element(id.endsWith('panel') ? 'details' : 'div'));
 		return elements.get(id);
-	}, querySelectorAll: () => []
+	}, querySelectorAll: () => [], querySelector: () => document.getElementById('workspace')
 };
 const rows = new Element();
 const statusEl = new Element();
 const consoleUID = new Element();
+const consoleStatus = new Element();
+let consoleSessionUID = '';
 const storageSamples = new Map();
 const statsHistory = {samples: []};
 let terminalFits = 0;
-const term = {fit() { assert.equal(document.getElementById('console-panel').open, true); terminalFits++; }};
+const term = {reset() {}, fit() { assert.equal(document.getElementById('console-panel').open, true); terminalFits++; }};
 const consoleTermEl = {closest: () => document.getElementById('console-panel')};
 const fmtBytes = bytes => bytes + ' B';
 const fmtUptime = seconds => seconds + 's';
@@ -873,11 +889,17 @@ const normalizeConfigPayload = cfg => cfg;
 const configSummary = cfg => cfg.kernel;
 let consoleCalls = 0, historyVisible = false;
 async function openConsole() { consoleCalls++; }
+async function closeConsole() { consoleSessionUID = ''; }
 const pauseCalls = [];
-async function pauseVM(...args) { pauseCalls.push(args); } async function resumeVM() {} async function saveVM() {}
-async function restoreVM() {} async function stopVM() {}
+const lifecycleCalls = [];
+async function pauseVM(...args) { pauseCalls.push(args); }
+async function resumeVM(uid) { lifecycleCalls.push(['resume', uid]); }
+async function saveVM(uid) { lifecycleCalls.push(['save', uid]); }
+async function restoreVM(uid) { lifecycleCalls.push(['restore', uid]); }
+async function stopVM(uid) { lifecycleCalls.push(['stop', uid]); }
 function setStatsHistoryVisible(value) { historyVisible = value; }
 function renderStatsHistory() {}
+function updateHistorySources() {}
 function setSavedConfigsVisible() {}
 function text(el) { return [el.textContent, ...el.children.map(text)].join('\n'); }
 ` + frontendHTML[configStart:configEnd] + frontendHTML[start:end] + frontendHTML[revealStart:revealEnd] + `
@@ -893,6 +915,9 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.deepEqual(configRowsEl.querySelectorAll('button').map(button => button.textContent), ['Load', 'Start', 'Template', 'Delete']);
 	showRows([]);
 	assert.match(text(rows), /Your next machine starts here/);
+	const tree = document.getElementById('instance-tree');
+	assert.equal(tree.children.length, 1);
+	assert.match(text(tree), /No instances/);
 	rows.querySelectorAll('button')[0].events.click();
 	assert.equal(document.getElementById('launch-panel').open, true);
 	const vm = {uid: '<script>unsafe</script>', state: 'running', num_cpu: 2, mem_mib: 512, uptime_sec: 60, kernel: '/kernel', nics: [], storage: []};
@@ -901,6 +926,7 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	const card = rows.children[0];
 	assert.equal(card.tagName, 'ARTICLE');
 	assert.ok(text(card).includes(vm.uid)); // Machine IDs are text, not innerHTML.
+	assert.equal(tree.children[0].children[0].children[0].textContent, vm.uid);
 	assert.ok(!text(card).includes('CPU seconds')); // Detailed metrics stay out of cards.
 	let buttons = rows.querySelectorAll('button');
 	assert.deepEqual(buttons.map(button => button.getAttribute('data-action')), ['console', 'statistics', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop']);
@@ -914,6 +940,16 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 		if (state === 'stopped') {
 			for (const button of stateButtons) {
 				assert.equal(button.disabled, button.getAttribute('data-action') !== 'statistics');
+			}
+		}
+		const detail = createVMCard({...vm, state}, true);
+		assert.equal(detail.className, 'instance-details');
+		assert.equal(detail.children.some(child => child.tagName === 'DETAILS'), false);
+		const detailButtons = detail.querySelectorAll('button');
+		assert.equal(detailButtons.find(button => button.getAttribute('data-action') === 'resume').disabled, state !== 'paused');
+		if (state === 'stopped') {
+			for (const button of detailButtons) {
+				assert.equal(button.disabled, !['statistics', 'refresh'].includes(button.getAttribute('data-action')));
 			}
 		}
 	}
@@ -997,11 +1033,279 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.match(text(document.getElementById('vm-statistics')), /Storage activity/);
 	showRows([]);
 	assert.equal(expandedVMs.size, 0);
+	for (const state of ['running', 'paused', 'stopped', 'unknown']) {
+		showRows([{...vm, state}]);
+		const link = tree.children[0].children[0];
+		assert.equal(link.children[1].textContent, state);
+		assert.equal(link.children[1].className, 'state ' + state);
+	}
+	showRows([vm, {...vm, uid: 'paused-machine', state: 'paused'}, {...vm, uid: 'stopped-machine', state: 'stopped'}]);
+	assert.equal(tree.children.length, 3);
+	const instanceLinks = () => tree.querySelectorAll('[data-vm]');
+	const instancesNav = document.getElementById('instances-nav');
+	document.querySelectorAll = () => [instancesNav, ...instanceLinks()];
+	instanceLinks()[1].events.click();
+	assert.equal(selectedSidebarVM, 'paused-machine');
+	assert.equal(instanceLinks()[1].getAttribute('aria-current'), 'true');
+	assert.equal(rows.children.length, 1);
+	assert.equal(rows.children[0].getAttribute('data-instance'), 'paused-machine');
+	assert.equal(rows.children[0].scrolled, true);
+	assert.equal(document.activeElement, rows.children[0]);
+	assert.equal(consoleUID.value, 'paused-machine');
+	assert.equal(consoleUID.readOnly, true);
+	assert.equal(document.getElementById('workspace-title').textContent, 'paused-machine');
+	assert.equal(document.getElementById('launch-panel').hidden, true);
+	assert.equal(document.getElementById('saved-configurations').hidden, true);
+	assert.equal(document.getElementById('cards').hidden, true);
+	assert.equal(document.getElementById('instance-configuration-panel').hidden, false);
+	assert.ok(text(document.getElementById('instance-configuration')).includes('paused-machine'));
+	assert.equal(document.getElementById('statistics-vm').value, 'paused-machine');
+	assert.deepEqual(document.getElementById('statistics-vm').options.map(option => option.value), ['paused-machine']);
+	assert.equal(document.getElementById('console-panel').open, true);
+	assert.equal(document.getElementById('statistics-panel').open, true);
+	assert.equal(document.getElementById('machines-panel-head').hidden, true);
+	assert.equal(rows.children[0].className, 'instance-details');
+	assert.equal(rows.children[0].children.some(child => child.tagName === 'DETAILS'), false);
+	const resources = rows.children[0].children[0];
+	assert.equal(resources.tagName, 'DL');
+	assert.deepEqual(resources.children.map(field => field.children.map(child => child.textContent)), [
+		['vCPU', '2'], ['Memory', '536870912 B'], ['Uptime', '60s']
+	]);
+	const directActions = rows.children[0].children.find(child => child.className === 'actions');
+	assert.deepEqual(directActions.children.map(button => button.getAttribute('data-action')),
+		['console', 'statistics', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop', 'refresh']);
+	findWake().checked = true; findWake().events.change();
+	await clickPause('pause');
+	assert.deepEqual(pauseCalls.pop(), ['paused-machine', false, true]);
+	await clickPause('pause-to-disk');
+	assert.deepEqual(pauseCalls.pop(), ['paused-machine', true, true]);
+	for (const action of ['resume', 'save', 'restore', 'stop']) {
+		await directActions.children.find(button => button.getAttribute('data-action') === action).events.click();
+	}
+	assert.deepEqual(lifecycleCalls, ['resume', 'save', 'restore', 'stop'].map(action => [action, 'paused-machine']));
+	showRows([vm, {...vm, uid: 'paused-machine', state: 'running'}]);
+	assert.equal(tree.children.length, 2);
+	assert.equal(instanceLinks()[1].children[1].textContent, 'running');
+	assert.equal(instanceLinks()[1].getAttribute('aria-current'), 'true');
+	assert.equal(document.activeElement, rows.children[0]); // Keep card focus through polling.
+	instanceLinks()[1].focus();
+	showRows([vm, {...vm, uid: 'paused-machine', state: 'paused'}]);
+	assert.equal(document.activeElement, instanceLinks()[1]); // Keep keyboard focus in the tree.
+	assert.equal(instanceLinks()[1].children[1].textContent, 'paused');
+	document.getElementById('all-instances').events.click();
+	assert.equal(rows.children.length, 2);
+	assert.equal(consoleUID.readOnly, false);
+	assert.equal(document.getElementById('instance-configuration-panel').hidden, true);
+	assert.equal(document.getElementById('launch-panel').hidden, false);
+	assert.equal(document.getElementById('machines-panel-head').hidden, false);
+	assert.equal(rows.children[0].className, 'vm-card');
+	assert.equal(document.getElementById('workspace-title').textContent, 'kube-vm');
+	showRows([vm]);
+	assert.equal(selectedSidebarVM, null);
+	assert.equal(instanceLinks()[0].getAttribute('aria-current'), null);
+	instanceLinks()[0].events.click();
+	navigation.events.click();
+	assert.equal(selectedSidebarVM, null);
+	assert.equal(document.getElementById('connection-settings').hidden, false);
+	assert.equal(document.getElementById('connection-settings').open, true);
+	instanceLinks()[0].events.click();
+	showRows([]);
+	assert.equal(selectedSidebarVM, null);
+	assert.equal(instancesNav.getAttribute('aria-current'), 'true');
+	assert.equal(document.activeElement, instancesNav);
+	assert.equal(tree.children.length, 1);
+	assert.match(text(tree), /No instances/);
 })().catch(error => { console.error(error); process.exit(1); });
 `
 	cmd := exec.Command(node, "-e", script)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("workspace regression: %v\n%s", err, output)
+	}
+}
+
+func TestDashboardThemeAndSidebar(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	for _, target := range []string{"machines-panel", "statistics-panel", "console-panel", "port-panel", "launch-panel", "saved-configurations", "connection-settings"} {
+		if !strings.Contains(frontendHTML, `data-reveal="`+target+`"`) || !strings.Contains(frontendHTML, `id="`+target+`"`) {
+			t.Errorf("missing navigation target %s", target)
+		}
+	}
+	workspaceNav := regexp.MustCompile(`(?s)<nav aria-label="Workspace">(.*?)</nav>`).FindString(frontendHTML)
+	manageNav := regexp.MustCompile(`(?s)<nav aria-label="Manage">(.*?)</nav>`).FindString(frontendHTML)
+	if !strings.Contains(workspaceNav, `data-reveal="launch-panel"`) || strings.Contains(manageNav, `data-reveal="launch-panel"`) {
+		t.Fatal("New instance must be under Workspace, not Manage")
+	}
+	if !strings.Contains(workspaceNav, `<details class="instance-branch" open>`) || !strings.Contains(workspaceNav, `id="instance-tree"`) {
+		t.Fatal("Instances must have an expandable navigation tree")
+	}
+	themeStart := strings.Index(frontendHTML, "function applyTheme(")
+	themeEnd := strings.Index(frontendHTML, "function token()")
+	workspaceStart := strings.Index(frontendHTML, "function selectSidebarItem(")
+	workspaceEnd := strings.Index(frontendHTML, "async function refresh()")
+	if themeStart < 0 || themeEnd <= themeStart || workspaceStart < 0 || workspaceEnd <= workspaceStart {
+		t.Fatal("theme or workspace implementation not found")
+	}
+	script := `
+const assert = require('node:assert/strict');
+class Element {
+	constructor(sidebar = false, target = '') {
+		this.sidebar = sidebar; this.target = target; this.events = {}; this.attributes = {};
+		this.classes = new Set();
+		this.classList = {
+			toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name),
+			contains: name => this.classes.has(name)
+		};
+	}
+	addEventListener(name, fn) { this.events[name] = fn; }
+	getAttribute(name) { return name === 'data-reveal' ? this.target : this.attributes[name]; }
+	setAttribute(name, value) { this.attributes[name] = value; }
+	removeAttribute(name) { delete this.attributes[name]; }
+	closest() { return this.sidebar; }
+	focus() { document.activeElement = this; }
+}
+const links = [new Element(true, 'machines-panel'), new Element(true, 'statistics-panel')];
+links[0].tagName = 'SUMMARY';
+const toolbar = new Element(false, 'launch-panel');
+const document = {
+	body: new Element(),
+	querySelectorAll: selector => selector === '[data-reveal]' ? [...links, toolbar] : links,
+	getElementById: () => new Element()
+};
+const themeToggleEl = new Element();
+const preferences = new Map();
+const localStorage = {getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value)};
+const term = null;
+let selectedSidebarVM = null;
+const revealed = [];
+function revealPanel(target) { revealed.push(target); }
+` + frontendHTML[themeStart:themeEnd] + frontendHTML[workspaceStart:workspaceEnd] + `
+for (const saved of [undefined, 'invalid', 'dark', 'light']) {
+	preferences.set('kubevm_web_theme', saved);
+	initTheme();
+	assert.equal(document.body.classList.contains('dark'), saved !== 'light');
+}
+themeToggleEl.events.click();
+assert.equal(preferences.get('kubevm_web_theme'), 'dark');
+assert.equal(themeToggleEl.textContent, 'Light mode');
+themeToggleEl.events.click();
+assert.equal(preferences.get('kubevm_web_theme'), 'light');
+assert.equal(document.body.classList.contains('dark'), false);
+initWorkspace();
+links[0].events.click();
+assert.equal(document.activeElement, links[0]);
+links[1].events.click();
+assert.equal(links[0].classes.has('active'), false);
+assert.equal(links[0].attributes['aria-current'], undefined);
+assert.equal(links[1].classes.has('active'), true);
+assert.equal(links[1].attributes['aria-current'], 'true');
+toolbar.events.click();
+assert.equal(links[1].classes.has('active'), true);
+assert.deepEqual(revealed, ['machines-panel', 'statistics-panel', 'launch-panel']);
+`
+	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("dashboard theme and sidebar regression: %v\n%s", err, output)
+	}
+}
+
+func TestInstanceConsoleSwitching(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	openStart := strings.Index(frontendHTML, "async function openConsole()")
+	openEnd := strings.Index(frontendHTML, "async function attachSharedConsole(")
+	closeStart := strings.Index(frontendHTML, "async function closeConsole()")
+	closeEnd := strings.Index(frontendHTML, "let startPending = false;")
+	if openStart < 0 || openEnd <= openStart || closeStart < 0 || closeEnd <= closeStart {
+		t.Fatal("console lifecycle implementation not found")
+	}
+	script := `
+const assert = require('node:assert/strict');
+let selectedSidebarVM = null, consoleSessionID = '', consoleSessionUID = '', consoleOpenGeneration = 0, consoleShared = false;
+const consoleUID = {value: 'one'}, consoleStatus = {}, consoleTermEl = {};
+const lines = [], polled = [], requests = [], pending = [];
+const term = {reset() { lines.length = 0; }, writeln(line) { lines.push(line); }, focus() {}};
+function ensureTerminal() {}
+function resetConsoleSessionState() {}
+function setConsoleMode() {}
+function revealConsole() {}
+function pollConsole(id) { polled.push(id); }
+let waitForClose = null;
+async function api(path) {
+	requests.push(path);
+	if (path.startsWith('/api/v1/console/open?')) {
+		return new Promise(resolve => pending.push(resolve));
+	}
+	if (waitForClose) {
+		const wait = waitForClose;
+		waitForClose = null;
+		await wait;
+	}
+	return {ok: true};
+}
+const tick = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+` + frontendHTML[openStart:openEnd] + frontendHTML[closeStart:closeEnd] + `
+(async () => {
+	const one = openConsole();
+	await tick();
+	assert.equal(pending.length, 1);
+	// Switching instances cancels the old in-flight open, even before a session exists.
+	await closeConsole();
+	selectedSidebarVM = 'two'; consoleUID.value = 'two';
+	const two = openConsole();
+	await tick();
+	pending[0]({session_id: 'late-one'});
+	await one;
+	assert.equal(consoleSessionID, '');
+	assert.ok(requests.includes('/api/v1/console/close?id=late-one'));
+	pending[1]({session_id: 'session-two'});
+	await two;
+	assert.equal(consoleSessionID, 'session-two');
+	assert.equal(consoleSessionUID, 'two');
+	assert.deepEqual(polled, ['session-two']);
+	assert.ok(lines.every(line => !line.includes('connected to one')));
+	// A mismatched target must not open another VM from a dedicated workspace.
+	consoleUID.value = 'one';
+	await assert.rejects(openConsole(), /selected instance/);
+	assert.equal(pending.length, 2);
+	assert.equal(consoleSessionID, 'session-two');
+	// A slow disconnect cannot replace a newer console or overwrite its status.
+	let finishClose;
+	waitForClose = new Promise(resolve => { finishClose = resolve; });
+	selectedSidebarVM = null;
+	const slowOne = openConsole();
+	await tick();
+	consoleUID.value = 'three';
+	const three = openConsole();
+	await tick();
+	pending[2]({session_id: 'session-three'});
+	await three;
+	finishClose();
+	await slowOne;
+	assert.equal(pending.length, 3); // Superseded request never opens VM one.
+	assert.equal(consoleSessionID, 'session-three');
+	assert.equal(consoleSessionUID, 'three');
+	assert.equal(consoleStatus.textContent, 'console opened for three');
+	await closeConsole();
+	assert.equal(consoleSessionID, '');
+	assert.equal(consoleSessionUID, '');
+	assert.ok(requests.includes('/api/v1/console/close?id=session-three'));
+	// A target edit during an open must still respect the eventual instance context.
+	consoleUID.value = 'one';
+	const editedTarget = openConsole();
+	await tick();
+	selectedSidebarVM = 'two';
+	pending[3]({session_id: 'edited-one'});
+	await editedTarget;
+	assert.equal(consoleSessionID, '');
+	assert.ok(requests.includes('/api/v1/console/close?id=edited-one'));
+})().catch(error => { console.error(error); process.exit(1); });
+`
+	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("instance console switching regression: %v\n%s", err, output)
 	}
 }
 
@@ -1019,6 +1323,32 @@ func TestFrontendJavaScriptSyntax(t *testing.T) {
 	cmd.Stdin = strings.NewReader(frontendHTML[start+len("<script>") : end])
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("invalid dashboard JavaScript: %v\n%s", err, output)
+	}
+}
+
+func TestByteFormattingAndNetworkRates(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	bytesStart := strings.Index(frontendHTML, "function fmtBytes(")
+	bytesEnd := strings.Index(frontendHTML, "function nicStatsLabel(")
+	rateStart := strings.Index(frontendHTML, "function networkRateText(")
+	rateEnd := strings.Index(frontendHTML, "function createVMCard(")
+	if bytesStart < 0 || bytesEnd <= bytesStart || rateStart < 0 || rateEnd <= rateStart {
+		t.Fatal("byte and network rate formatters not found")
+	}
+	script := `const assert = require('node:assert/strict');` + frontendHTML[bytesStart:bytesEnd] + frontendHTML[rateStart:rateEnd] + `
+for (const [value, expected] of [[0, '0 B'], [0.4, '0 B'], [0.5, '1 B'], [706.9035123132822, '707 B'], [1023, '1023 B'], [1024, '1.0 KiB'], [1536, '1.5 KiB'], [1048576, '1.0 MiB'], [1073741824, '1.0 GiB']]) {
+	assert.equal(fmtBytes(value), expected);
+}
+assert.equal(networkRateText({rx: 706.9035123132822, tx: 0}), 'RX 707 B/s · TX 0 B/s');
+assert.equal(networkRateText({rx: 0, tx: 0.6}), 'RX 0 B/s · TX 1 B/s');
+assert.equal(networkRateText({rx: 1536, tx: 1048576}), 'RX 1.5 KiB/s · TX 1.0 MiB/s');
+assert.equal(networkRateText(null), 'Rates: sampling…');
+`
+	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		t.Fatalf("byte formatting regression: %v\n%s", err, output)
 	}
 }
 
@@ -1108,6 +1438,7 @@ const localStorage = {
   getItem: key => preferences.get(key)
 };
 const fmtBytes = value => value.toFixed(1) + ' B';
+let dashboardVMs = [], selectedSidebarVM = null;
 document.getElementById('stats-history-source').value = 'all';
 document.getElementById('stats-history-metric').value = 'throughput';
 document.getElementById('stats-history-window').value = '15';
@@ -1217,6 +1548,12 @@ assert.equal(preferences.get(statsHistoryVisibilityKey), '1');
 const svg = document.getElementById('stats-history-chart').children[0];
 assert.equal(svg.attributes.role, 'img');
 assert.ok(svg.children.some(child => child.attributes.class === 'chart-series'));
+const areas = svg.children.filter(child => child.attributes.class === 'chart-area');
+assert.equal(areas.length, 2);
+for (const area of areas) {
+	assert.match(area.attributes.points, /,245 [\d.]+,245$/);
+	assert.match(area.attributes.style, /--series-color: var\(--accent/);
+}
 assert.ok(svg.children.every(child => !JSON.stringify(child.attributes).includes('NaN')));
 assert.equal(document.getElementById('stats-history-legend').children.length, 2);
 document.getElementById('stats-history-source').value = 'vm:one:nic:0';
@@ -1230,6 +1567,23 @@ for (const metric of ['network', 'packets']) {
 	assert.deepEqual(document.getElementById('stats-history-legend').children.map(child => child.textContent), ['Receive (RX)', 'Transmit (TX)']);
 	assert.match(document.getElementById('stats-history-summary').textContent, metric === 'network' ? /B\/s/ : /packets\/s/);
 }
+// A dedicated instance workspace cannot select server totals or another VM.
+dashboardVMs = [vm, {...vm, uid: 'two'}];
+statsHistory.samples[1].series.set('vm:two', {label: 'VM two'});
+statsHistory.samples[1].series.set('vm:one:nic:0:other', {label: 'Unrelated source'});
+selectedSidebarVM = 'one';
+updateHistorySources();
+assert.deepEqual(document.getElementById('stats-history-source').options.map(option => option.value), ['vm:one', 'vm:one:nic:0', 'vm:one:disk:0']);
+document.getElementById('stats-history-source').value = 'vm:one:disk:0';
+updateHistorySources();
+assert.equal(document.getElementById('stats-history-source').value, 'vm:one:disk:0');
+selectedSidebarVM = 'two';
+updateHistorySources();
+assert.deepEqual(document.getElementById('stats-history-source').options.map(option => option.value), ['vm:two']);
+assert.equal(document.getElementById('stats-history-source').value, 'vm:two');
+selectedSidebarVM = null;
+updateHistorySources();
+assert.ok(document.getElementById('stats-history-source').options.some(option => option.value === 'all'));
 setStatsHistoryVisible(false);
 statsHistory.record(daemon, [], 16000);
 assert.equal(statsHistory.samples.length, 4); // Sampling continues while hidden.

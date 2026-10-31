@@ -26,11 +26,16 @@ http://127.0.0.1:9090
 
 Web features:
 
+- dark dashboard by default (switch to light mode with the appearance control); the sidebar links to instances, utilization, console, guest web port, configurations, and connection settings
+- expand **Workspace** → **Instances** for a live tree of VMs and their running, paused, or stopped status. Selecting a VM opens its own workspace with compact vCPU, memory, and uptime details, always-visible lifecycle controls, read-only configuration, a terminal targeted to that VM, and VM-only statistics/history sources. Use **Open Console** to connect; switching VMs disconnects the previous terminal. **Back to all instances** returns to the fleet overview. **New instance** is also under **Workspace**.
+- utilization history graphs use live samples collected in the browser every five seconds; choose a source, metric, and time window under **Statistics** → **Show History** (history is cleared on reload)
 - start/stop VM
 - list VM state
 - configure a copy-on-write base image and overlay file from the Start VM form
 - daemon stats
 - per-VM host metrics (`host_cpu_pct`, `host_cpu_sec`, `host_mem_bytes`)
+- **Manage → Switch** displays live kube-vm-switch registrations as a full-width HTML/CSS 3D switch with a dark metal chassis, green front panel, status lights, and side vents. The view stays 360px tall with a compact port-details table underneath. Its 32 ports are grouped into four banks of eight; additional banks scroll inside the front panel rather than enlarging the chassis. Connected ports glow green, while cleanup-pending ports appear amber. Hover, keyboard-focus, or tap a port to see the VM UID/name, guest MAC, TAP interface, and cleanup status. Connect an existing running/paused VM's TAP NIC or disconnect a VM without stopping it. A configured switch socket and web token are required; NAT NICs cannot be connected. Configured guest MACs are filled automatically; for a guest-selected MAC, enter the actual address used inside the guest, never the host TAP MAC. Registration does not change the guest MAC. Unmatched registrations remain visible but cannot be modified through this daemon. Logical port numbers are display positions, not physical port IDs. The view refreshes every five seconds while open, and manual connections are tracked for removal on VM shutdown.
+- Manual switch changes affect the live registration, not saved configurations or checkpoint launch metadata; those retain their recorded switch settings.
 - web console attach/input/close
 - browse an HTTP service on a running NAT VM via **Web port** (enter its TCP port); the isolated browser session expires after 15 minutes or on disconnect. The guest service must listen on its guest IP, not only localhost. Use HTTPS for the web UI when exposing it remotely. Dynamically constructed root-relative URLs and authentication cookies are not supported by the isolated proxy.
 
@@ -52,6 +57,8 @@ history; use the query parameter only when required by a legacy client.
     Requires a configured switch socket and VM web token.
 - `POST /api/v1/vms/stop?uid=<uid>`
 - `GET /api/v1/stats`
+- `GET /api/v1/switch/ports` lists current switch registrations from the configured Unix socket, returning `{"ok":true,"ports":[...]}` with `id`, `interface`, `mac`, `ifindex`, and optional `cleanup_pending`.
+- `POST /api/v1/switch/ports` connects an existing VM NIC; `DELETE /api/v1/switch/ports` disconnects it. Both accept `{"uid":"guest","nic_index":0}`, with a zero-based index into `network_interfaces`. The server derives the TAP from the VM. For POST, optional `guest_mac` must match its configured guest MAC, or supply the actual guest-selected MAC if none is configured. Removal matches the actual switch registration. These endpoints require a configured switch socket and web token. Errors, including socket failures and ownership conflicts, are returned explicitly.
 - `POST /api/v1/console/open?uid=<uid>`
 - `GET /api/v1/console/poll?id=<session_id>`
 - `POST /api/v1/console/input?id=<session_id>`

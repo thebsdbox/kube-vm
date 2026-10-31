@@ -14,26 +14,28 @@ const frontendHTML = `<!doctype html>
     :root {
 	--bg: #f4f6fa;
 	--panel: #ffffff;
+	--sidebar: #edf1f6;
 	--ink: #17243b;
 	--muted: #63718a;
-	--accent: #4361d8;
-	--accent-2: #c77a20;
+	--accent: #16835d;
+	--accent-2: #657fc4;
       --ok: #176d39;
       --stop: #9a2f2f;
 	--line: #e2e7f0;
 	--shadow: 0 4px 20px rgba(23, 36, 59, 0.04);
     }
 		body.dark {
-			--bg: #10161c;
-			--panel: #17202a;
-			--ink: #e8eef5;
-			--muted: #b0bfce;
-			--accent: #91a5ff;
-			--accent-2: #e58d47;
-			--ok: #53d487;
+			--bg: #071012;
+			--panel: #0a1315;
+			--sidebar: #081113;
+			--ink: #e2e8e7;
+			--muted: #929fa0;
+			--accent: #47d9a6;
+			--accent-2: #8799ef;
+			--ok: #47d9a6;
 			--stop: #f18484;
-			--line: #2a3a49;
-			--shadow: 0 16px 30px rgba(0, 0, 0, 0.32);
+			--line: #273336;
+			--shadow: none;
 		}
     * { box-sizing: border-box; }
     body {
@@ -42,7 +44,7 @@ const frontendHTML = `<!doctype html>
       font-family: "Sora", sans-serif;
       color: var(--ink);
 			background: var(--bg);
-			padding: 32px;
+			padding: 0;
 			line-height: 1.6;
       animation: reveal 280ms ease-out;
     }
@@ -50,7 +52,92 @@ const frontendHTML = `<!doctype html>
 			background: var(--bg);
 		}
     @keyframes reveal { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-	.wrap { width: 100%; max-width: 1440px; margin: 0 auto; display: grid; gap: 24px; }
+	.wrap { width: 100%; max-width: none; margin: 0 auto; display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: 0 28px; padding: 0 28px 48px 0; }
+	.sidebar { grid-column: 1; grid-row: 1 / span 20; position: sticky; top: 0; align-self: start; height: 100vh; display: flex; flex-direction: column; padding: 24px 12px; background: var(--sidebar); border-right: 1px solid var(--line); overflow-y: auto; }
+	.sidebar-brand { display: flex; align-items: center; gap: 12px; padding: 6px 12px 24px; border-bottom: 1px solid var(--line); font-weight: 600; }
+	.sidebar-group { padding: 26px 12px 8px; color: var(--muted); font: 0.72rem "IBM Plex Mono", monospace; letter-spacing: 0.09em; text-transform: uppercase; }
+	.sidebar nav { display: grid; gap: 4px; flex-shrink: 0; }
+	.sidebar nav button, .sidebar nav summary { width: 100%; min-height: 36px; padding: 8px 12px; text-align: left; background: transparent; color: var(--muted); font: 400 0.85rem "Sora", sans-serif; border-radius: 10px; cursor: pointer; }
+	.sidebar nav button:hover, .sidebar nav summary:hover, .sidebar nav .active { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); transform: none; }
+	.sidebar nav .active { font-weight: 600; }
+	.sidebar nav [aria-hidden="true"] { display: inline-block; width: 26px; font-family: "IBM Plex Mono", monospace; }
+	.sidebar-brand, .sidebar-group, .sidebar-footer { flex-shrink: 0; }
+	.instance-branch { min-width: 0; }
+	.instance-branch > summary { display: flex; align-items: center; list-style: none; }
+	.instance-branch > summary::-webkit-details-marker { display: none; }
+	.instance-branch > summary::after { content: '+'; margin-left: auto; }
+	.instance-branch[open] > summary::after { content: '-'; }
+	.instance-tree { list-style: none; margin: 4px 8px 8px 24px; padding: 0 0 0 10px; border-left: 1px solid var(--line); }
+	.instance-tree li { position: relative; min-width: 0; }
+	.instance-tree li::before { content: ''; position: absolute; top: 18px; left: -10px; width: 10px; border-top: 1px solid var(--line); }
+	.sidebar nav .instance-link { display: flex; align-items: center; gap: 8px; padding: 8px; font-size: 0.75rem; }
+	.instance-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+	.instance-link .state { flex-shrink: 0; font-size: 0.6rem; padding: 2px 4px; border-radius: 3px; }
+	.instance-empty { padding: 8px; color: var(--muted); font-size: 0.75rem; }
+	[hidden] { display: none !important; }
+	.instance-back { margin-bottom: 12px; }
+	.instance-configuration { margin: 0; }
+	.instance-configuration dt { color: var(--muted); font-size: 0.8rem; }
+	.instance-configuration dd { margin: 6px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 0.85rem; }
+	.instance-view .vm-grid { grid-template-columns: minmax(0, 1fr); }
+	.instance-view #machines-panel { border: 0; background: transparent; overflow: visible; }
+	.instance-view #machines-panel > .content { padding: 0; }
+	.instance-resources { display: flex; flex-wrap: wrap; gap: 20px 40px; margin: 0; }
+	.instance-resources dt { color: var(--muted); font-size: 0.8rem; }
+	.instance-resources dd { margin: 4px 0 0; font: 600 1rem "IBM Plex Mono", monospace; }
+	.instance-details > label { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+	.switch-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
+	.switch-diagram { width: 100%; height: 360px; position: relative; perspective: 1600px; overflow: hidden; }
+	.switch-model { --switch-depth: 200px; width: calc(100% - 160px); max-width: 920px; height: 180px; margin: 0 auto; position: relative; top: 110px; transform-style: preserve-3d; transform: rotateX(-20deg) rotateY(-24deg); }
+	.switch-chassis { position: absolute; border: 2px solid #505653; backface-visibility: hidden; }
+	.switch-top { width: 100%; height: var(--switch-depth); top: calc(var(--switch-depth) / -2); background: linear-gradient(125deg, #393d3b, #151917); transform: rotateX(90deg); }
+	.switch-top::after { content: "kube-vm / network fabric"; position: absolute; left: 28px; top: 28px; color: #6b756f; font: 12px "IBM Plex Mono", monospace; letter-spacing: 0.12em; }
+	.switch-side { width: var(--switch-depth); height: 100%; left: calc(100% - var(--switch-depth) / 2); background: #111512; transform: rotateY(90deg); }
+	.switch-side::after { content: ""; position: absolute; inset: 16px 10px; background: repeating-linear-gradient(to bottom, #030604 0 5px, #404842 5px 8px, #151a16 8px 12px); border: 4px solid #060a07; }
+	.switch-front { width: 100%; height: 100%; padding: 12px; background: linear-gradient(110deg, #07320d, #0d2112); border-color: #398643; box-shadow: inset 0 0 0 4px #102f16, 0 8px 18px #0006; transform: translateZ(calc(var(--switch-depth) / 2)); color: #c1e9c6; }
+	.switch-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; font: 12px "IBM Plex Mono", monospace; }
+	.switch-port-count { color: #79be83; font-size: 10px; }
+	.switch-front-content { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; }
+	.switch-status-lights { border-right: 1px solid #2b5c34; padding-right: 12px; }
+	.switch-power { display: block; width: 24px; height: 24px; margin: 0 auto 12px; background: #69ff4c; border: 5px solid #134a1c; box-shadow: 0 0 12px #69ff4c66; }
+	.switch-led-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+	.switch-led { height: 5px; background: #24562c; }
+	.switch-led.connected { background: #69ff4c; box-shadow: 0 0 5px #69ff4c88; }
+	.switch-led.pending { background: #f5ba61; }
+	.switch-port-banks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; max-height: 128px; overflow-y: auto; padding: 3px; }
+	.switch-bank { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; align-content: start; background: #051d09; border: 2px solid #20642c; padding: 5px; }
+	.switch-port { min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: #95c19b; cursor: pointer; font: 9px "IBM Plex Mono", monospace; }
+	.switch-jack { display: block; height: 28px; background: #184e23; border: 3px solid #0a3012; box-shadow: inset 0 0 0 2px #367a40; clip-path: polygon(0 0, 100% 0, 100% 80%, 75% 80%, 75% 100%, 25% 100%, 25% 80%, 0 80%); position: relative; }
+	.switch-jack::after { content: ""; position: absolute; inset: 3px 3px 9px; border-top: 3px dotted #589463; }
+	.switch-port.connected .switch-jack { background: #69ff4c; box-shadow: inset 0 0 0 2px #b3ff9c; }
+	.switch-port.pending .switch-jack { background: #f5ba61; }
+	.switch-port:hover, .switch-port:focus-visible, .switch-port.selected { color: #e3ffe3; outline: 2px solid #a7ff95; outline-offset: 2px; }
+	.switch-port-number { display: block; margin-top: 3px; }
+	@media (max-width: 700px) {
+		.switch-model { --switch-depth: 100px; width: calc(100% - 64px); top: 100px; transform: rotateX(-16deg) rotateY(-14deg); }
+		.switch-front-content { grid-template-columns: 32px minmax(0, 1fr); gap: 8px; }
+		.switch-status-lights { padding-right: 6px; }
+		.switch-led-grid { gap: 2px; }
+		.switch-power { width: 18px; height: 18px; border-width: 3px; }
+		.switch-port-banks { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+		.switch-bank { gap: 4px; padding: 4px; }
+		.switch-label { font-size: 10px; }
+		.switch-port-count { font-size: 8px; }
+	}
+	.switch-details-scroll { overflow-x: auto; }
+	.switch-details { width: 100%; margin: 0; }
+	.switch-details th { color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
+	.switch-details td { font-family: "IBM Plex Mono", monospace; font-size: 0.8rem; overflow-wrap: anywhere; min-width: 100px; }
+	.switch-connect { margin-top: 24px; display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+	.switch-connect .field { flex: 1 1 260px; }
+	.instance-view .toolbar [data-reveal], .instance-view #open-builder { display: none; }
+	.masthead .brand { min-width: 0; max-width: 100%; }
+	.brand > div { min-width: 0; }
+	.brand-mark { flex-shrink: 0; }
+	.title { overflow-wrap: anywhere; }
+	.sidebar-footer { margin-top: auto; padding: 14px 12px 0; border-top: 1px solid var(--line); color: var(--muted); font: 0.76rem "IBM Plex Mono", monospace; }
+	.wrap > header, .wrap > .panel { grid-column: 2; min-width: 0; }
+	.wrap > .panel { margin-top: 20px; }
     .title { margin: 0; font-size: clamp(1.4rem, 2.8vw, 2.2rem); letter-spacing: 0.01em; }
     .subtitle { margin: 6px 0 0; color: var(--muted); font-size: 0.95rem; }
     .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
@@ -66,13 +153,14 @@ const frontendHTML = `<!doctype html>
 	.stats-history { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
 	.stats-history[hidden] { display: none; }
 	.history-controls { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
-	.history-chart { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); overflow: hidden; }
+	.history-chart { margin-top: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: hidden; }
 	.history-chart svg { display: block; width: 100%; height: auto; min-height: 180px; }
 	.history-chart text { fill: var(--muted); font: 12px "IBM Plex Mono", monospace; }
 	.history-chart .chart-grid { stroke: var(--line); stroke-width: 1; }
-	.history-chart .chart-series { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+	.history-chart .chart-area { fill: var(--series-color); fill-opacity: 0.12; stroke: none; }
+	.history-chart .chart-series { fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 	.history-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; font-size: 0.85rem; }
-	.history-key::before { content: ''; display: inline-block; width: 18px; height: 3px; margin-right: 7px; vertical-align: middle; background: var(--series-color); }
+	.history-key::before { content: ''; display: inline-block; width: 12px; height: 12px; margin-right: 7px; vertical-align: middle; border: 1px solid var(--series-color); background: color-mix(in srgb, var(--series-color) 20%, transparent); }
     .content { padding: 14px; }
     .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
     .compact-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
@@ -139,8 +227,8 @@ const frontendHTML = `<!doctype html>
 	input:disabled { opacity: 0.55; }
 	input[type="checkbox"] { min-height: 18px; height: 18px; width: 18px; padding: 0; accent-color: var(--accent); }
 	button { min-height: 42px; font-size: 0.85rem; padding: 10px 16px; }
-	button:focus-visible, summary:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-	.primary, .toggle-on { color: #fff; background: #4361d8; }
+	button:focus-visible, summary:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .vm-card:focus-visible, .instance-details:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+	.primary, .toggle-on { color: var(--panel); background: var(--accent); }
 	.ghost, .toggle-off { color: var(--ink); background: var(--bg); border: 1px solid var(--line); }
 	.danger { color: var(--stop); background: transparent; border: 1px solid var(--line); }
 	.actions { gap: 10px; margin-top: 20px; }
@@ -183,15 +271,51 @@ const frontendHTML = `<!doctype html>
 	.nic-mac-controls button { padding: 9px 10px; white-space: nowrap; }
 	.nic-row .nic-switch { grid-column: 1 / -2; display: flex; align-items: center; gap: 8px; }
 	@media (max-width: 960px) { .two { grid-template-columns: 1fr; } .console-tools { max-width: none; } }
-	@media (max-width: 600px) { body { padding: 16px; } .wrap { gap: 18px; } .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .nic-row .nic-controls { grid-template-columns: minmax(0, 1fr) auto; } .nic-row .nic-controls label:first-child, .nic-row .nic-mac-controls { grid-column: 1 / -1; } .vm-card { padding: 18px; } }
+	@media (max-width: 800px) { .wrap { display: block; padding: 0 16px 32px; } .sidebar { position: static; height: auto; margin: 0 -16px 20px; padding: 12px 16px; border-right: 0; border-bottom: 1px solid var(--line); } .sidebar-brand { padding: 4px 8px 12px; } .sidebar-group, .sidebar-footer { display: none; } .sidebar nav { display: flex; align-items: start; overflow-x: auto; gap: 4px; } .sidebar nav button { white-space: nowrap; width: auto; } .instance-branch { flex: 0 0 230px; } .sidebar nav .instance-link { width: 100%; } .wrap > .panel { margin-top: 18px; } }
+	@media (max-width: 600px) { .content, .panel-head, .panel h2, .panel > summary { padding: 20px; } .panel-head h2 { padding: 0; } .base-disk-field { grid-column: span 1; min-width: 0; } .masthead .toolbar { width: 100%; } .grid, .compact-grid { grid-template-columns: 1fr; } .nic-row .nic-controls { grid-template-columns: minmax(0, 1fr) auto; } .nic-row .nic-controls label:first-child, .nic-row .nic-mac-controls { grid-column: 1 / -1; } .vm-card { padding: 18px; } }
+	.masthead { padding: 22px 0; border-bottom: 1px solid var(--line); }
+	.brand-mark { border-radius: 4px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+	.panel, .card, .vm-card, .metric-section { border-radius: 6px; }
+	.panel { box-shadow: none; }
+	.panel-head h2, .panel > summary strong { color: var(--accent); }
+	.panel-head h2 { font-size: 1.5rem; }
+	.k, .sidebar-group, .history-controls label { font-family: "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: 0.04em; }
+	.vm-card .state { border-radius: 3px; font-family: "IBM Plex Mono", monospace; }
+	.stats-history { border-top: 1px solid var(--line); padding-top: 22px; }
+	.history-controls { align-items: end; }
+	.history-legend { font-family: "IBM Plex Mono", monospace; text-transform: uppercase; color: var(--muted); }
+	body.dark .running { background: #10362d; }
+	body.dark .paused { background: #3d3218; }
+	body.dark .stopped { background: #302326; }
 	@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } body { animation: none; } button { transition: none; } }
   </style>
 </head>
 <body>
   <main class="wrap">
+		<aside class="sidebar" aria-label="Workspace navigation">
+			<div class="sidebar-brand"><span class="brand-mark" aria-hidden="true">kv</span><span>kube-vm</span></div>
+			<div class="sidebar-group">Workspace</div>
+			<nav aria-label="Workspace">
+				<details class="instance-branch" open>
+					<summary class="active" id="instances-nav" data-reveal="machines-panel" aria-current="true"><span aria-hidden="true">&#9635;</span>Instances</summary>
+					<ul class="instance-tree" id="instance-tree" aria-label="Instances"><li class="instance-empty">Loading instances...</li></ul>
+				</details>
+				<button type="button" data-reveal="launch-panel"><span aria-hidden="true">+</span>New instance</button>
+				<button type="button" data-reveal="statistics-panel"><span aria-hidden="true">&#9685;</span>Utilization</button>
+				<button type="button" data-reveal="console-panel"><span aria-hidden="true">&gt;_</span>Console</button>
+				<button type="button" data-reveal="port-panel"><span aria-hidden="true">&#8599;</span>Guest web port</button>
+			</nav>
+			<div class="sidebar-group">Manage</div>
+			<nav aria-label="Manage">
+				<button type="button" data-reveal="switch-panel"><span aria-hidden="true">&#8644;</span>Switch</button>
+				<button type="button" data-reveal="saved-configurations"><span aria-hidden="true">&#9636;</span>Configurations</button>
+				<button type="button" data-reveal="connection-settings"><span aria-hidden="true">&#9881;</span>Connection</button>
+			</nav>
+			<div class="sidebar-footer">Virtual machine workspace</div>
+		</aside>
 		<header>
 			<div class="masthead">
-				<div class="brand"><span class="brand-mark" aria-hidden="true">kv</span><div><div class="eyebrow">Virtual machine workspace</div><h1 class="title">kube-vm</h1></div></div>
+				<div class="brand"><span class="brand-mark" aria-hidden="true">kv</span><div><div class="eyebrow" id="workspace-eyebrow">Virtual machine workspace</div><h1 class="title" id="workspace-title">kube-vm</h1></div></div>
 				<div class="toolbar">
 					<button class="ghost" type="button" data-reveal="statistics-panel">Statistics</button>
 					<button class="ghost" type="button" data-reveal="connection-settings">Connection</button>
@@ -199,18 +323,24 @@ const frontendHTML = `<!doctype html>
 					<button class="ghost" id="theme-toggle" type="button">Appearance</button>
 					<button class="primary" type="button" data-reveal="launch-panel">+ New VM</button>
 				</div>
+				<button class="ghost instance-back" id="all-instances" type="button" hidden>Back to all instances</button>
 			</div>
 			<div class="fleet-summary" id="fleet-summary">Connecting to your workspace…</div>
 			<div class="status" id="status" role="status" aria-live="polite"></div>
 		</header>
 
 		<section class="panel" id="machines-panel" aria-labelledby="machines-heading">
-			<div class="panel-head"><div><h2 id="machines-heading">Virtual machines</h2><p class="section-note">Your machines, without the noise. Open a console or explore details when you need them.</p></div><button class="ghost" type="button" id="refresh">Refresh</button></div>
+			<div class="panel-head" id="machines-panel-head"><div><h2 id="machines-heading">Virtual machines</h2><p class="section-note" id="machines-description">Your machines, without the noise. Open a console or explore details when you need them.</p></div><button class="ghost" type="button" id="refresh">Refresh</button></div>
 			<div class="content"><div class="vm-grid" id="vm-rows"><div class="empty-state">Loading virtual machines…</div></div></div>
 		</section>
 
+		<section class="panel" id="instance-configuration-panel" aria-labelledby="instance-configuration-heading" hidden>
+			<div class="panel-head"><div><h2 id="instance-configuration-heading">Configuration</h2><p class="section-note">Current instance configuration, reported by the daemon. Read-only.</p></div></div>
+			<div class="content"><dl class="grid instance-configuration" id="instance-configuration"></dl></div>
+		</section>
+
 		<details class="panel" id="console-panel" open>
-			<summary><div><strong>Console</strong><small>Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.</small></div></summary>
+			<summary><div><strong>Console</strong><small id="console-description">Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.</small></div></summary>
 			<div class="content two">
 				<div>
 					<div class="console"><div class="console-shell" id="console-terminal"></div></div>
@@ -251,7 +381,7 @@ const frontendHTML = `<!doctype html>
 		</details>
 
 		<details class="panel" id="statistics-panel">
-			<summary><div><strong>Statistics explorer</strong><small>Server health, VM resources, network traffic, storage I/O, and historical graphs</small></div></summary>
+			<summary><div><strong id="statistics-heading">Statistics explorer</strong><small id="statistics-description">Server health, VM resources, network traffic, storage I/O, and historical graphs</small></div></summary>
 			<div class="content">
 				<section class="cards" id="cards"></section>
 				<div class="stats-toolbar"><div class="field"><label for="statistics-vm">Inspect a virtual machine</label><select id="statistics-vm"><option value="">Select a VM for detailed statistics</option></select></div><button id="stats-history-toggle" class="toggle-off" type="button" aria-controls="stats-history" aria-expanded="false">Show History</button></div>
@@ -375,6 +505,25 @@ const frontendHTML = `<!doctype html>
 			</div>
 		</section>
 
+		<details class="panel" id="switch-panel">
+			<summary><div><strong>Network switch</strong><small>Logical TAP port connections</small></div></summary>
+			<div class="content">
+				<p class="section-note">Live registrations from kube-vm-switch on a 3D switch with 32 logical ports in four banks. Additional banks scroll within the front panel. Hover, focus, or tap a port to inspect its VM, guest MAC, and TAP interface. Port numbers are logical positions, not physical sockets.</p>
+				<div class="actions"><button type="button" class="ghost" id="switch-refresh">Refresh switch</button></div>
+				<p class="section-note" id="switch-status" role="status" aria-live="polite">Open this section to load switch ports.</p>
+				<div class="switch-layout">
+					<div id="switch-ports"></div>
+					<div><h3 id="switch-details-heading">Port details</h3><div class="switch-details-scroll" tabindex="0" role="region" aria-labelledby="switch-details-heading"><table class="switch-details" id="switch-details" aria-labelledby="switch-details-heading"></table></div><div class="actions"><button type="button" class="danger" id="switch-remove" disabled>Disconnect VM</button></div></div>
+				</div>
+				<form class="switch-connect" id="switch-connect">
+					<div class="field"><label for="switch-vm-nic">Existing VM / TAP interface</label><select id="switch-vm-nic" required></select></div>
+					<div class="field"><label for="switch-guest-mac">Actual guest MAC</label><input id="switch-guest-mac" placeholder="02:00:00:00:00:01" pattern="(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}" required disabled /></div>
+					<button type="submit" class="primary" id="switch-add" disabled>Connect VM</button>
+				</form>
+				<p class="section-note">Connect a running or paused VM's TAP NIC. A configured guest MAC is filled automatically; otherwise enter the actual MAC used inside the guest, not the host TAP MAC. This does not change the guest's MAC. NAT interfaces are not eligible. Registration does not provide DHCP or create a TAP; connections are removed when the VM stops.</p>
+			</div>
+		</details>
+
 		<details class="panel" id="connection-settings">
 			<summary><div><strong>Connection settings</strong><small>API authentication for this browser</small></div></summary>
 			<div class="content"><label for="token">Bearer token (optional)</label><input type="password" id="token" autocomplete="off" placeholder="Matches the server's web token" /><p class="section-note">Stored in local storage for this browser origin. Only use a trusted browser.</p></div>
@@ -413,6 +562,8 @@ const frontendHTML = `<!doctype html>
 	const fallbackInput = document.getElementById('console-fallback-input');
 
     let consoleSessionID = '';
+		let consoleSessionUID = '';
+		let consoleOpenGeneration = 0;
     let consolePollTimer = null;
 	let consoleOffset = 0;
 	let consoleReadOnly = false;
@@ -1191,7 +1342,7 @@ const frontendHTML = `<!doctype html>
 		function initTheme() {
 			let theme = localStorage.getItem('kubevm_web_theme');
 			if (theme !== 'dark' && theme !== 'light') {
-				theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+				theme = 'dark';
 			}
 			applyTheme(theme);
 			if (themeToggleEl) {
@@ -1323,7 +1474,7 @@ const frontendHTML = `<!doctype html>
 
 		function fmtBytes(n) {
 			const v = Number(n || 0);
-			if (v < 1024) return String(v) + ' B';
+			if (v < 1024) return v.toFixed(0) + ' B';
 			if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KiB';
 			if (v < 1024 * 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + ' MiB';
 			return (v / (1024 * 1024 * 1024)).toFixed(1) + ' GiB';
@@ -1525,9 +1676,21 @@ const frontendHTML = `<!doctype html>
 			const select = document.getElementById('stats-history-source');
 			if (!select) return;
 			const selected = select.value;
-			const sources = new Map([['all', 'Server / all VMs']]);
+			const vm = dashboardVMs.find(item => item.uid === selectedSidebarVM);
+			const vmKey = vm ? 'vm:' + vm.uid : null;
+			const allowed = vm ? new Set([vmKey]) : null;
+			if (vm) {
+				for (const [field, kind] of [['storage', 'disk'], ['nics', 'nic']]) {
+					(Array.isArray(vm[field]) ? vm[field] : []).forEach((item, index) => {
+						if (item) allowed.add(vmKey + ':' + kind + ':' + index);
+					});
+				}
+			}
+			const sources = new Map(vm ? [[vmKey, 'VM ' + vm.uid]] : [['all', 'Server / all VMs']]);
 			for (const sample of statsHistory.samples) {
-				for (const [key, point] of sample.series) sources.set(key, point.label);
+				for (const [key, point] of sample.series) {
+					if (!allowed || allowed.has(key)) sources.set(key, point.label);
+				}
 			}
 			select.textContent = '';
 			for (const [key, label] of sources) {
@@ -1536,7 +1699,7 @@ const frontendHTML = `<!doctype html>
 				option.textContent = label;
 				select.appendChild(option);
 			}
-			select.value = sources.has(selected) ? selected : 'all';
+			select.value = sources.has(selected) ? selected : vmKey || 'all';
 		}
 
 		function renderStatsHistory() {
@@ -1586,7 +1749,11 @@ const frontendHTML = `<!doctype html>
 				let previousAt = null;
 				function flush() {
 					if (segment.length === 1) element('circle', {cx: segment[0][0], cy: segment[0][1], r: 3, fill: colors[index]});
-					if (segment.length > 1) element('polyline', {points: segment.map(point => point.join(',')).join(' '), stroke: colors[index], class: 'chart-series'});
+					if (segment.length > 1) {
+						const points = segment.map(point => point.join(',')).join(' ');
+						element('polygon', {points: points + ' ' + segment[segment.length - 1][0] + ',245 ' + segment[0][0] + ',245', style: '--series-color: ' + colors[index], class: 'chart-area'});
+						element('polyline', {points: points, stroke: colors[index], class: 'chart-series'});
+					}
 					segment = [];
 				}
 				for (const sample of samples) {
@@ -1688,7 +1855,220 @@ const frontendHTML = `<!doctype html>
       await refresh();
     }
 
+		let switchPorts = [];
+		let selectedSwitchPort = null;
+		let switchLoaded = false;
+		let switchBusy = false;
+		let switchLoading = null;
+
+		function switchNICs() {
+			return dashboardVMs.flatMap(vm => (vm.network_interfaces || []).map((nic, index) => ({vm, nic, index})))
+				.filter(item => item.nic.tap && !item.nic.nat);
+		}
+
+		function switchPortOwner(port) {
+			return switchNICs().find(item => item.nic.tap === port.interface &&
+				(!item.nic.mac || item.nic.mac.toLowerCase() === port.mac.toLowerCase()));
+		}
+
+		function updateSwitchSelection() {
+			const select = document.getElementById('switch-vm-nic');
+			const input = document.getElementById('switch-guest-mac');
+			const target = select.value ? JSON.parse(select.value) : null;
+			const nic = target ? switchNICs().find(item => item.vm.uid === target.uid && item.index === target.nic_index)?.nic : null;
+			if (input.getAttribute('data-target') !== select.value) {
+				input.value = nic?.mac || '';
+				input.setAttribute('data-target', select.value);
+			}
+			input.readOnly = !!nic?.mac;
+			input.disabled = select.disabled || !nic;
+			document.getElementById('switch-add').disabled = input.disabled || !input.value.trim();
+		}
+
+		function renderSwitchDetails() {
+			const details = document.getElementById('switch-details');
+			details.textContent = '';
+			const port = switchPorts.find(item => item.id === selectedSwitchPort);
+			const owner = port ? switchPortOwner(port) : null;
+			const fields = port ? [
+				['VM name / UID', owner ? owner.vm.uid : 'Not managed by this daemon'],
+				['Port ID', port.id], ['Guest MAC', port.mac], ['TAP / interface', port.interface],
+				['Interface index', port.ifindex], ['Status', port.cleanup_pending ? 'Cleanup pending — retry disconnect' : 'Connected'],
+			] : [['Port', 'Unassigned logical port']];
+			const head = uiElement('thead'), body = uiElement('tbody');
+			const headings = uiElement('tr'), values = uiElement('tr');
+			for (const [label, value] of fields) {
+				const heading = uiElement('th', '', label);
+				heading.setAttribute('scope', 'col');
+				headings.appendChild(heading);
+				values.appendChild(uiElement('td', '', value));
+			}
+			head.appendChild(headings);
+			body.appendChild(values);
+			details.appendChild(head);
+			details.appendChild(body);
+			document.getElementById('switch-remove').disabled = !switchLoaded || switchBusy || !owner;
+			for (const node of document.querySelectorAll('.switch-port')) {
+				node.classList.toggle('selected', node.getAttribute('data-port') === selectedSwitchPort);
+			}
+		}
+
+		function renderSwitch() {
+			const focusedPort = document.activeElement?.classList.contains('switch-port') ? document.activeElement.getAttribute('data-port') : null;
+			const container = document.getElementById('switch-ports');
+			container.textContent = '';
+			const select = document.getElementById('switch-vm-nic');
+			const previous = select.value;
+			select.textContent = '';
+			const prompt = uiElement('option', '', 'Choose a VM TAP interface');
+			prompt.value = '';
+			select.appendChild(prompt);
+			for (const {vm, nic, index} of switchNICs()) {
+				if (!['running', 'paused'].includes(vm.state)) continue;
+				if (switchPorts.some(port => port.interface === nic.tap || (nic.mac && port.mac.toLowerCase() === nic.mac.toLowerCase()))) continue;
+				const option = uiElement('option', '', vm.uid + ' · ' + nic.tap + ' · ' + (nic.mac || 'Enter guest MAC'));
+				option.value = JSON.stringify({uid: vm.uid, nic_index: index});
+				select.appendChild(option);
+			}
+			select.value = Array.from(select.options).some(option => option.value === previous && !option.disabled) ? previous : '';
+			select.disabled = !switchEnabled || !switchLoaded || switchBusy;
+			updateSwitchSelection();
+			document.getElementById('switch-refresh').disabled = !switchEnabled || switchBusy;
+			if (!switchLoaded) {
+				selectedSwitchPort = null;
+				renderSwitchDetails();
+				return;
+			}
+			if (!switchPorts.some(port => port.id === selectedSwitchPort)) selectedSwitchPort = switchPorts[0]?.id || null;
+			const count = Math.max(32, Math.ceil(switchPorts.length / 8) * 8);
+			const diagram = uiElement('div', 'switch-diagram');
+			diagram.setAttribute('role', 'group');
+			diagram.setAttribute('aria-label', 'Logical network switch with ' + count + ' ports');
+			const model = uiElement('div', 'switch-model');
+			for (const surface of ['switch-top', 'switch-side']) {
+				const node = uiElement('div', 'switch-chassis ' + surface);
+				node.setAttribute('aria-hidden', 'true');
+				model.appendChild(node);
+			}
+			const face = uiElement('div', 'switch-chassis switch-front');
+			const heading = uiElement('div', 'switch-label');
+			heading.appendChild(uiElement('span', '', 'kube-vm-switch'));
+			heading.appendChild(uiElement('span', 'switch-port-count', switchPorts.length + ' registered'));
+			face.appendChild(heading);
+			const content = uiElement('div', 'switch-front-content');
+			const lights = uiElement('div', 'switch-status-lights');
+			lights.setAttribute('aria-hidden', 'true');
+			lights.appendChild(uiElement('span', 'switch-power'));
+			const leds = uiElement('div', 'switch-led-grid');
+			lights.appendChild(leds);
+			content.appendChild(lights);
+			const banks = uiElement('div', 'switch-port-banks');
+			banks.setAttribute('role', 'group');
+			banks.setAttribute('aria-label', 'VM network ports');
+			content.appendChild(banks);
+			let bank;
+			for (let index = 0; index < count; index++) {
+				if (index % 8 === 0) {
+					bank = uiElement('div', 'switch-bank');
+					bank.setAttribute('role', 'group');
+					bank.setAttribute('aria-label', 'Ports ' + (index + 1) + '–' + (index + 8));
+					banks.appendChild(bank);
+				}
+				const port = switchPorts[index];
+				const owner = port ? switchPortOwner(port) : null;
+				const label = 'Port ' + (index + 1) + (port ? ': ' + (owner ? owner.vm.uid : port.id) + ', MAC ' + port.mac + ', TAP ' + port.interface + (port.cleanup_pending ? ', cleanup pending' : '') : ': unassigned');
+				if (index < 32) leds.appendChild(uiElement('span', 'switch-led' + (port ? ' connected' : '') + (port?.cleanup_pending ? ' pending' : '')));
+				const group = uiElement('button', 'switch-port' + (port ? ' connected' : '') + (port?.cleanup_pending ? ' pending' : ''));
+				group.type = 'button';
+				group.setAttribute('aria-label', label);
+				group.setAttribute('title', label);
+				group.setAttribute('data-port', port ? port.id : '');
+				const jack = uiElement('span', 'switch-jack');
+				jack.setAttribute('aria-hidden', 'true');
+				group.appendChild(jack);
+				group.appendChild(uiElement('span', 'switch-port-number', String(index + 1).padStart(2, '0')));
+				const inspect = () => { selectedSwitchPort = port ? port.id : null; renderSwitchDetails(); };
+				for (const event of ['focus', 'click']) group.addEventListener(event, inspect);
+				group.addEventListener('mouseenter', () => {
+					if (document.activeElement?.classList.contains('switch-port') && document.activeElement !== group) return;
+					inspect();
+				});
+				bank.appendChild(group);
+			}
+			face.appendChild(content);
+			model.appendChild(face);
+			diagram.appendChild(model);
+			container.appendChild(diagram);
+			renderSwitchDetails();
+			if (focusedPort !== null) {
+				const focused = Array.from(container.querySelectorAll('.switch-port')).find(node => node.getAttribute('data-port') === focusedPort);
+				if (focused) focused.focus({preventScroll: true});
+				else document.getElementById('switch-refresh').focus({preventScroll: true});
+			}
+		}
+
+		function switchError(err) {
+			switchLoaded = false;
+			switchPorts = [];
+			document.getElementById('switch-status').textContent = 'Switch unavailable: ' + err.message;
+			renderSwitch();
+		}
+
+		async function refreshSwitch() {
+			if (!switchEnabled) {
+				switchError(new Error('configure kube_vm.switch_socket (or --switch-socket) and a VM web token, then restart the server.'));
+				return;
+			}
+			if (switchLoading) return switchLoading;
+			switchLoading = (async () => {
+				const body = await api('/api/v1/switch/ports');
+				switchPorts = body.ports;
+				switchLoaded = true;
+				switchPorts.sort((a, b) => a.id.localeCompare(b.id));
+				document.getElementById('switch-status').textContent = switchPorts.length + ' registered ports · Updated ' + new Date().toLocaleTimeString();
+				renderSwitch();
+			})();
+			try { await switchLoading; }
+			finally { switchLoading = null; }
+		}
+
+		async function changeSwitchPort(connected) {
+			if (switchBusy || !switchLoaded) return;
+			const port = switchPorts.find(item => item.id === selectedSwitchPort);
+			const owner = port ? switchPortOwner(port) : null;
+			const value = document.getElementById('switch-vm-nic').value;
+			const target = connected ? (value ? JSON.parse(value) : null) : (owner ? {uid: owner.vm.uid, nic_index: owner.index} : null);
+			if (!target) throw new Error('Choose an eligible VM TAP interface.');
+			if (connected) target.guest_mac = document.getElementById('switch-guest-mac').value.trim();
+			switchBusy = true;
+			renderSwitch();
+			try {
+				if (switchLoading) await switchLoading;
+				await api('/api/v1/switch/ports', {method: connected ? 'POST' : 'DELETE', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(target)});
+				await refresh();
+				await refreshSwitch();
+			} finally {
+				switchBusy = false;
+				renderSwitch();
+			}
+		}
+
+		function initSwitch() {
+			document.getElementById('switch-panel').addEventListener('toggle', function() {
+				if (this.open) refreshSwitch().catch(switchError);
+			});
+			document.getElementById('switch-refresh').addEventListener('click', () => refreshSwitch().catch(switchError));
+			document.getElementById('switch-vm-nic').addEventListener('change', updateSwitchSelection);
+			document.getElementById('switch-guest-mac').addEventListener('input', updateSwitchSelection);
+			document.getElementById('switch-connect').addEventListener('submit', event => {
+				event.preventDefault();
+				changeSwitchPort(true).catch(switchError);
+			});
+			document.getElementById('switch-remove').addEventListener('click', () => changeSwitchPort(false).catch(switchError));
+		}
+
 		let dashboardVMs = [];
+		let selectedSidebarVM = null;
 		const expandedVMs = new Set();
 		const networkWakeVMs = new Set();
 
@@ -1700,6 +2080,9 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function revealPanel(id) {
+			if (selectedSidebarVM !== null && !['machines-panel', 'console-panel', 'statistics-panel', 'instance-configuration-panel'].includes(id)) {
+				showAllInstances();
+			}
 			const panel = document.getElementById(id);
 			if (!panel) return;
 			if (panel.tagName === 'DETAILS') panel.open = true;
@@ -1750,15 +2133,17 @@ const frontendHTML = `<!doctype html>
 			const select = document.getElementById('statistics-vm');
 			const selected = select.value;
 			select.textContent = '';
-			const placeholder = uiElement('option', '', 'Select a VM for detailed statistics');
-			placeholder.value = '';
-			select.appendChild(placeholder);
-			for (const vm of dashboardVMs) {
+			if (selectedSidebarVM === null) {
+				const placeholder = uiElement('option', '', 'Select a VM for detailed statistics');
+				placeholder.value = '';
+				select.appendChild(placeholder);
+			}
+			for (const vm of dashboardVMs.filter(vm => selectedSidebarVM === null || vm.uid === selectedSidebarVM)) {
 				const option = uiElement('option', '', vm.uid + ' · ' + vm.state);
 				option.value = vm.uid;
 				select.appendChild(option);
 			}
-			select.value = dashboardVMs.some(vm => vm.uid === selected) ? selected : '';
+			select.value = selectedSidebarVM !== null ? selectedSidebarVM : dashboardVMs.some(vm => vm.uid === selected) ? selected : '';
 		}
 
 		function openVMStatistics(uid, metric) {
@@ -1782,24 +2167,35 @@ const frontendHTML = `<!doctype html>
 				: 'Rates: sampling…';
 		}
 
-		function createVMCard(vm) {
-			const card = uiElement('article', 'vm-card');
-			const heading = uiElement('div', 'card-heading');
-			heading.appendChild(uiElement('h3', 'mono', vm.uid));
-			const state = ['running', 'paused', 'stopped'].includes(vm.state) ? vm.state : 'unknown';
-			heading.appendChild(uiElement('span', 'state ' + state, state));
-			card.appendChild(heading);
-			const resources = uiElement('div', 'vm-resources');
-			for (const label of [(vm.num_cpu || 0) + ' vCPU', fmtBytes(Number(vm.mem_mib || 0) * 1024 * 1024) + ' RAM', fmtUptime(vm.uptime_sec)]) {
-				resources.appendChild(uiElement('span', '', label));
+		function createVMCard(vm, detail = false) {
+			const card = uiElement(detail ? 'div' : 'article', detail ? 'instance-details' : 'vm-card');
+			card.setAttribute('data-instance', vm.uid);
+			card.tabIndex = -1;
+			if (!detail) {
+				const heading = uiElement('div', 'card-heading');
+				heading.appendChild(uiElement('h3', 'mono', vm.uid));
+				const state = vmState(vm);
+				heading.appendChild(uiElement('span', 'state ' + state, state));
+				card.appendChild(heading);
+			}
+			const resources = uiElement(detail ? 'dl' : 'div', detail ? 'instance-resources' : 'vm-resources');
+			for (const [label, value] of [['vCPU', vm.num_cpu || 0], ['Memory', fmtBytes(Number(vm.mem_mib || 0) * 1024 * 1024)], ['Uptime', fmtUptime(vm.uptime_sec)]]) {
+				if (detail) {
+					const field = uiElement('div');
+					field.appendChild(uiElement('dt', '', label));
+					field.appendChild(uiElement('dd', '', value));
+					resources.appendChild(field);
+				} else {
+					resources.appendChild(uiElement('span', '', label === 'vCPU' ? value + ' vCPU' : label === 'Memory' ? value + ' RAM' : value));
+				}
 			}
 			card.appendChild(resources);
-			card.appendChild(uiElement('div', 'vm-network', networkLabel(vm) === 'none' ? 'No network attached' : 'Network · ' + networkLabel(vm)));
+			if (!detail) card.appendChild(uiElement('div', 'vm-network', networkLabel(vm) === 'none' ? 'No network attached' : 'Network · ' + networkLabel(vm)));
 			const actions = uiElement('div', 'actions');
 			function button(parent, label, name, callback, className) {
 				const node = uiElement('button', className || 'ghost', label);
 				node.type = 'button';
-				node.disabled = vm.state === 'stopped' && !['statistics', 'network'].includes(name);
+				node.disabled = vm.state === 'stopped' && !['statistics', 'network', 'refresh'].includes(name);
 				node.setAttribute('data-vm', vm.uid);
 				node.setAttribute('data-action', name);
 				node.setAttribute('aria-label', label + ' · ' + vm.uid);
@@ -1808,7 +2204,7 @@ const frontendHTML = `<!doctype html>
 				return node;
 			}
 			const nics = (Array.isArray(vm.nics) ? vm.nics : []).filter(Boolean);
-			if (nics.length) {
+			if (!detail && nics.length) {
 				const traffic = uiElement('div', 'vm-traffic');
 				const bytes = field => nics.reduce((sum, nic) => sum + (Number.isFinite(nic[field]) && nic[field] >= 0 ? nic[field] : 0), 0);
 				traffic.appendChild(uiElement('div', 'mono', 'Network totals · RX ' + fmtBytes(bytes('rx_bytes')) + ' · TX ' + fmtBytes(bytes('tx_bytes'))));
@@ -1827,20 +2223,22 @@ const frontendHTML = `<!doctype html>
 			}
 			button(actions, 'Statistics', 'statistics', () => openVMStatistics(vm.uid));
 			card.appendChild(actions);
-			const more = uiElement('details', 'vm-more');
-			more.open = expandedVMs.has(vm.uid);
-			const moreSummary = uiElement('summary', '', 'Details & actions');
-			moreSummary.setAttribute('data-vm', vm.uid);
-			moreSummary.setAttribute('data-action', 'details');
-			more.appendChild(moreSummary);
-			more.addEventListener('toggle', () => more.open ? expandedVMs.add(vm.uid) : expandedVMs.delete(vm.uid));
-			const details = uiElement('dl');
-			for (const [label, value] of [['Boot image', bootLabel(vm)], ['Networking', networkLabel(vm)], ['Disks', blockValueToList(vm.block).join(', ') || vm.iso || 'None'], ['Last error', vm.last_error || 'None']]) {
-				details.appendChild(uiElement('dt', '', label));
-				details.appendChild(uiElement('dd', 'mono', value));
+			const more = detail ? card : uiElement('details', 'vm-more');
+			if (!detail) {
+				more.open = expandedVMs.has(vm.uid);
+				const moreSummary = uiElement('summary', '', 'Details & actions');
+				moreSummary.setAttribute('data-vm', vm.uid);
+				moreSummary.setAttribute('data-action', 'details');
+				more.appendChild(moreSummary);
+				more.addEventListener('toggle', () => more.open ? expandedVMs.add(vm.uid) : expandedVMs.delete(vm.uid));
+				const details = uiElement('dl');
+				for (const [label, value] of [['Boot image', bootLabel(vm)], ['Networking', networkLabel(vm)], ['Disks', blockValueToList(vm.block).join(', ') || vm.iso || 'None'], ['Last error', vm.last_error || 'None']]) {
+					details.appendChild(uiElement('dt', '', label));
+					details.appendChild(uiElement('dd', 'mono', value));
+				}
+				more.appendChild(details);
 			}
-			more.appendChild(details);
-			const extra = uiElement('div', 'actions');
+			const extra = detail ? actions : uiElement('div', 'actions');
 			const wakeLabel = uiElement('label');
 			const wake = uiElement('input');
 			wake.type = 'checkbox';
@@ -1857,9 +2255,123 @@ const frontendHTML = `<!doctype html>
 			button(extra, 'Save snapshot', 'save', () => saveVM(vm.uid));
 			button(extra, 'Restore snapshot', 'restore', () => restoreVM(vm.uid));
 			button(extra, 'Stop VM', 'stop', () => stopVM(vm.uid), 'danger');
-			more.appendChild(extra);
-			card.appendChild(more);
+			if (detail) {
+				button(extra, 'Refresh', 'refresh', () => refresh());
+			} else {
+				more.appendChild(extra);
+				card.appendChild(more);
+			}
 			return card;
+		}
+
+		function vmState(vm) {
+			return ['running', 'paused', 'stopped'].includes(vm.state) ? vm.state : 'unknown';
+		}
+
+		function renderInstanceLayout() {
+			const vm = dashboardVMs.find(item => item.uid === selectedSidebarVM);
+			const detail = !!vm;
+			document.querySelector('.wrap').classList.toggle('instance-view', detail);
+			document.getElementById('workspace-title').textContent = vm ? vm.uid : 'kube-vm';
+			document.getElementById('workspace-eyebrow').textContent = detail ? 'Instance workspace' : 'Virtual machine workspace';
+			document.getElementById('all-instances').hidden = !detail;
+			document.getElementById('fleet-summary').hidden = detail;
+			document.getElementById('machines-panel-head').hidden = detail;
+			document.getElementById('machines-heading').textContent = detail ? 'VM details' : 'Virtual machines';
+			document.getElementById('console-description').textContent = detail ? 'Terminal for ' + vm.uid + '. Open Console to connect.' : 'Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.';
+			document.getElementById('statistics-heading').textContent = detail ? 'Instance statistics' : 'Statistics explorer';
+			document.getElementById('statistics-description').textContent = detail ? 'CPU, memory, network, storage, and history for ' + vm.uid : 'Server health, VM resources, network traffic, storage I/O, and historical graphs';
+			for (const id of ['launch-panel', 'saved-configurations', 'connection-settings', 'port-panel', 'switch-panel', 'cards']) {
+				document.getElementById(id).hidden = detail;
+			}
+			document.getElementById('statistics-vm').closest('.field').hidden = detail;
+			document.getElementById('instance-configuration-panel').hidden = !detail;
+			consoleUID.readOnly = detail;
+			document.getElementById('console-open').disabled = detail && vm.state === 'stopped';
+			const config = document.getElementById('instance-configuration');
+			config.textContent = '';
+			if (!vm) return;
+			const interfaces = Array.isArray(vm.network_interfaces) ? vm.network_interfaces : [];
+			const fields = [
+				['Machine ID', vm.uid], ['State', vmState(vm)], ['Virtual CPUs', vm.num_cpu],
+				['Memory', fmtBytes(Number(vm.mem_mib || 0) * 1024 * 1024)],
+				['Kernel', vm.kernel], ['Initial RAM disk', vm.initrd], ['Firmware', vm.firmware],
+				['ISO image', vm.iso], ['Kernel command line', vm.cmdline],
+				['Block devices', blockValueToList(vm.block).join('\n')],
+				['Networking', networkLabel(vm)],
+				['Network interfaces', interfaces.map((nic, index) =>
+					'NIC ' + (index + 1) + ': ' + (nic.nat ? 'NAT' : nic.tap ? 'TAP ' + nic.tap : 'Disconnected') +
+					(nic.mac ? ' · MAC ' + nic.mac : '') + (nic.vhost ? ' · vhost' : '') +
+					(nic.switch ? ' · switch' : '') + (nic.nat_guest_ip ? ' · IP ' + nic.nat_guest_ip : '')).join('\n')],
+				['Guest IP', vm.nat_guest_ip], ['Guest vsock CID', vm.vsock_cid], ['Guest vsock proxy port', vm.vsock_port],
+				['Started at', vm.started_at], ['Last error', vm.last_error]
+			];
+			for (const [label, value] of fields) {
+				const field = uiElement('div');
+				field.appendChild(uiElement('dt', '', label));
+				field.appendChild(uiElement('dd', 'mono', value === undefined || value === null || value === '' ? 'Not configured' : value));
+				config.appendChild(field);
+			}
+		}
+
+		function openInstance(uid) {
+			const vm = dashboardVMs.find(item => item.uid === uid);
+			if (!vm) {
+				statusEl.textContent = 'Instance ' + uid + ' is no longer available.';
+				return;
+			}
+			if (consoleSessionUID !== uid || consoleUID.value.trim() !== uid) {
+				closeConsole().catch(err => consoleStatus.textContent = 'Console disconnect failed: ' + err.message);
+				if (term) term.reset();
+				document.getElementById('console-fallback-input').value = '';
+				consoleStatus.textContent = 'Open Console to connect to ' + uid + '.';
+			}
+			consoleUID.value = uid;
+			selectedSidebarVM = uid;
+			showRows(dashboardVMs);
+			for (const link of document.getElementById('instance-tree').querySelectorAll('[data-vm]')) {
+				if (link.getAttribute('data-vm') === uid) selectSidebarItem(link);
+			}
+			document.getElementById('console-panel').open = true;
+			document.getElementById('statistics-panel').open = true;
+			renderVMStatistics();
+			setStatsHistoryVisible(true);
+			const card = rows.children[0];
+			card.scrollIntoView({behavior: 'smooth', block: 'start'});
+			card.focus({preventScroll: true});
+			if (term && typeof term.fit === 'function') term.fit();
+		}
+
+		function showAllInstances() {
+			selectSidebarItem(document.getElementById('instances-nav'));
+			showRows(dashboardVMs);
+			renderStatsHistory();
+		}
+
+		function renderInstanceTree() {
+			const tree = document.getElementById('instance-tree');
+			tree.textContent = '';
+			if (!dashboardVMs.length) tree.appendChild(uiElement('li', 'instance-empty', 'No instances'));
+			for (const vm of dashboardVMs) {
+				const item = uiElement('li');
+				const link = uiElement('button', 'instance-link');
+				link.type = 'button';
+				link.setAttribute('data-vm', vm.uid);
+				link.setAttribute('data-action', 'instance');
+				link.title = vm.uid;
+				link.appendChild(uiElement('span', 'instance-name mono', vm.uid));
+				const state = vmState(vm);
+				link.appendChild(uiElement('span', 'state ' + state, state));
+				if (selectedSidebarVM === vm.uid) {
+					link.classList.add('active');
+					link.setAttribute('aria-current', 'true');
+				}
+				link.addEventListener('click', () => {
+					openInstance(vm.uid);
+				});
+				item.appendChild(link);
+				tree.appendChild(item);
+			}
 		}
 
 		function showRows(vms) {
@@ -1867,11 +2379,16 @@ const frontendHTML = `<!doctype html>
 			const active = document.activeElement;
 			const focusVM = active && active.getAttribute('data-vm');
 			const focusAction = active && active.getAttribute('data-action');
+			const focusInstance = active && active.getAttribute('data-instance');
 			rows.textContent = '';
 			const present = new Set(dashboardVMs.map(vm => vm.uid));
 			for (const uid of storageSamples.keys()) if (!present.has(uid)) storageSamples.delete(uid);
 			for (const uid of expandedVMs) if (!present.has(uid)) expandedVMs.delete(uid);
 			for (const uid of networkWakeVMs) if (!present.has(uid)) networkWakeVMs.delete(uid);
+			if (selectedSidebarVM !== null && !present.has(selectedSidebarVM)) {
+				statusEl.textContent = 'Instance ' + selectedSidebarVM + ' is no longer available. Showing all instances.';
+				selectSidebarItem(document.getElementById('instances-nav'));
+			}
 			if (!dashboardVMs.length) {
 				const empty = uiElement('div', 'empty-state');
 				empty.appendChild(uiElement('strong', '', 'Your next machine starts here'));
@@ -1882,18 +2399,50 @@ const frontendHTML = `<!doctype html>
 				empty.appendChild(create);
 				rows.appendChild(empty);
 			}
-			for (const vm of dashboardVMs) rows.appendChild(createVMCard(vm));
+			for (const vm of dashboardVMs.filter(vm => selectedSidebarVM === null || vm.uid === selectedSidebarVM)) rows.appendChild(createVMCard(vm, selectedSidebarVM !== null));
+			renderInstanceTree();
+			if (focusInstance) {
+				for (const card of rows.children) {
+					if (card.getAttribute('data-instance') === focusInstance) card.focus({preventScroll: true});
+				}
+			}
 			if (focusVM && focusAction) {
-				for (const button of rows.querySelectorAll('[data-vm]')) {
+				const container = focusAction === 'instance' ? document.getElementById('instance-tree') : rows;
+				for (const button of container.querySelectorAll('[data-vm]')) {
 					if (button.getAttribute('data-vm') === focusVM && button.getAttribute('data-action') === focusAction) button.focus({preventScroll: true});
 				}
 			}
+			if ((focusAction === 'instance' && !present.has(focusVM)) || (focusInstance && !present.has(focusInstance))) {
+				document.getElementById('instances-nav').focus({preventScroll: true});
+			}
 			updateVMStatisticsOptions();
+			updateHistorySources();
+			renderInstanceLayout();
+		}
+
+		function selectSidebarItem(item) {
+			selectedSidebarVM = item.getAttribute('data-action') === 'instance' ? item.getAttribute('data-vm') : null;
+			for (const link of document.querySelectorAll('.sidebar nav button, .sidebar nav summary')) {
+				link.classList.toggle('active', link === item);
+				if (link === item) link.setAttribute('aria-current', 'true');
+				else link.removeAttribute('aria-current');
+			}
 		}
 
 		function initWorkspace() {
+			document.getElementById('all-instances').addEventListener('click', () => {
+				showAllInstances();
+				revealPanel('machines-panel');
+			});
 			for (const button of document.querySelectorAll('[data-reveal]')) {
-				button.addEventListener('click', () => revealPanel(button.getAttribute('data-reveal')));
+				button.addEventListener('click', () => {
+					if (selectedSidebarVM !== null) showAllInstances();
+					revealPanel(button.getAttribute('data-reveal'));
+					if (button.tagName === 'SUMMARY') button.focus({preventScroll: true});
+					if (button.closest('.sidebar')) {
+						selectSidebarItem(button);
+					}
+				});
 			}
 			document.getElementById('console-panel').addEventListener('toggle', function() {
 				if (this.open && term && typeof term.fit === 'function') term.fit();
@@ -1916,7 +2465,6 @@ const frontendHTML = `<!doctype html>
     async function refresh() {
       const body = await api('/api/v1/vms');
 			statsHistory.record(body.daemon || {}, body.vms || [], Date.now());
-			updateHistorySources();
       showCards(body.daemon || {});
       showRows(body.vms || []);
 			const counts = ['running', 'paused', 'stopped'].map(state => dashboardVMs.filter(vm => vm.state === state).length + ' ' + state);
@@ -1924,6 +2472,7 @@ const frontendHTML = `<!doctype html>
 			if (document.getElementById('statistics-panel').open) renderVMStatistics();
 			renderStatsHistory();
 			await refreshGlobalConfigs();
+			if (document.getElementById('switch-panel').open && !document.getElementById('switch-panel').hidden) await refreshSwitch().catch(switchError);
     }
 
 		function ensureTerminal() {
@@ -2316,6 +2865,7 @@ const frontendHTML = `<!doctype html>
         if (body.closed) {
           consoleStatus.textContent = 'console closed by backend';
 					consoleSessionID = '';
+					consoleSessionUID = '';
 				resetConsoleSessionState();
 				setConsoleMode(false, false);
           return;
@@ -2340,7 +2890,7 @@ const frontendHTML = `<!doctype html>
 			const url = new URL(window.location.origin + '/console');
 			url.searchParams.set('console_session', consoleSessionID);
 			url.searchParams.set('console_mode', mode === 'ro' ? 'ro' : 'rw');
-			const uid = consoleUID.value.trim();
+			const uid = consoleSessionUID || consoleUID.value.trim();
 			if (uid) {
 				url.searchParams.set('console_uid', uid);
 			}
@@ -2447,12 +2997,19 @@ const frontendHTML = `<!doctype html>
     async function openConsole() {
       const uid = consoleUID.value.trim();
       if (!uid) throw new Error('console uid is required');
+			if (selectedSidebarVM !== null && uid !== selectedSidebarVM) throw new Error('Console target does not match the selected instance.');
 			ensureTerminal();
-      if (consoleSessionID) {
-        await closeConsole();
-      }
+			const closing = closeConsole();
+			const generation = consoleOpenGeneration;
+			await closing;
+			if (generation !== consoleOpenGeneration) return;
       const body = await api('/api/v1/console/open?uid=' + encodeURIComponent(uid), { method: 'POST' });
+			if (generation !== consoleOpenGeneration || (selectedSidebarVM !== null && selectedSidebarVM !== uid)) {
+				await api('/api/v1/console/close?id=' + encodeURIComponent(body.session_id), {method: 'POST'});
+				return;
+			}
       consoleSessionID = body.session_id;
+			consoleSessionUID = uid;
 			resetConsoleSessionState();
 			setConsoleMode(false, false);
 			if (term) {
@@ -2474,10 +3031,13 @@ const frontendHTML = `<!doctype html>
 				throw new Error('console session is required');
 			}
 			ensureTerminal();
-			if (consoleSessionID) {
-				await closeConsole();
-			}
+			const closing = closeConsole();
+			const generation = consoleOpenGeneration;
+			await closing;
+			if (generation !== consoleOpenGeneration) return;
+			if (selectedSidebarVM !== null && selectedSidebarVM !== uid) throw new Error('Console target does not match the selected instance.');
 			consoleSessionID = sessionID;
+			consoleSessionUID = uid || '';
 			resetConsoleSessionState();
 			setConsoleMode(mode === 'ro', true);
 			if (term) {
@@ -2501,10 +3061,11 @@ const frontendHTML = `<!doctype html>
 		}
 
 		async function openConsoleWithRetry(uid, attempts, delayMs) {
-			consoleUID.value = uid;
 			let lastErr = null;
 			const tries = Math.max(1, attempts || 1);
 			for (let i = 0; i < tries; i++) {
+				if (selectedSidebarVM !== null && uid !== selectedSidebarVM) throw new Error('Console target does not match the selected instance.');
+				consoleUID.value = uid;
 				try {
 					if (i > 0) {
 						consoleStatus.textContent = 'retrying console connect for ' + uid + ' (' + (i + 1) + '/' + tries + ')';
@@ -2538,14 +3099,17 @@ const frontendHTML = `<!doctype html>
 		}
 
     async function closeConsole() {
+			const generation = ++consoleOpenGeneration;
       if (!consoleSessionID) return;
       const sid = consoleSessionID;
 			const wasShared = consoleShared;
       consoleSessionID = '';
+			consoleSessionUID = '';
 			resetConsoleSessionState();
 			setConsoleMode(false, false);
 			if (!wasShared) {
 				await api('/api/v1/console/close?id=' + encodeURIComponent(sid), { method: 'POST' });
+				if (generation !== consoleOpenGeneration) return;
 				consoleStatus.textContent = 'console closed';
 			} else {
 				consoleStatus.textContent = 'shared console closed locally';
@@ -2708,6 +3272,7 @@ const refreshBtn = document.getElementById('refresh');
 		initTheme();
 		initStatsHistory();
 		initWorkspace();
+		initSwitch();
 		ensureTerminal();
 		initBaseDiskOptions();
 		refreshGlobalConfigs().catch(err => {

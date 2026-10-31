@@ -180,8 +180,12 @@ func Run(ctx context.Context, opts Options) error {
 			fmt.Fprintf(os.Stderr, "kube-vm: web frontend listening on %s://%s\n", scheme, addr)
 			svc := webui.Service{
 				TLSCert: opts.TLSCert, TLSKey: opts.TLSKey,
-				BuilderSocket:       opts.BuilderSocket,
-				SwitchEnabled:       opts.SwitchSocket != "" && opts.WebToken != "",
+				BuilderSocket: opts.BuilderSocket,
+				SwitchEnabled: opts.SwitchSocket != "" && opts.WebToken != "",
+				ListSwitchPorts: func(ctx context.Context) ([]switchclient.Port, error) {
+					return switchclient.List(ctx, opts.SwitchSocket)
+				},
+				SetSwitchPort:       server.setSwitchPort,
 				Start:               server.Start,
 				Stop:                server.Shutdown,
 				Pause:               server.Pause,
@@ -936,6 +940,7 @@ type vmController struct {
 	closeDisks        func()
 	switchSocket      string
 	switchPorts       []string
+	switchMu          sync.Mutex
 	mu                sync.Mutex
 	ctx               context.Context
 	cancel            context.CancelFunc
@@ -1185,6 +1190,7 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	if err == nil && c.closeDisks != nil {
 		c.closeDisks()
 	}
+	c.switchMu.Lock()
 	if len(c.switchPorts) > 0 {
 		remaining := c.switchPorts[:0]
 		for _, id := range c.switchPorts {
@@ -1196,12 +1202,14 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 		c.switchPorts = remaining
 	}
 	if len(c.switchPorts) > 0 {
+		c.switchMu.Unlock()
 		c.mu.Lock()
 		c.shuttingDown = false
 		c.lastError = err.Error()
 		c.mu.Unlock()
 		return err
 	}
+	c.switchMu.Unlock()
 	if c.tap != "" {
 		if tapErr := virtio.RemoveTAP(c.tap); tapErr != nil {
 			if err == nil {
