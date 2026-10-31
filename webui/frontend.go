@@ -87,7 +87,7 @@ const frontendHTML = `<!doctype html>
 	.instance-resources dd { margin: 4px 0 0; font: 600 1rem "IBM Plex Mono", monospace; }
 	.instance-details > label { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 	.switch-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
-	.switch-diagram { width: 100%; height: auto; display: block; }
+	.switch-diagram { width: 100%; height: 180px; display: block; }
 	.switch-chassis { fill: var(--bg); stroke: var(--accent); stroke-width: 2; }
 	.switch-top { fill: var(--sidebar); }
 	.switch-side { fill: var(--panel); }
@@ -100,9 +100,10 @@ const frontendHTML = `<!doctype html>
 	.switch-port:hover rect, .switch-port:focus rect, .switch-port.selected rect { stroke: var(--ink); stroke-width: 1.25; }
 	.switch-port text { fill: var(--ink); font: 8px "IBM Plex Mono", monospace; pointer-events: none; }
 	.switch-port path { fill: none; stroke: var(--muted); stroke-width: 2; pointer-events: none; }
-	.switch-details { margin: 0; overflow-wrap: anywhere; }
-	.switch-details dt { color: var(--muted); font-size: 0.8rem; margin-top: 12px; }
-	.switch-details dd { margin: 4px 0 0; font-family: "IBM Plex Mono", monospace; font-size: 0.85rem; }
+	.switch-details-scroll { overflow-x: auto; }
+	.switch-details { width: 100%; margin: 0; }
+	.switch-details th { color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
+	.switch-details td { font-family: "IBM Plex Mono", monospace; font-size: 0.8rem; overflow-wrap: anywhere; min-width: 100px; }
 	.switch-connect { margin-top: 24px; display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
 	.switch-connect .field { flex: 1 1 260px; }
 	.instance-view .toolbar [data-reveal], .instance-view #open-builder { display: none; }
@@ -488,7 +489,7 @@ const frontendHTML = `<!doctype html>
 				<p class="section-note" id="switch-status" role="status" aria-live="polite">Open this section to load switch ports.</p>
 				<div class="switch-layout">
 					<div id="switch-ports"></div>
-					<div><h3>Port details</h3><dl class="switch-details" id="switch-details"></dl><div class="actions"><button type="button" class="danger" id="switch-remove" disabled>Disconnect VM</button></div></div>
+					<div><h3 id="switch-details-heading">Port details</h3><div class="switch-details-scroll" tabindex="0" role="region" aria-labelledby="switch-details-heading"><table class="switch-details" id="switch-details" aria-labelledby="switch-details-heading"></table></div><div class="actions"><button type="button" class="danger" id="switch-remove" disabled>Disconnect VM</button></div></div>
 				</div>
 				<form class="switch-connect" id="switch-connect">
 					<div class="field"><label for="switch-vm-nic">Existing VM / TAP interface</label><select id="switch-vm-nic" required></select></div>
@@ -1870,10 +1871,18 @@ const frontendHTML = `<!doctype html>
 				['Port ID', port.id], ['Guest MAC', port.mac], ['TAP / interface', port.interface],
 				['Interface index', port.ifindex], ['Status', port.cleanup_pending ? 'Cleanup pending — retry disconnect' : 'Connected'],
 			] : [['Port', 'Unassigned logical port']];
+			const head = uiElement('thead'), body = uiElement('tbody');
+			const headings = uiElement('tr'), values = uiElement('tr');
 			for (const [label, value] of fields) {
-				details.appendChild(uiElement('dt', '', label));
-				details.appendChild(uiElement('dd', '', value));
+				const heading = uiElement('th', '', label);
+				heading.setAttribute('scope', 'col');
+				headings.appendChild(heading);
+				values.appendChild(uiElement('td', '', value));
 			}
+			head.appendChild(headings);
+			body.appendChild(values);
+			details.appendChild(head);
+			details.appendChild(body);
 			document.getElementById('switch-remove').disabled = !switchLoaded || switchBusy || !owner;
 			for (const node of document.querySelectorAll('.switch-port')) {
 				node.classList.toggle('selected', node.getAttribute('data-port') === selectedSwitchPort);
@@ -1918,7 +1927,7 @@ const frontendHTML = `<!doctype html>
 			const faceWidth = 668, depth = 46 + Math.ceil(count / columns) * 26;
 			const chassisHeight = 24, x = 24, y = 18, cos30 = Math.sqrt(3) / 2;
 			const frontY = y + depth * cos30, rightX = x + faceWidth;
-			const svg = svgElement('svg', {viewBox: '0 0 ' + (faceWidth + depth / 2 + 48) + ' ' + (frontY + chassisHeight + 18), class: 'switch-diagram', role: 'group', 'aria-label': 'Isometric logical network switch with ' + count + ' ports'});
+			const svg = svgElement('svg', {viewBox: '0 0 ' + (faceWidth + depth / 2 + 48) + ' ' + (frontY + chassisHeight + 18), preserveAspectRatio: 'none', class: 'switch-diagram', role: 'group', 'aria-label': 'Isometric logical network switch with ' + count + ' ports'});
 			svg.appendChild(svgElement('rect', {x, y: frontY, width: faceWidth, height: chassisHeight, class: 'switch-chassis switch-front'}));
 			svg.appendChild(svgElement('polygon', {
 				points: [rightX + ',' + frontY, (rightX + depth / 2) + ',' + y, (rightX + depth / 2) + ',' + (y + chassisHeight), rightX + ',' + (frontY + chassisHeight)].join(' '),

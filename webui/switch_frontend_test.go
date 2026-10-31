@@ -25,7 +25,8 @@ func TestLogicalSwitchFrontend(t *testing.T) {
 	}
 	for _, style := range []string{
 		".switch-layout { display: grid; grid-template-columns: minmax(0, 1fr);",
-		".switch-diagram { width: 100%;",
+		".switch-diagram { width: 100%; height: 180px;",
+		".switch-details-scroll { overflow-x: auto; }",
 		".switch-chassis { fill: var(--bg); stroke: var(--accent);",
 	} {
 		if !strings.Contains(markup, style) {
@@ -34,6 +35,9 @@ func TestLogicalSwitchFrontend(t *testing.T) {
 	}
 	if strings.Index(markup, `id="switch-ports"`) > strings.Index(markup, `id="switch-details"`) {
 		t.Fatal("port details must follow the full-width switch")
+	}
+	if !strings.Contains(markup, `<table class="switch-details" id="switch-details"`) {
+		t.Fatal("port details must use a table")
 	}
 	script := `
 const assert = require('node:assert/strict');
@@ -109,6 +113,7 @@ function text(node) { return [node.textContent, ...node.children.map(text)].join
 	const diagram = document.getElementById('switch-ports');
 	const ports = () => diagram.querySelectorAll('.switch-port');
 	assert.equal(diagram.children[0].tagName, 'SVG');
+	assert.equal(diagram.children[0].getAttribute('preserveAspectRatio'), 'none');
 	assert.equal(ports().length, 32);
 	assert.match(diagram.children[0].getAttribute('aria-label'), /Isometric.*32 ports/);
 	assert.equal(diagram.querySelectorAll('.switch-top').length, 1);
@@ -130,6 +135,11 @@ function text(node) { return [node.textContent, ...node.children.map(text)].join
 	assert.ok(ports()[0].classes.has('pending'));
 	assert.match(ports()[0].getAttribute('aria-label'), /MAC 02:00:00:00:00:aa, TAP tap1/);
 	const details = document.getElementById('switch-details');
+	assert.deepEqual(details.children.map(node => node.tagName), ['THEAD', 'TBODY']);
+	assert.equal(details.children[0].children[0].children.length, 6);
+	assert.equal(details.children[1].children[0].children.length, 6);
+	assert.ok(details.children[0].children[0].children.every(node => node.tagName === 'TH' && node.getAttribute('scope') === 'col'));
+	assert.ok(details.children[1].children[0].children.every(node => node.tagName === 'TD'));
 	assert.ok(text(details).includes(unsafe));
 	assert.equal(details.children.some(node => node.tagName === 'IMG'), false);
 	const select = document.getElementById('switch-vm-nic');
