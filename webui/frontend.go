@@ -1924,17 +1924,21 @@ const frontendHTML = `<!doctype html>
 			}
 			const columns = 16;
 			const count = Math.max(32, Math.ceil(switchPorts.length / columns) * columns);
-			const faceWidth = 668, depth = 46 + Math.ceil(count / columns) * 26;
-			const chassisHeight = 24, x = 24, y = 18, cos30 = Math.sqrt(3) / 2;
-			const frontY = y + depth * cos30, rightX = x + faceWidth;
-			const svg = svgElement('svg', {viewBox: '0 0 ' + (faceWidth + depth / 2 + 48) + ' ' + (frontY + chassisHeight + 18), preserveAspectRatio: 'none', class: 'switch-diagram', role: 'group', 'aria-label': 'Isometric logical network switch with ' + count + ' ports'});
-			svg.appendChild(svgElement('rect', {x, y: frontY, width: faceWidth, height: chassisHeight, class: 'switch-chassis switch-front'}));
+			const faceWidth = 668, faceHeight = 46 + Math.ceil(count / columns) * 26;
+			const depth = 84, x = 24, y = 68, cos30 = Math.sqrt(3) / 2;
+			const rightX = x + faceWidth * cos30, rightY = y + faceWidth / 2;
+			const backX = depth * cos30, backY = -depth / 2;
+			const svg = svgElement('svg', {viewBox: '0 0 ' + (rightX + backX + 24) + ' ' + (rightY + faceHeight + 18), preserveAspectRatio: 'none', class: 'switch-diagram', role: 'group', 'aria-label': 'Isometric logical network switch with ' + count + ' ports'});
 			svg.appendChild(svgElement('polygon', {
-				points: [rightX + ',' + frontY, (rightX + depth / 2) + ',' + y, (rightX + depth / 2) + ',' + (y + chassisHeight), rightX + ',' + (frontY + chassisHeight)].join(' '),
+				points: [x + ',' + y, rightX + ',' + rightY, (rightX + backX) + ',' + (rightY + backY), (x + backX) + ',' + (y + backY)].join(' '),
+				class: 'switch-chassis switch-top',
+			}));
+			svg.appendChild(svgElement('polygon', {
+				points: [rightX + ',' + rightY, (rightX + backX) + ',' + (rightY + backY), (rightX + backX) + ',' + (rightY + backY + faceHeight), rightX + ',' + (rightY + faceHeight)].join(' '),
 				class: 'switch-chassis switch-side',
 			}));
-			const face = svgElement('g', {transform: 'matrix(1 0 -0.5 ' + cos30 + ' ' + (x + depth / 2) + ' ' + y + ')', class: 'switch-face'});
-			face.appendChild(svgElement('rect', {x: 0, y: 0, width: faceWidth, height: depth, class: 'switch-chassis switch-top'}));
+			const face = svgElement('g', {transform: 'matrix(' + cos30 + ' 0.5 0 1 ' + x + ' ' + y + ')', class: 'switch-face'});
+			face.appendChild(svgElement('rect', {x: 0, y: 0, width: faceWidth, height: faceHeight, class: 'switch-chassis switch-front'}));
 			face.appendChild(svgElement('text', {x: 18, y: 22, class: 'switch-label'}, 'kube-vm-switch'));
 			face.appendChild(svgElement('text', {x: faceWidth - 18, y: 22, class: 'switch-label switch-port-count', 'text-anchor': 'end'}, switchPorts.length + ' registered'));
 			const portWidth = 88 / 3, portHeight = 44 / 3;
