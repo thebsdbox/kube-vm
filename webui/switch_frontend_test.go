@@ -120,16 +120,20 @@ function text(node) { return [node.textContent, ...node.children.map(text)].join
 	assert.equal(diagram.querySelectorAll('.switch-side').length, 1);
 	const face = diagram.querySelectorAll('.switch-face')[0];
 	const projection = face.getAttribute('transform').match(/matrix\(([^)]+)\)/)[1].split(' ').map(Number);
-	assert.ok(Math.abs(projection[0] - Math.sqrt(3) / 2) < 1e-12);
-	assert.deepEqual(projection.slice(1, 4), [0.5, 0, 1]); // Ports sit upright on the front, not the top.
+	assert.ok(Math.abs(projection[0] - Math.cos(Math.PI / 18)) < 1e-12);
+	assert.ok(Math.abs(projection[1] - Math.sin(Math.PI / 18)) < 1e-12);
+	assert.deepEqual(projection.slice(2, 4), [0, 1]); // Ports sit upright on the front, not the top.
 	assert.ok(face.children.some(node => node.classes.has('switch-front')));
 	assert.ok(!face.children.some(node => node.classes.has('switch-top')));
 	const portRect = ports()[0].children.find(node => node.tagName === 'RECT');
-	assert.equal(Number(portRect.getAttribute('width')), 88 / 3);
-	assert.equal(Number(portRect.getAttribute('height')), 44 / 3);
-	assert.ok(Math.abs(Math.hypot(projection[0], projection[1]) * Number(portRect.getAttribute('width')) - 88 / 3) < 1e-12);
+	assert.equal(Number(portRect.getAttribute('width')), 88 * 2 / 3);
+	assert.equal(Number(portRect.getAttribute('height')), 44 * 2 / 3);
+	assert.ok(Math.abs(Math.hypot(projection[0], projection[1]) * Number(portRect.getAttribute('width')) - 88 * 2 / 3) < 1e-12);
+	const viewBox = diagram.children[0].getAttribute('viewBox').split(' ').map(Number);
+	assert.ok(Number(portRect.getAttribute('height')) * 360 / viewBox[3] > 20);
+	assert.ok(Number(diagram.querySelectorAll('.switch-front')[0].getAttribute('height')) / viewBox[3] > 0.6);
 	assert.equal(ports()[31].children.at(-1).textContent, '32');
-	assert.equal(ports()[31].getAttribute('transform'), 'translate(618 64)');
+	assert.equal(ports()[31].getAttribute('transform'), 'translate(578 204)');
 	assert.equal(ports().filter(node => node.classes.has('connected')).length, 2);
 	assert.ok(ports()[0].classes.has('pending'));
 	assert.match(ports()[0].getAttribute('aria-label'), /MAC 02:00:00:00:00:aa, TAP tap1/);
@@ -201,13 +205,13 @@ function text(node) { return [node.textContent, ...node.children.map(text)].join
 	for (const registeredCount of [0, 32, 33, 128]) {
 		registrations = Array.from({length: registeredCount}, (_, index) => ({id: 'extra-' + index, interface: 'tap-' + index, mac: '02:00:00:00:00:09', ifindex: index + 1}));
 		await refreshSwitch();
-		assert.equal(ports().length, Math.max(32, Math.ceil(registeredCount / 16) * 16));
+		assert.equal(ports().length, Math.max(32, Math.ceil(registeredCount / 8) * 8));
 		assert.equal(ports().filter(port => port.classes.has('connected')).length, registeredCount);
-		assert.equal(Number(diagram.querySelectorAll('.switch-front')[0].getAttribute('height')), 46 + Math.max(2, Math.ceil(registeredCount / 16)) * 26);
+		assert.equal(Number(diagram.querySelectorAll('.switch-front')[0].getAttribute('height')), 64 + Math.max(4, Math.ceil(registeredCount / 8)) * 52);
 		assert.ok(ports().every(port => {
 			const coords = port.getAttribute('transform').match(/translate\(([^)]+)\)/)[1].split(' ').map(Number);
 			const front = diagram.querySelectorAll('.switch-front')[0];
-			return coords[0] + 88 / 3 < Number(front.getAttribute('width')) && coords[1] + 23 < Number(front.getAttribute('height'));
+			return coords[0] + 88 * 2 / 3 < Number(front.getAttribute('width')) && coords[1] + 44 < Number(front.getAttribute('height'));
 		}));
 	}
 	registrations = savedRegistrations;
