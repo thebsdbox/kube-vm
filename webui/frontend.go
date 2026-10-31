@@ -87,19 +87,43 @@ const frontendHTML = `<!doctype html>
 	.instance-resources dd { margin: 4px 0 0; font: 600 1rem "IBM Plex Mono", monospace; }
 	.instance-details > label { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 	.switch-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
-	.switch-diagram { width: 100%; height: 360px; display: block; }
-	.switch-chassis { fill: var(--bg); stroke: var(--accent); stroke-width: 2; }
-	.switch-top { fill: var(--sidebar); }
-	.switch-side { fill: var(--panel); }
-	.switch-label { fill: var(--muted); font: 14px "IBM Plex Mono", monospace; }
-	.switch-port-count { font-size: 10px; }
-	.switch-port rect { fill: var(--panel); stroke: var(--muted); stroke-width: 0.75; }
-	.switch-port.connected rect { fill: var(--sidebar); stroke: var(--accent); }
-	.switch-port.pending rect { stroke: var(--stop); stroke-dasharray: 2 1; }
-	.switch-port { cursor: pointer; outline: none; }
-	.switch-port:hover rect, .switch-port:focus rect, .switch-port.selected rect { stroke: var(--ink); stroke-width: 1.25; }
-	.switch-port text { fill: var(--ink); font: 12px "IBM Plex Mono", monospace; pointer-events: none; }
-	.switch-port path { fill: none; stroke: var(--muted); stroke-width: 2; pointer-events: none; }
+	.switch-diagram { width: 100%; height: 360px; position: relative; perspective: 1600px; overflow: hidden; }
+	.switch-model { --switch-depth: 200px; width: calc(100% - 160px); max-width: 920px; height: 180px; margin: 0 auto; position: relative; top: 110px; transform-style: preserve-3d; transform: rotateX(-20deg) rotateY(-24deg); }
+	.switch-chassis { position: absolute; border: 2px solid #505653; backface-visibility: hidden; }
+	.switch-top { width: 100%; height: var(--switch-depth); top: calc(var(--switch-depth) / -2); background: linear-gradient(125deg, #393d3b, #151917); transform: rotateX(90deg); }
+	.switch-top::after { content: "kube-vm / network fabric"; position: absolute; left: 28px; top: 28px; color: #6b756f; font: 12px "IBM Plex Mono", monospace; letter-spacing: 0.12em; }
+	.switch-side { width: var(--switch-depth); height: 100%; left: calc(100% - var(--switch-depth) / 2); background: #111512; transform: rotateY(90deg); }
+	.switch-side::after { content: ""; position: absolute; inset: 16px 10px; background: repeating-linear-gradient(to bottom, #030604 0 5px, #404842 5px 8px, #151a16 8px 12px); border: 4px solid #060a07; }
+	.switch-front { width: 100%; height: 100%; padding: 12px; background: linear-gradient(110deg, #07320d, #0d2112); border-color: #398643; box-shadow: inset 0 0 0 4px #102f16, 0 8px 18px #0006; transform: translateZ(calc(var(--switch-depth) / 2)); color: #c1e9c6; }
+	.switch-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; font: 12px "IBM Plex Mono", monospace; }
+	.switch-port-count { color: #79be83; font-size: 10px; }
+	.switch-front-content { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; }
+	.switch-status-lights { border-right: 1px solid #2b5c34; padding-right: 12px; }
+	.switch-power { display: block; width: 24px; height: 24px; margin: 0 auto 12px; background: #69ff4c; border: 5px solid #134a1c; box-shadow: 0 0 12px #69ff4c66; }
+	.switch-led-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+	.switch-led { height: 5px; background: #24562c; }
+	.switch-led.connected { background: #69ff4c; box-shadow: 0 0 5px #69ff4c88; }
+	.switch-led.pending { background: #f5ba61; }
+	.switch-port-banks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; max-height: 128px; overflow-y: auto; padding: 3px; }
+	.switch-bank { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; align-content: start; background: #051d09; border: 2px solid #20642c; padding: 5px; }
+	.switch-port { min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: #95c19b; cursor: pointer; font: 9px "IBM Plex Mono", monospace; }
+	.switch-jack { display: block; height: 28px; background: #184e23; border: 3px solid #0a3012; box-shadow: inset 0 0 0 2px #367a40; clip-path: polygon(0 0, 100% 0, 100% 80%, 75% 80%, 75% 100%, 25% 100%, 25% 80%, 0 80%); position: relative; }
+	.switch-jack::after { content: ""; position: absolute; inset: 3px 3px 9px; border-top: 3px dotted #589463; }
+	.switch-port.connected .switch-jack { background: #69ff4c; box-shadow: inset 0 0 0 2px #b3ff9c; }
+	.switch-port.pending .switch-jack { background: #f5ba61; }
+	.switch-port:hover, .switch-port:focus-visible, .switch-port.selected { color: #e3ffe3; outline: 2px solid #a7ff95; outline-offset: 2px; }
+	.switch-port-number { display: block; margin-top: 3px; }
+	@media (max-width: 700px) {
+		.switch-model { --switch-depth: 100px; width: calc(100% - 64px); top: 100px; transform: rotateX(-16deg) rotateY(-14deg); }
+		.switch-front-content { grid-template-columns: 32px minmax(0, 1fr); gap: 8px; }
+		.switch-status-lights { padding-right: 6px; }
+		.switch-led-grid { gap: 2px; }
+		.switch-power { width: 18px; height: 18px; border-width: 3px; }
+		.switch-port-banks { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+		.switch-bank { gap: 4px; padding: 4px; }
+		.switch-label { font-size: 10px; }
+		.switch-port-count { font-size: 8px; }
+	}
 	.switch-details-scroll { overflow-x: auto; }
 	.switch-details { width: 100%; margin: 0; }
 	.switch-details th { color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
@@ -484,7 +508,7 @@ const frontendHTML = `<!doctype html>
 		<details class="panel" id="switch-panel">
 			<summary><div><strong>Network switch</strong><small>Logical TAP port connections</small></div></summary>
 			<div class="content">
-				<p class="section-note">Live registrations from kube-vm-switch on an isometric switch with 32 logical port positions, expanding for additional registrations. Hover, focus, or tap a port to inspect its VM, guest MAC, and TAP interface. Port numbers are logical positions, not physical sockets.</p>
+				<p class="section-note">Live registrations from kube-vm-switch on a 3D switch with 32 logical ports in four banks. Additional banks scroll within the front panel. Hover, focus, or tap a port to inspect its VM, guest MAC, and TAP interface. Port numbers are logical positions, not physical sockets.</p>
 				<div class="actions"><button type="button" class="ghost" id="switch-refresh">Refresh switch</button></div>
 				<p class="section-note" id="switch-status" role="status" aria-live="polite">Open this section to load switch ports.</p>
 				<div class="switch-layout">
@@ -1916,55 +1940,65 @@ const frontendHTML = `<!doctype html>
 				return;
 			}
 			if (!switchPorts.some(port => port.id === selectedSwitchPort)) selectedSwitchPort = switchPorts[0]?.id || null;
-			function svgElement(tag, attributes, text) {
-				const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-				for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
-				if (text !== undefined) node.textContent = text;
-				return node;
+			const count = Math.max(32, Math.ceil(switchPorts.length / 8) * 8);
+			const diagram = uiElement('div', 'switch-diagram');
+			diagram.setAttribute('role', 'group');
+			diagram.setAttribute('aria-label', 'Logical network switch with ' + count + ' ports');
+			const model = uiElement('div', 'switch-model');
+			for (const surface of ['switch-top', 'switch-side']) {
+				const node = uiElement('div', 'switch-chassis ' + surface);
+				node.setAttribute('aria-hidden', 'true');
+				model.appendChild(node);
 			}
-			const columns = 8;
-			const count = Math.max(32, Math.ceil(switchPorts.length / columns) * columns);
-			const faceWidth = 668, faceHeight = 64 + Math.ceil(count / columns) * 52;
-			const angle = Math.PI / 18, cosAngle = Math.cos(angle), sinAngle = Math.sin(angle);
-			const depth = 84, x = 24, y = 42;
-			const rightX = x + faceWidth * cosAngle, rightY = y + faceWidth * sinAngle;
-			const backX = depth * cosAngle, backY = -depth * sinAngle;
-			const svg = svgElement('svg', {viewBox: '0 0 ' + (rightX + backX + 24) + ' ' + (rightY + faceHeight + 18), preserveAspectRatio: 'none', class: 'switch-diagram', role: 'group', 'aria-label': 'Isometric logical network switch with ' + count + ' ports'});
-			svg.appendChild(svgElement('polygon', {
-				points: [x + ',' + y, rightX + ',' + rightY, (rightX + backX) + ',' + (rightY + backY), (x + backX) + ',' + (y + backY)].join(' '),
-				class: 'switch-chassis switch-top',
-			}));
-			svg.appendChild(svgElement('polygon', {
-				points: [rightX + ',' + rightY, (rightX + backX) + ',' + (rightY + backY), (rightX + backX) + ',' + (rightY + backY + faceHeight), rightX + ',' + (rightY + faceHeight)].join(' '),
-				class: 'switch-chassis switch-side',
-			}));
-			const face = svgElement('g', {transform: 'matrix(' + cosAngle + ' ' + sinAngle + ' 0 1 ' + x + ' ' + y + ')', class: 'switch-face'});
-			face.appendChild(svgElement('rect', {x: 0, y: 0, width: faceWidth, height: faceHeight, class: 'switch-chassis switch-front'}));
-			face.appendChild(svgElement('text', {x: 18, y: 22, class: 'switch-label'}, 'kube-vm-switch'));
-			face.appendChild(svgElement('text', {x: faceWidth - 18, y: 22, class: 'switch-label switch-port-count', 'text-anchor': 'end'}, switchPorts.length + ' registered'));
-			const portScale = 2 / 3, portWidth = 88 * portScale, portHeight = 44 * portScale;
+			const face = uiElement('div', 'switch-chassis switch-front');
+			const heading = uiElement('div', 'switch-label');
+			heading.appendChild(uiElement('span', '', 'kube-vm-switch'));
+			heading.appendChild(uiElement('span', 'switch-port-count', switchPorts.length + ' registered'));
+			face.appendChild(heading);
+			const content = uiElement('div', 'switch-front-content');
+			const lights = uiElement('div', 'switch-status-lights');
+			lights.setAttribute('aria-hidden', 'true');
+			lights.appendChild(uiElement('span', 'switch-power'));
+			const leds = uiElement('div', 'switch-led-grid');
+			lights.appendChild(leds);
+			content.appendChild(lights);
+			const banks = uiElement('div', 'switch-port-banks');
+			banks.setAttribute('role', 'group');
+			banks.setAttribute('aria-label', 'VM network ports');
+			content.appendChild(banks);
+			let bank;
 			for (let index = 0; index < count; index++) {
+				if (index % 8 === 0) {
+					bank = uiElement('div', 'switch-bank');
+					bank.setAttribute('role', 'group');
+					bank.setAttribute('aria-label', 'Ports ' + (index + 1) + '–' + (index + 8));
+					banks.appendChild(bank);
+				}
 				const port = switchPorts[index];
 				const owner = port ? switchPortOwner(port) : null;
 				const label = 'Port ' + (index + 1) + (port ? ': ' + (owner ? owner.vm.uid : port.id) + ', MAC ' + port.mac + ', TAP ' + port.interface + (port.cleanup_pending ? ', cleanup pending' : '') : ': unassigned');
-				const group = svgElement('g', {
-					transform: 'translate(' + (18 + (index % columns) * 80) + ' ' + (48 + Math.floor(index / columns) * 52) + ')',
-					class: 'switch-port' + (port ? ' connected' : '') + (port?.cleanup_pending ? ' pending' : ''),
-					tabindex: '0', role: 'button', 'aria-label': label, 'data-port': port ? port.id : '',
-				});
-				group.appendChild(svgElement('title', {}, label));
-				group.appendChild(svgElement('rect', {x: 0, y: 0, width: portWidth, height: portHeight, rx: 4 * portScale}));
-				group.appendChild(svgElement('path', {d: 'M12 12H76V28H60V34H28V28H12Z', transform: 'scale(' + portScale + ')'}));
-				group.appendChild(svgElement('text', {x: portWidth / 2, y: 44, 'text-anchor': 'middle'}, String(index + 1).padStart(2, '0')));
+				if (index < 32) leds.appendChild(uiElement('span', 'switch-led' + (port ? ' connected' : '') + (port?.cleanup_pending ? ' pending' : '')));
+				const group = uiElement('button', 'switch-port' + (port ? ' connected' : '') + (port?.cleanup_pending ? ' pending' : ''));
+				group.type = 'button';
+				group.setAttribute('aria-label', label);
+				group.setAttribute('title', label);
+				group.setAttribute('data-port', port ? port.id : '');
+				const jack = uiElement('span', 'switch-jack');
+				jack.setAttribute('aria-hidden', 'true');
+				group.appendChild(jack);
+				group.appendChild(uiElement('span', 'switch-port-number', String(index + 1).padStart(2, '0')));
 				const inspect = () => { selectedSwitchPort = port ? port.id : null; renderSwitchDetails(); };
-				for (const event of ['mouseenter', 'focus', 'click']) group.addEventListener(event, inspect);
-				group.addEventListener('keydown', event => {
-					if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); inspect(); }
+				for (const event of ['focus', 'click']) group.addEventListener(event, inspect);
+				group.addEventListener('mouseenter', () => {
+					if (document.activeElement?.classList.contains('switch-port') && document.activeElement !== group) return;
+					inspect();
 				});
-				face.appendChild(group);
+				bank.appendChild(group);
 			}
-			svg.appendChild(face);
-			container.appendChild(svg);
+			face.appendChild(content);
+			model.appendChild(face);
+			diagram.appendChild(model);
+			container.appendChild(diagram);
 			renderSwitchDetails();
 			if (focusedPort !== null) {
 				const focused = Array.from(container.querySelectorAll('.switch-port')).find(node => node.getAttribute('data-port') === focusedPort);

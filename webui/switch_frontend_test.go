@@ -27,7 +27,9 @@ func TestLogicalSwitchFrontend(t *testing.T) {
 		".switch-layout { display: grid; grid-template-columns: minmax(0, 1fr);",
 		".switch-diagram { width: 100%; height: 360px;",
 		".switch-details-scroll { overflow-x: auto; }",
-		".switch-chassis { fill: var(--bg); stroke: var(--accent);",
+		"transform-style: preserve-3d;",
+		".switch-port-banks { display: grid;",
+		".switch-side::after {",
 	} {
 		if !strings.Contains(markup, style) {
 			t.Errorf("missing full-width green switch style %q", style)
@@ -112,28 +114,22 @@ function text(node) { return [node.textContent, ...node.children.map(text)].join
 	await refreshSwitch();
 	const diagram = document.getElementById('switch-ports');
 	const ports = () => diagram.querySelectorAll('.switch-port');
-	assert.equal(diagram.children[0].tagName, 'SVG');
-	assert.equal(diagram.children[0].getAttribute('preserveAspectRatio'), 'none');
+	assert.equal(diagram.children[0].tagName, 'DIV');
 	assert.equal(ports().length, 32);
-	assert.match(diagram.children[0].getAttribute('aria-label'), /Isometric.*32 ports/);
+	assert.match(diagram.children[0].getAttribute('aria-label'), /Logical.*32 ports/);
 	assert.equal(diagram.querySelectorAll('.switch-top').length, 1);
 	assert.equal(diagram.querySelectorAll('.switch-side').length, 1);
-	const face = diagram.querySelectorAll('.switch-face')[0];
-	const projection = face.getAttribute('transform').match(/matrix\(([^)]+)\)/)[1].split(' ').map(Number);
-	assert.ok(Math.abs(projection[0] - Math.cos(Math.PI / 18)) < 1e-12);
-	assert.ok(Math.abs(projection[1] - Math.sin(Math.PI / 18)) < 1e-12);
-	assert.deepEqual(projection.slice(2, 4), [0, 1]); // Ports sit upright on the front, not the top.
-	assert.ok(face.children.some(node => node.classes.has('switch-front')));
-	assert.ok(!face.children.some(node => node.classes.has('switch-top')));
-	const portRect = ports()[0].children.find(node => node.tagName === 'RECT');
-	assert.equal(Number(portRect.getAttribute('width')), 88 * 2 / 3);
-	assert.equal(Number(portRect.getAttribute('height')), 44 * 2 / 3);
-	assert.ok(Math.abs(Math.hypot(projection[0], projection[1]) * Number(portRect.getAttribute('width')) - 88 * 2 / 3) < 1e-12);
-	const viewBox = diagram.children[0].getAttribute('viewBox').split(' ').map(Number);
-	assert.ok(Number(portRect.getAttribute('height')) * 360 / viewBox[3] > 20);
-	assert.ok(Number(diagram.querySelectorAll('.switch-front')[0].getAttribute('height')) / viewBox[3] > 0.6);
+	const face = diagram.querySelectorAll('.switch-front')[0];
+	assert.equal(face.querySelectorAll('.switch-port').length, 32);
+	assert.equal(diagram.querySelectorAll('.switch-bank').length, 4);
+	assert.ok(diagram.querySelectorAll('.switch-bank').every(bank => bank.children.length === 8));
+	assert.equal(diagram.querySelectorAll('.switch-power').length, 1);
+	assert.equal(diagram.querySelectorAll('.switch-led').length, 32);
+	assert.equal(diagram.querySelectorAll('.switch-led').filter(node => node.classes.has('connected')).length, 2);
+	assert.ok(ports().every(port => port.tagName === 'BUTTON' && port.type === 'button'));
+	assert.ok(ports().every(port => port.children[0].classes.has('switch-jack')));
 	assert.equal(ports()[31].children.at(-1).textContent, '32');
-	assert.equal(ports()[31].getAttribute('transform'), 'translate(578 204)');
+	assert.equal(ports()[0].getAttribute('title'), ports()[0].getAttribute('aria-label'));
 	assert.equal(ports().filter(node => node.classes.has('connected')).length, 2);
 	assert.ok(ports()[0].classes.has('pending'));
 	assert.match(ports()[0].getAttribute('aria-label'), /MAC 02:00:00:00:00:aa, TAP tap1/);
@@ -166,6 +162,8 @@ function text(node) { return [node.textContent, ...node.children.map(text)].join
 	ports()[2].events.click();
 	assert.match(text(details), /Unassigned/);
 	ports()[0].focus();
+	ports()[1].events.mouseenter();
+	assert.ok(text(details).includes(unsafe)); // Hover must not replace the keyboard-focused port.
 	await refreshSwitch();
 	assert.ok(document.activeElement.classes.has('switch-port'));
 	assert.equal(document.activeElement.getAttribute('data-port'), 'external-id');
@@ -207,12 +205,10 @@ function text(node) { return [node.textContent, ...node.children.map(text)].join
 		await refreshSwitch();
 		assert.equal(ports().length, Math.max(32, Math.ceil(registeredCount / 8) * 8));
 		assert.equal(ports().filter(port => port.classes.has('connected')).length, registeredCount);
-		assert.equal(Number(diagram.querySelectorAll('.switch-front')[0].getAttribute('height')), 64 + Math.max(4, Math.ceil(registeredCount / 8)) * 52);
-		assert.ok(ports().every(port => {
-			const coords = port.getAttribute('transform').match(/translate\(([^)]+)\)/)[1].split(' ').map(Number);
-			const front = diagram.querySelectorAll('.switch-front')[0];
-			return coords[0] + 88 * 2 / 3 < Number(front.getAttribute('width')) && coords[1] + 44 < Number(front.getAttribute('height'));
-		}));
+		assert.equal(diagram.querySelectorAll('.switch-bank').length, Math.max(4, Math.ceil(registeredCount / 8)));
+		assert.ok(diagram.querySelectorAll('.switch-bank').every(bank => bank.children.length === 8));
+		assert.equal(diagram.querySelectorAll('.switch-front')[0].querySelectorAll('.switch-port').length, ports().length);
+		assert.equal(diagram.querySelectorAll('.switch-led').length, 32);
 	}
 	registrations = savedRegistrations;
 	const requestsBeforeDisabled = requests.length;
