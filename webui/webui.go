@@ -17,11 +17,13 @@ import (
 
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm/control"
+	"kube-vm/pkg/automation"
 	"kube-vm/switchclient"
 )
 
 // Service provides the VM operations used by the web UI.
 type Service struct {
+	Automations         *automation.Manager
 	TLSCert, TLSKey     string
 	BuilderSocket       string
 	SwitchEnabled       bool
@@ -135,6 +137,7 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	}
 
 	mux.HandleFunc("/api/v1/vms/port", api(ports.manage))
+	registerAutomations(mux, svc.Automations, token, api)
 	mux.HandleFunc("/api/v1/switch/ports", api(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if token == "" || !svc.SwitchEnabled {

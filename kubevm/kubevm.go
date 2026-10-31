@@ -25,6 +25,7 @@ import (
 	"kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	"kube-vm/hoststats"
+	"kube-vm/pkg/automation"
 	"kube-vm/pkg/diskimage"
 	"kube-vm/switchclient"
 	"kube-vm/virtio"
@@ -164,6 +165,18 @@ func Run(ctx context.Context, opts Options) error {
 	if len(opts.BlockSpecs) > 0 {
 		server.defaultStart["block"] = append([]string(nil), opts.BlockSpecs...)
 	}
+	var automations *automation.Manager
+	if opts.WebPort > 0 {
+		var err error
+		automations, err = automation.New(ctx, filepath.Join(filepath.Dir(server.configsPath), "automations.json"), automation.Backend{
+			Templates: server.defaultConfigs,
+			Start:     server.Start,
+			Examine:   server.Examine,
+		})
+		if err != nil {
+			return fmt.Errorf("automation store: %w", err)
+		}
+	}
 	go func() {
 		if err := control.Serve(ctx, opts.SocketPath, server); err != nil {
 			fmt.Fprintf(os.Stderr, "kube-vm: control server: %v\n", err)
@@ -179,7 +192,8 @@ func Run(ctx context.Context, opts Options) error {
 			}
 			fmt.Fprintf(os.Stderr, "kube-vm: web frontend listening on %s://%s\n", scheme, addr)
 			svc := webui.Service{
-				TLSCert: opts.TLSCert, TLSKey: opts.TLSKey,
+				Automations: automations,
+				TLSCert:     opts.TLSCert, TLSKey: opts.TLSKey,
 				BuilderSocket: opts.BuilderSocket,
 				SwitchEnabled: opts.SwitchSocket != "" && opts.WebToken != "",
 				ListSwitchPorts: func(ctx context.Context) ([]switchclient.Port, error) {

@@ -78,6 +78,90 @@ unsupported ext4 metadata are rejected. The SSH opt-in is one-shot and is not
 saved in templates or recent configurations. VM-managed keys are not restored
 from checkpoints; retain an explicit identity for later use if needed.
 
+## Reusable workspace automations
+
+Open **Workspace → Automation** to save an ordered provisioning workflow.
+Add node groups, select a configuration promoted to a **template**, set the
+number of VMs and SSH username, and add ordered shell commands. Move groups
+or commands to change execution order. **Save and run** persists the definition
+before launching; **Save automation** stores it without running. Export/import
+JSON to transfer definitions.
+
+Every node gets a fresh private CoW overlay and a generated SSH identity
+authorized for the selected existing account. Templates must use `base_disk`,
+not explicit `block` paths or snapshots. The image needs a working SSH server
+and suitable SSH policy. Template overrides can set boot resources and
+networking; provisioning files, SSH identities and overlay paths cannot be
+overridden. Explicit block paths are rejected rather than shared across nodes.
+
+Nodes and groups run **sequentially**: start one node, wait for SSH, execute all
+its commands successfully, then start the next. The first control plane can
+capture a join command or token; additional control planes finish before worker
+provisioning starts. Each command opens a separate remote shell (working
+directories and shell variables do not carry over). Combine related shell
+operations in a single command. A nonzero exit status, missing output, SSH
+failure, output-limit error or timeout stops the workflow; later VMs are not
+created. Add explicit application-readiness commands when SSH availability
+alone is insufficient. Default SSH readiness/command timeouts are 300/600
+seconds; configurable maxima are 3600/86400 seconds.
+
+Capture a command's stdout using a name such as `join`, then reference it with
+`{{control.join}}`, where `control` is the group name. Outputs from a group with
+multiple nodes refer to its last completed node. References to future or
+unknown outputs are rejected. `ip` and `uid` are reserved group outputs.
+Built-in command variables are `{{run.id}}`, `{{vm.uid}}`, `{{vm.index}}`
+(1-based within the group), `{{vm.mac}}` (a unique locally administered MAC),
+and `{{vm.ip}}`. Boot overrides support earlier group outputs and the built-ins
+except `vm.ip`, which is discovered after boot. Substitution is literal,
+single-pass shell text: quote appropriately and do not interpolate untrusted
+output into commands.
+
+NAT addresses are discovered from the daemon. For TAP guests, set the group's
+**Guest IP override**, optionally using `{{vm.index}}`. The host must be able
+to reach SSH and cluster nodes must reach each other; automation does not
+configure host bridges, routing, DHCP or firewalls. Template-configured MACs
+and TAP names are replaced with unique per-node identities by default; switch
+selection is retained. Attach automatically created TAPs to your host bridge
+as needed, or override `nics` with explicitly prepared per-node TAP names and
+`mac: "{{vm.mac}}"`. Explicit network overrides are used as supplied, so they
+must not duplicate active MACs or TAPs. For example, group-specific TAP overrides
+`{"nics":[{"tap":"cp{{vm.index}}","mac":"{{vm.mac}}","switch":true}]}`
+need the switch integration enabled. These names must also be unique across
+active runs; change prefixes before rerunning, or use automatic identities.
+For multi-NIC templates, set MAC variables on the intended NIC rather than a
+top-level MAC. Assign unique hostnames or application node names as well.
+
+The **K3s cluster example** creates the initial embedded-etcd control plane,
+joins two additional servers, then three agents. It assumes Linux with curl,
+a supported init system, root SSH access and inter-node connectivity.
+Review and adapt the templates, network, host-key trust, resource sizes and
+commands before running. Downloads require guest internet access; production
+workflows should pin installer/binary versions.
+
+SSH uses only the new VM's daemon-held private key, not the host's SSH agent,
+passwords or arbitrary local keys. Supply a `SHA256:...` host-key fingerprint
+or explicitly enable **Trust first SSH host key** (TOFU) for each group.
+TOFU pins the first observed fingerprint for the connection and records it in
+the run log; a supplied fingerprint is always enforced. First-use trust can
+be intercepted on an untrusted network.
+
+Definitions, definition snapshots, node UIDs, command output, captured variables
+and run status are atomically stored in `automations.json` alongside the
+daemon's `saved-configs.json` (under `VMDir` when configured). The file is
+owner-only (`0600`), but **not encrypted**; commands and captured join tokens
+can contain secrets. Protect the daemon directory, web token and backups.
+Automation endpoints require a configured web token, even on localhost.
+There is one active automation at a time per daemon, with at most 64 nodes
+and 128 commands per group. Stdout and stderr are each limited to 64 KiB per
+command. Run history remains after deleting a saved definition.
+
+Cancellation closes the SSH connection and stops further provisioning; it
+does not guarantee that a detached remote command stops, undo remote changes,
+or shut down created VMs. Failed/cancelled VMs and overlays remain available
+for inspection and manual cleanup. After daemon restart, active runs become
+`interrupted` and commands are never replayed automatically. Running a saved
+automation again creates a new set of VMs, not a resume operation.
+
 ### Offline disk provisioning
 
 Copy local configuration or credentials into a **new** copy-on-write overlay

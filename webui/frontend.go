@@ -301,6 +301,7 @@ const frontendHTML = `<!doctype html>
 					<ul class="instance-tree" id="instance-tree" aria-label="Instances"><li class="instance-empty">Loading instances...</li></ul>
 				</details>
 				<button type="button" data-reveal="launch-panel"><span aria-hidden="true">+</span>New instance</button>
+				<button type="button" data-reveal="automation-panel"><span aria-hidden="true">&gt;_</span>Automation</button>
 				<button type="button" data-reveal="statistics-panel"><span aria-hidden="true">&#9685;</span>Utilization</button>
 				<button type="button" data-reveal="console-panel"><span aria-hidden="true">&gt;_</span>Console</button>
 				<button type="button" data-reveal="port-panel"><span aria-hidden="true">&#8599;</span>Guest web port</button>
@@ -479,6 +480,7 @@ const frontendHTML = `<!doctype html>
       </div>
 		</details>
 
+` + automationHTML + `
 		<section class="panel" id="saved-configurations">
 			<div class="panel-head">
 				<div><h2>Configuration library</h2><p class="section-note">Save a setup once. Launch it again in a click.</p></div>
@@ -2281,7 +2283,7 @@ const frontendHTML = `<!doctype html>
 			document.getElementById('console-description').textContent = detail ? 'Terminal for ' + vm.uid + '. Open Console to connect.' : 'Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.';
 			document.getElementById('statistics-heading').textContent = detail ? 'Instance statistics' : 'Statistics explorer';
 			document.getElementById('statistics-description').textContent = detail ? 'CPU, memory, network, storage, and history for ' + vm.uid : 'Server health, VM resources, network traffic, storage I/O, and historical graphs';
-			for (const id of ['launch-panel', 'saved-configurations', 'connection-settings', 'port-panel', 'switch-panel', 'cards']) {
+			for (const id of ['launch-panel', 'automation-panel', 'saved-configurations', 'connection-settings', 'port-panel', 'switch-panel', 'cards']) {
 				document.getElementById(id).hidden = detail;
 			}
 			document.getElementById('statistics-vm').closest('.field').hidden = detail;
@@ -3292,6 +3294,7 @@ const refreshBtn = document.getElementById('refresh');
 		} else if (autoConsoleUID) {
 			openConsole().catch(err => consoleStatus.textContent = err.message);
 		}
+` + automationScript + `
     setInterval(() => refresh().catch(() => {}), 5000);
   </script>
 </body>
