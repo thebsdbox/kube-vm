@@ -87,7 +87,7 @@ const frontendHTML = `<!doctype html>
 	.instance-resources dd { margin: 4px 0 0; font: 600 1rem "IBM Plex Mono", monospace; }
 	.instance-details > label { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 	.switch-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
-	.switch-diagram { width: 100%; height: 180px; display: block; }
+	.switch-diagram { width: 100%; height: 360px; display: block; }
 	.switch-chassis { fill: var(--bg); stroke: var(--accent); stroke-width: 2; }
 	.switch-top { fill: var(--sidebar); }
 	.switch-side { fill: var(--panel); }

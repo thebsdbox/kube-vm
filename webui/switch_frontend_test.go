@@ -25,7 +25,7 @@ func TestLogicalSwitchFrontend(t *testing.T) {
 	}
 	for _, style := range []string{
 		".switch-layout { display: grid; grid-template-columns: minmax(0, 1fr);",
-		".switch-diagram { width: 100%; height: 180px;",
+		".switch-diagram { width: 100%; height: 360px;",
 		".switch-details-scroll { overflow-x: auto; }",
 		".switch-chassis { fill: var(--bg); stroke: var(--accent);",
 	} {
