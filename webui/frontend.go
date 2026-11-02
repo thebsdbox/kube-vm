@@ -139,8 +139,6 @@ const frontendHTML = `<!doctype html>
 	.wrap > header, .wrap > .panel { grid-column: 2; min-width: 0; }
 	.wrap > .panel { margin-top: 20px; }
 	.wrap.automation-view > :not(.sidebar):not(#automation-panel) { display: none; }
-	#saved-configurations .panel-head h2 { font-size: 1rem; }
-	.config-toggle { min-width: 42px; padding: 6px; background: transparent; color: var(--muted); font-size: 1.35rem; }
     .title { margin: 0; font-size: clamp(1.4rem, 2.8vw, 2.2rem); letter-spacing: 0.01em; }
     .subtitle { margin: 6px 0 0; color: var(--muted); font-size: 0.95rem; }
     .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
@@ -484,12 +482,9 @@ const frontendHTML = `<!doctype html>
 		</details>
 
 ` + automationHTML + `
-		<section class="panel" id="saved-configurations">
-			<div class="panel-head">
-				<div><h2>Configuration library</h2><p class="section-note">Save a setup once. Launch it again in a click.</p></div>
-				<button class="ghost config-toggle" id="config-toggle" type="button" aria-label="Show configurations" aria-controls="saved-config-content" aria-expanded="false"><span aria-hidden="true">+</span></button>
-			</div>
-			<div class="content" id="saved-config-content" style="display:none;">
+		<details class="panel" id="saved-configurations">
+			<summary><div><strong>Configuration library</strong><small>Save a setup once. Launch it again in a click.</small></div></summary>
+			<div class="content" id="saved-config-content">
 				<div class="config-tools">
 					<div class="field">
 						<label>Configuration name</label>
@@ -508,7 +503,7 @@ const frontendHTML = `<!doctype html>
 					</table>
 				</div>
 			</div>
-		</section>
+		</details>
 
 		<details class="panel" id="switch-panel">
 			<summary><div><strong>Network switch</strong><small>Logical TAP port connections</small></div></summary>
@@ -553,8 +548,7 @@ const frontendHTML = `<!doctype html>
 	const configStatusEl = document.getElementById('config-status');
 	const configSaveEl = document.getElementById('config-save');
 	const configClearRecentEl = document.getElementById('config-clear-recent');
-	const configToggleEl = document.getElementById('config-toggle');
-	const configPanelContentEl = document.getElementById('saved-config-content');
+	const configPanelEl = document.getElementById('saved-configurations');
 	const baseDiskSelectEl = document.getElementById('base-disk');
 	const advancedToggleEl = document.getElementById('advanced-toggle');
 	const advancedFieldsEl = document.getElementById('advanced-start-fields');
@@ -1272,16 +1266,7 @@ const frontendHTML = `<!doctype html>
 
 	function setSavedConfigsVisible(visible) {
 		const isVisible = !!visible;
-		if (configPanelContentEl) {
-			configPanelContentEl.style.display = isVisible ? '' : 'none';
-		}
-		if (configToggleEl) {
-			configToggleEl.textContent = isVisible ? '−' : '+';
-			configToggleEl.setAttribute('aria-label', isVisible ? 'Hide configurations' : 'Show configurations');
-			configToggleEl.setAttribute('aria-expanded', String(isVisible));
-			configToggleEl.classList.toggle('toggle-on', isVisible);
-			configToggleEl.classList.toggle('toggle-off', !isVisible);
-		}
+		if (configPanelEl) configPanelEl.open = isVisible;
 		localStorage.setItem(savedConfigVisibilityKey, isVisible ? '1' : '0');
 	}
 
@@ -3242,11 +3227,8 @@ const refreshBtn = document.getElementById('refresh');
 				}
 			});
 		}
-		if (configToggleEl) {
-			configToggleEl.addEventListener('click', () => {
-				const currentlyVisible = !configPanelContentEl || configPanelContentEl.style.display !== 'none';
-				setSavedConfigsVisible(!currentlyVisible);
-			});
+		if (configPanelEl) {
+			configPanelEl.addEventListener('toggle', () => localStorage.setItem(savedConfigVisibilityKey, configPanelEl.open ? '1' : '0'));
 			setSavedConfigsVisible(localStorage.getItem(savedConfigVisibilityKey) === '1');
 		}
 

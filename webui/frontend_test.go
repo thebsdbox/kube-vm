@@ -27,11 +27,11 @@ func TestFrontendExposesVSockLaunchFieldsWithoutCaching(t *testing.T) {
 
 func TestConfigurationLibraryHeaderMatchesCollapsiblePanels(t *testing.T) {
 	for _, text := range []string{
-		`#saved-configurations .panel-head h2 { font-size: 1rem; }`,
-		`.config-toggle { min-width: 42px; padding: 6px; background: transparent; color: var(--muted); font-size: 1.35rem; }`,
-		`<button class="ghost config-toggle" id="config-toggle" type="button" aria-label="Show configurations" aria-controls="saved-config-content" aria-expanded="false"><span aria-hidden="true">+</span></button>`,
-		`configToggleEl.textContent = isVisible ? '−' : '+';`,
-		`configToggleEl.setAttribute('aria-label', isVisible ? 'Hide configurations' : 'Show configurations');`,
+		`<details class="panel" id="saved-configurations">`,
+		`<summary><div><strong>Configuration library</strong><small>Save a setup once. Launch it again in a click.</small></div></summary>`,
+		`const configPanelEl = document.getElementById('saved-configurations');`,
+		`if (configPanelEl) configPanelEl.open = isVisible;`,
+		`configPanelEl.addEventListener('toggle', () => localStorage.setItem(savedConfigVisibilityKey, configPanelEl.open ? '1' : '0'));`,
 	} {
 		if !strings.Contains(frontendHTML, text) {
 			t.Errorf("configuration library header missing %q", text)
