@@ -130,6 +130,17 @@ const frontendHTML = `<!doctype html>
 	.switch-details td { font-family: "IBM Plex Mono", monospace; font-size: 0.8rem; overflow-wrap: anywhere; min-width: 100px; }
 	.switch-connect { margin-top: 24px; display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
 	.switch-connect .field { flex: 1 1 260px; }
+	.automation-map { display: grid; gap: 14px; margin: 18px 0 24px; }
+	.automation-map-group { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+	.automation-map-group h4 { margin: 0 0 12px; font-size: 0.95rem; }
+	.automation-map-nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; }
+	.automation-map-vm { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+	.automation-map-vm-link, .automation-map-command { width: 100%; min-width: 0; text-align: left; }
+	.automation-map-vm-link { padding: 6px 8px; background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--ink); }
+	.automation-map-commands { display: grid; gap: 6px; margin-top: 8px; }
+	.automation-map-command { display: flex; align-items: baseline; gap: 8px; overflow: hidden; padding: 6px 8px; background: transparent; color: var(--muted); font: 0.78rem "IBM Plex Mono", monospace; }
+	.automation-map-command-icon { flex: 0 0 auto; color: var(--accent); }
+	.automation-map-command-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.instance-view .toolbar [data-reveal], .instance-view #open-builder { display: none; }
 	.masthead .brand { min-width: 0; max-width: 100%; }
 	.brand > div { min-width: 0; }

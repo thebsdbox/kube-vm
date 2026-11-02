@@ -73,7 +73,7 @@ func TestAutomationAPI(t *testing.T) {
 }
 
 func TestAutomationFrontend(t *testing.T) {
-	for _, text := range []string{`data-reveal="automation-panel"`, `id="automation-panel"`, `id="automation-steps"`, `id="automation-import"`} {
+	for _, text := range []string{`data-reveal="automation-panel"`, `id="automation-panel"`, `id="automation-steps"`, `id="automation-map"`, `id="automation-import"`} {
 		if !strings.Contains(frontendHTML, text) {
 			t.Errorf("missing automation control %s", text)
 		}
@@ -97,10 +97,15 @@ func TestAutomationFrontend(t *testing.T) {
 	script := `
 const assert = require('node:assert/strict');
 class Element {
-	constructor(tag = 'input') { this.tagName = tag.toUpperCase(); this.children = []; this.events = {}; this.style = {}; this.value = ''; this.checked = false; this.open = false; this.validity = ''; }
+	constructor(tag = 'input') { this.tagName = tag.toUpperCase(); this.children = []; this.events = {}; this.style = {}; this.value = ''; this.checked = false; this.open = false; this.validity = ''; this.attributes = {}; }
+	set id(value) { this._id = value; elements.set(value, this); }
+	get id() { return this._id || ''; }
 	appendChild(child) { this.children.push(child); return child; }
 	replaceChildren(...children) { this.children = children; }
 	addEventListener(event, action) { this.events[event] = action; }
+	setAttribute(name, value) { this.attributes[name] = String(value); }
+	scrollIntoView(options) { this.scrolled = true; this.scrollOptions = options; }
+	focus(options) { this.focused = true; this.focusOptions = options; }
 	setCustomValidity(value) { this.validity = value; }
 	reportValidity() { return !this.validity; }
 	querySelectorAll() { return this.children.flatMap(child => [child, ...child.querySelectorAll()]).filter(child => ['INPUT','TEXTAREA','SELECT'].includes(child.tagName)); }
@@ -136,6 +141,17 @@ async function api(path, opts) {
 	assert.match(sample.steps[1].commands[0].script, /\{\{control.token\}\}/);
 	assert.match(sample.steps[2].commands[0].script, /--node-name \{\{vm.uid\}\}/);
 	assert.ok(sample.steps.every(s => s.template === 'linux'));
+	const mapGroups = document.getElementById('automation-map').children;
+	assert.equal(mapGroups.length,3);
+	assert.deepEqual(mapGroups.map(group => group.children[1].children.length),[1,2,3]);
+	const commandLink = mapGroups[0].children[1].children[0].children[1].children[0];
+	commandLink.events.click();
+	assert.equal(elements.get('automation-script-0-0').scrolled,true);
+	assert.equal(elements.get('automation-script-0-0').focused,true);
+	const vmLink = mapGroups[1].children[1].children[1].children[0];
+	vmLink.events.click();
+	assert.equal(elements.get('automation-group-1').scrolled,true);
+	assert.equal(elements.get('automation-group-1').focused,true);
 	await saveAutomation(true);
 	assert.equal(automationID,'cluster');
 	assert.equal(calls.filter(call => call.path === '/api/v1/automations/runs').length,1);

@@ -10,6 +10,9 @@ const automationHTML = `
 					<div class="actions"><button type="button" class="ghost" id="automation-new">New</button><button type="button" class="ghost" id="automation-delete">Delete</button><button type="button" class="ghost" id="automation-refresh">Refresh</button></div>
 				</div>
 				<label for="automation-name">Automation name</label><input id="automation-name" placeholder="Production cluster" maxlength="200" />
+				<h3>Provisioning map</h3>
+				<p class="section-note">Each tile is a VM. Select a VM to edit its group, or select a command to jump to its script.</p>
+				<div id="automation-map" class="automation-map" aria-live="polite"></div>
 				<div id="automation-steps" class="nic-rows"></div>
 				<div class="actions"><button type="button" class="ghost" id="automation-add">Add node group</button><button type="button" class="ghost" id="automation-example">Load K3s cluster example</button></div>
 				<div class="actions"><button type="button" class="primary" id="automation-save">Save automation</button><button type="button" class="primary" id="automation-run">Save and run</button><button type="button" class="ghost" id="automation-export">Export JSON</button><label>Import JSON<input type="file" id="automation-import" accept=".json,application/json" /></label></div>
@@ -29,7 +32,14 @@ const automationScript = `
 		let automationBusy = false;
 		const automationStatus = document.getElementById('automation-status');
 		const automationSteps = document.getElementById('automation-steps');
+		const automationMap = document.getElementById('automation-map');
 		function automationError(err) { automationStatus.textContent = String(err.message || err); }
+		function focusAutomationTarget(id) {
+			const target = document.getElementById(id);
+			if (!target) return;
+			target.scrollIntoView({behavior:'smooth', block:'center'});
+			target.focus({preventScroll:true});
+		}
 		function automationField(parent, title, value, type) {
 			const label = document.createElement('label');
 			label.textContent = title;
@@ -51,9 +61,16 @@ const automationScript = `
 		}
 		function renderAutomationGroups() {
 			automationSteps.replaceChildren();
+			automationMap.replaceChildren();
+			if (!automationGroups.length) {
+				automationMap.textContent = 'Add a node group to preview its VMs and commands.';
+				return;
+			}
 			automationGroups.forEach((step, index) => {
 				const card = document.createElement('fieldset');
 				card.className = 'nic-row';
+				card.id = 'automation-group-' + index;
+				card.tabIndex = -1;
 				const legend = document.createElement('legend'); legend.textContent = 'Group ' + (index + 1); card.appendChild(legend);
 				const grid = document.createElement('div'); grid.className = 'grid'; card.appendChild(grid);
 				const bind = (title, key, type, fallback) => {
@@ -94,7 +111,9 @@ const automationScript = `
 				});
 				step.commands.forEach((command, commandIndex) => {
 					const commandBox = document.createElement('div'); commandBox.className = 'nic-row'; card.appendChild(commandBox);
+					commandBox.id = 'automation-command-' + index + '-' + commandIndex;
 					const script = automationField(commandBox, 'Command ' + (commandIndex + 1) + ' (remote shell; nonzero exit stops the run)', command.script, 'textarea');
+					script.id = 'automation-script-' + index + '-' + commandIndex;
 					script.rows = 4; script.addEventListener('input', () => command.script = script.value);
 					const capture = automationField(commandBox, 'Capture stdout as (optional)', command.capture || '');
 					capture.addEventListener('input', () => command.capture = capture.value);
@@ -114,8 +133,38 @@ const automationScript = `
 				});
 				automationButton(actions, 'Remove group', () => { automationGroups.splice(index, 1); renderAutomationGroups(); });
 				automationSteps.appendChild(card);
+
+				const mapGroup = document.createElement('section'); mapGroup.className = 'automation-map-group';
+				const heading = document.createElement('h4'); heading.textContent = (index + 1) + '. ' + (step.name || 'Unnamed group'); mapGroup.appendChild(heading);
+				const nodes = document.createElement('div'); nodes.className = 'automation-map-nodes';
+				const vmCount = Math.max(0, Math.min(64, Math.floor(Number(step.count) || 0)));
+				const template = automationTemplates.find(item => item.id === step.template);
+				for (let vmIndex = 0; vmIndex < vmCount; vmIndex++) {
+					const vm = document.createElement('article'); vm.className = 'automation-map-vm';
+					const vmLink = document.createElement('button'); vmLink.type = 'button'; vmLink.className = 'automation-map-vm-link';
+					vmLink.textContent = '▣ VM ' + (vmIndex + 1) + (template ? ' · ' + template.name : step.template ? ' · ' + step.template : '');
+					vmLink.setAttribute('aria-label', 'Edit VM ' + (vmIndex + 1) + ' in group ' + (step.name || (index + 1)));
+					vmLink.addEventListener('click', () => focusAutomationTarget(card.id));
+					vm.appendChild(vmLink);
+					const commands = document.createElement('div'); commands.className = 'automation-map-commands';
+					step.commands.forEach((command, commandIndex) => {
+						const commandLink = document.createElement('button'); commandLink.type = 'button'; commandLink.className = 'automation-map-command';
+						commandLink.setAttribute('aria-label', 'Edit command ' + (commandIndex + 1) + ' for VM ' + (vmIndex + 1) + ' in group ' + (step.name || (index + 1)));
+						const icon = document.createElement('span'); icon.className = 'automation-map-command-icon'; icon.setAttribute('aria-hidden', 'true'); icon.textContent = '</>';
+						const text = document.createElement('span'); text.className = 'automation-map-command-text'; text.textContent = (commandIndex + 1) + '. ' + (command.script || 'Empty command');
+						commandLink.appendChild(icon); commandLink.appendChild(text);
+						commandLink.addEventListener('click', () => focusAutomationTarget(scriptID(index, commandIndex)));
+						commands.appendChild(commandLink);
+					});
+					vm.appendChild(commands); nodes.appendChild(vm);
+				}
+				if (!vmCount) {
+					const empty = document.createElement('p'); empty.className = 'section-note'; empty.textContent = 'Set the VM count to preview nodes.'; nodes.appendChild(empty);
+				}
+				mapGroup.appendChild(nodes); automationMap.appendChild(mapGroup);
 			});
 		}
+		function scriptID(groupIndex, commandIndex) { return 'automation-script-' + groupIndex + '-' + commandIndex; }
 		function loadAutomation(definition) {
 			automationID = definition.id || '';
 			document.getElementById('automation-name').value = definition.name || '';
