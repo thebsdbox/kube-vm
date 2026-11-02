@@ -139,6 +139,8 @@ const frontendHTML = `<!doctype html>
 	.wrap > header, .wrap > .panel { grid-column: 2; min-width: 0; }
 	.wrap > .panel { margin-top: 20px; }
 	.wrap.automation-view > :not(.sidebar):not(#automation-panel) { display: none; }
+	#saved-configurations .panel-head h2 { font-size: 1rem; }
+	.config-toggle { min-width: 42px; padding: 6px; background: transparent; color: var(--muted); font-size: 1.35rem; }
     .title { margin: 0; font-size: clamp(1.4rem, 2.8vw, 2.2rem); letter-spacing: 0.01em; }
     .subtitle { margin: 6px 0 0; color: var(--muted); font-size: 0.95rem; }
     .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
@@ -485,7 +487,7 @@ const frontendHTML = `<!doctype html>
 		<section class="panel" id="saved-configurations">
 			<div class="panel-head">
 				<div><h2>Configuration library</h2><p class="section-note">Save a setup once. Launch it again in a click.</p></div>
-				<button class="ghost" id="config-toggle" type="button" aria-controls="saved-config-content" aria-expanded="false">Show configurations</button>
+				<button class="ghost config-toggle" id="config-toggle" type="button" aria-label="Show configurations" aria-controls="saved-config-content" aria-expanded="false"><span aria-hidden="true">+</span></button>
 			</div>
 			<div class="content" id="saved-config-content" style="display:none;">
 				<div class="config-tools">
@@ -1274,7 +1276,8 @@ const frontendHTML = `<!doctype html>
 			configPanelContentEl.style.display = isVisible ? '' : 'none';
 		}
 		if (configToggleEl) {
-			configToggleEl.textContent = isVisible ? 'Hide configurations' : 'Show configurations';
+			configToggleEl.textContent = isVisible ? '−' : '+';
+			configToggleEl.setAttribute('aria-label', isVisible ? 'Hide configurations' : 'Show configurations');
 			configToggleEl.setAttribute('aria-expanded', String(isVisible));
 			configToggleEl.classList.toggle('toggle-on', isVisible);
 			configToggleEl.classList.toggle('toggle-off', !isVisible);

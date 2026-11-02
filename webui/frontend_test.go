@@ -25,6 +25,20 @@ func TestFrontendExposesVSockLaunchFieldsWithoutCaching(t *testing.T) {
 	}
 }
 
+func TestConfigurationLibraryHeaderMatchesCollapsiblePanels(t *testing.T) {
+	for _, text := range []string{
+		`#saved-configurations .panel-head h2 { font-size: 1rem; }`,
+		`.config-toggle { min-width: 42px; padding: 6px; background: transparent; color: var(--muted); font-size: 1.35rem; }`,
+		`<button class="ghost config-toggle" id="config-toggle" type="button" aria-label="Show configurations" aria-controls="saved-config-content" aria-expanded="false"><span aria-hidden="true">+</span></button>`,
+		`configToggleEl.textContent = isVisible ? '−' : '+';`,
+		`configToggleEl.setAttribute('aria-label', isVisible ? 'Hide configurations' : 'Show configurations');`,
+	} {
+		if !strings.Contains(frontendHTML, text) {
+			t.Errorf("configuration library header missing %q", text)
+		}
+	}
+}
+
 func TestProvisionAndSSHAccessFrontend(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
