@@ -78,6 +78,11 @@ func TestAutomationFrontend(t *testing.T) {
 			t.Errorf("missing automation control %s", text)
 		}
 	}
+	for _, text := range []string{`.wrap.automation-view > :not(.sidebar):not(#automation-panel) { display: none; }`, `classList.toggle('automation-view', id === 'automation-panel')`} {
+		if !strings.Contains(frontendHTML, text) {
+			t.Errorf("missing isolated automation screen behavior %s", text)
+		}
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")

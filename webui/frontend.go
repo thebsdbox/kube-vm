@@ -138,6 +138,7 @@ const frontendHTML = `<!doctype html>
 	.sidebar-footer { margin-top: auto; padding: 14px 12px 0; border-top: 1px solid var(--line); color: var(--muted); font: 0.76rem "IBM Plex Mono", monospace; }
 	.wrap > header, .wrap > .panel { grid-column: 2; min-width: 0; }
 	.wrap > .panel { margin-top: 20px; }
+	.wrap.automation-view > :not(.sidebar):not(#automation-panel) { display: none; }
     .title { margin: 0; font-size: clamp(1.4rem, 2.8vw, 2.2rem); letter-spacing: 0.01em; }
     .subtitle { margin: 6px 0 0; color: var(--muted); font-size: 0.95rem; }
     .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
@@ -2082,6 +2083,7 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function revealPanel(id) {
+			document.querySelector('.wrap').classList.toggle('automation-view', id === 'automation-panel');
 			if (selectedSidebarVM !== null && !['machines-panel', 'console-panel', 'statistics-panel', 'instance-configuration-panel'].includes(id)) {
 				showAllInstances();
 			}
