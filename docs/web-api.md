@@ -30,6 +30,7 @@ Web features:
 - expand **Workspace** → **Instances** for a live tree of VMs and their running, paused, or stopped status. Selecting a VM opens its own workspace with compact vCPU, memory, and uptime details, always-visible lifecycle controls, read-only configuration, a terminal targeted to that VM, and VM-only statistics/history sources. Use **Open Console** to connect; switching VMs disconnects the previous terminal. **Back to all instances** returns to the fleet overview. **New instance** is also under **Workspace**.
 - utilization history graphs use live samples collected in the browser every five seconds; choose a source, metric, and time window under **Statistics** → **Show History** (history is cleared on reload)
 - start/stop VM
+- **Workspace → Automation** edits and stores ordered template-based node groups, executes SSH provisioning, captures outputs for later groups, imports/exports JSON, and monitors/cancels runs. See [Reusable workspace automations](provisioning.md#reusable-workspace-automations).
 - list VM state
 - configure a copy-on-write base image and overlay file from the Start VM form
 - daemon stats
@@ -57,6 +58,11 @@ history; use the query parameter only when required by a legacy client.
     Requires a configured switch socket and VM web token.
 - `POST /api/v1/vms/stop?uid=<uid>`
 - `GET /api/v1/stats`
+- `GET /api/v1/automations` returns `{"ok":true,"automations":[...],"runs":[...]}` (including definition snapshots, node states, outputs and captured variables).
+- `POST /api/v1/automations` creates/updates a definition. Omit `id` to create; supply its saved `id` to update. The request is a JSON object with `name` and ordered `steps`.
+- `DELETE /api/v1/automations?id=<id>` deletes a definition, retaining run history and VMs.
+- `POST /api/v1/automations/runs` with `{"id":"<automation-id>"}` starts an asynchronous run and returns HTTP 202 with `{"ok":true,"run":{...}}`. All referenced templates are resolved before creating VMs; concurrent runs are rejected.
+- `DELETE /api/v1/automations/runs?id=<run-id>` requests cancellation of an active run. These endpoints require a configured web token and never allow anonymous access. Poll the collection endpoint for progress.
 - `GET /api/v1/switch/ports` lists current switch registrations from the configured Unix socket, returning `{"ok":true,"ports":[...]}` with `id`, `interface`, `mac`, `ifindex`, and optional `cleanup_pending`.
 - `POST /api/v1/switch/ports` connects an existing VM NIC; `DELETE /api/v1/switch/ports` disconnects it. Both accept `{"uid":"guest","nic_index":0}`, with a zero-based index into `network_interfaces`. The server derives the TAP from the VM. For POST, optional `guest_mac` must match its configured guest MAC, or supply the actual guest-selected MAC if none is configured. Removal matches the actual switch registration. These endpoints require a configured switch socket and web token. Errors, including socket failures and ownership conflicts, are returned explicitly.
 - `POST /api/v1/console/open?uid=<uid>`
@@ -66,6 +72,44 @@ history; use the query parameter only when required by a legacy client.
 - `POST /api/v1/vms/port?uid=<uid>&port=<tcp_port>` creates a short-lived guest HTTP proxy URL; `DELETE /api/v1/vms/port?id=<session_id>` revokes it. The URL is a capability: treat it as private.
 
 ## Notes
+
+Example automation definition (replace the template ID with one from
+`GET /api/v1/configs/global` whose `source` is `template`):
+
+```json
+{
+  "name": "Bootstrap then join workers",
+  "steps": [
+    {
+      "name": "control",
+      "template": "saved-kubernetes-template",
+      "count": 1,
+      "user": "root",
+      "accept_new_host_key": true,
+      "overrides": {"mem": 2048, "cpu": 2, "mac": "{{vm.mac}}"},
+      "commands": [
+        {"script": "kubeadm init"},
+        {"script": "kubeadm token create --print-join-command", "capture": "join"}
+      ]
+    },
+    {
+      "name": "workers",
+      "template": "saved-kubernetes-template",
+      "count": 2,
+      "user": "root",
+      "accept_new_host_key": true,
+      "commands": [{"script": "{{control.join}}"}]
+    }
+  ]
+}
+```
+
+This example assumes Kubernetes prerequisites are already installed; configure
+the network, container runtime and CNI for your environment. Each step also
+accepts `host` (guest IP override), `port`, `host_key` (SHA256 fingerprint),
+`ready_timeout_sec` and `command_timeout_sec`. Either a fingerprint or explicit
+first-use trust is required. Definition bodies are limited to 1 MiB and reject
+unknown fields; command scripts are limited to 64 KiB.
 
 - shutdown paths are defensive and include panic recovery in API and VM close wrappers to avoid daemon crashes from stop requests.
 - the firmware path is experimental and not a full PC BIOS/UEFI platform emulation.

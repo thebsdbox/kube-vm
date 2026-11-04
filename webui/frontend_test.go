@@ -25,6 +25,20 @@ func TestFrontendExposesVSockLaunchFieldsWithoutCaching(t *testing.T) {
 	}
 }
 
+func TestConfigurationLibraryHeaderMatchesCollapsiblePanels(t *testing.T) {
+	for _, text := range []string{
+		`<details class="panel" id="saved-configurations">`,
+		`<summary><div><strong>Configuration library</strong><small>Save a setup once. Launch it again in a click.</small></div></summary>`,
+		`const configPanelEl = document.getElementById('saved-configurations');`,
+		`if (configPanelEl) configPanelEl.open = isVisible;`,
+		`configPanelEl.addEventListener('toggle', () => localStorage.setItem(savedConfigVisibilityKey, configPanelEl.open ? '1' : '0'));`,
+	} {
+		if !strings.Contains(frontendHTML, text) {
+			t.Errorf("configuration library header missing %q", text)
+		}
+	}
+}
+
 func TestProvisionAndSSHAccessFrontend(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

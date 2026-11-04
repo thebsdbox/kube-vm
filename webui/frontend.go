@@ -130,6 +130,17 @@ const frontendHTML = `<!doctype html>
 	.switch-details td { font-family: "IBM Plex Mono", monospace; font-size: 0.8rem; overflow-wrap: anywhere; min-width: 100px; }
 	.switch-connect { margin-top: 24px; display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
 	.switch-connect .field { flex: 1 1 260px; }
+	.automation-map { display: grid; gap: 14px; margin: 18px 0 24px; }
+	.automation-map-group { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+	.automation-map-group h4 { margin: 0 0 12px; font-size: 0.95rem; }
+	.automation-map-nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; }
+	.automation-map-vm { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+	.automation-map-vm-link, .automation-map-command { width: 100%; min-width: 0; text-align: left; }
+	.automation-map-vm-link { padding: 6px 8px; background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--ink); }
+	.automation-map-commands { display: grid; gap: 6px; margin-top: 8px; }
+	.automation-map-command { display: flex; align-items: baseline; gap: 8px; overflow: hidden; padding: 6px 8px; background: transparent; color: var(--muted); font: 0.78rem "IBM Plex Mono", monospace; }
+	.automation-map-command-icon { flex: 0 0 auto; color: var(--accent); }
+	.automation-map-command-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.instance-view .toolbar [data-reveal], .instance-view #open-builder { display: none; }
 	.masthead .brand { min-width: 0; max-width: 100%; }
 	.brand > div { min-width: 0; }
@@ -138,6 +149,7 @@ const frontendHTML = `<!doctype html>
 	.sidebar-footer { margin-top: auto; padding: 14px 12px 0; border-top: 1px solid var(--line); color: var(--muted); font: 0.76rem "IBM Plex Mono", monospace; }
 	.wrap > header, .wrap > .panel { grid-column: 2; min-width: 0; }
 	.wrap > .panel { margin-top: 20px; }
+	.wrap.automation-view > :not(.sidebar):not(#automation-panel) { display: none; }
     .title { margin: 0; font-size: clamp(1.4rem, 2.8vw, 2.2rem); letter-spacing: 0.01em; }
     .subtitle { margin: 6px 0 0; color: var(--muted); font-size: 0.95rem; }
     .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
@@ -301,6 +313,7 @@ const frontendHTML = `<!doctype html>
 					<ul class="instance-tree" id="instance-tree" aria-label="Instances"><li class="instance-empty">Loading instances...</li></ul>
 				</details>
 				<button type="button" data-reveal="launch-panel"><span aria-hidden="true">+</span>New instance</button>
+				<button type="button" data-reveal="automation-panel"><span aria-hidden="true">&gt;_</span>Automation</button>
 				<button type="button" data-reveal="statistics-panel"><span aria-hidden="true">&#9685;</span>Utilization</button>
 				<button type="button" data-reveal="console-panel"><span aria-hidden="true">&gt;_</span>Console</button>
 				<button type="button" data-reveal="port-panel"><span aria-hidden="true">&#8599;</span>Guest web port</button>
@@ -479,12 +492,10 @@ const frontendHTML = `<!doctype html>
       </div>
 		</details>
 
-		<section class="panel" id="saved-configurations">
-			<div class="panel-head">
-				<div><h2>Configuration library</h2><p class="section-note">Save a setup once. Launch it again in a click.</p></div>
-				<button class="ghost" id="config-toggle" type="button" aria-controls="saved-config-content" aria-expanded="false">Show configurations</button>
-			</div>
-			<div class="content" id="saved-config-content" style="display:none;">
+` + automationHTML + `
+		<details class="panel" id="saved-configurations">
+			<summary><div><strong>Configuration library</strong><small>Save a setup once. Launch it again in a click.</small></div></summary>
+			<div class="content" id="saved-config-content">
 				<div class="config-tools">
 					<div class="field">
 						<label>Configuration name</label>
@@ -503,7 +514,7 @@ const frontendHTML = `<!doctype html>
 					</table>
 				</div>
 			</div>
-		</section>
+		</details>
 
 		<details class="panel" id="switch-panel">
 			<summary><div><strong>Network switch</strong><small>Logical TAP port connections</small></div></summary>
@@ -548,8 +559,7 @@ const frontendHTML = `<!doctype html>
 	const configStatusEl = document.getElementById('config-status');
 	const configSaveEl = document.getElementById('config-save');
 	const configClearRecentEl = document.getElementById('config-clear-recent');
-	const configToggleEl = document.getElementById('config-toggle');
-	const configPanelContentEl = document.getElementById('saved-config-content');
+	const configPanelEl = document.getElementById('saved-configurations');
 	const baseDiskSelectEl = document.getElementById('base-disk');
 	const advancedToggleEl = document.getElementById('advanced-toggle');
 	const advancedFieldsEl = document.getElementById('advanced-start-fields');
@@ -1267,15 +1277,7 @@ const frontendHTML = `<!doctype html>
 
 	function setSavedConfigsVisible(visible) {
 		const isVisible = !!visible;
-		if (configPanelContentEl) {
-			configPanelContentEl.style.display = isVisible ? '' : 'none';
-		}
-		if (configToggleEl) {
-			configToggleEl.textContent = isVisible ? 'Hide configurations' : 'Show configurations';
-			configToggleEl.setAttribute('aria-expanded', String(isVisible));
-			configToggleEl.classList.toggle('toggle-on', isVisible);
-			configToggleEl.classList.toggle('toggle-off', !isVisible);
-		}
+		if (configPanelEl) configPanelEl.open = isVisible;
 		localStorage.setItem(savedConfigVisibilityKey, isVisible ? '1' : '0');
 	}
 
@@ -2080,6 +2082,7 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function revealPanel(id) {
+			document.querySelector('.wrap').classList.toggle('automation-view', id === 'automation-panel');
 			if (selectedSidebarVM !== null && !['machines-panel', 'console-panel', 'statistics-panel', 'instance-configuration-panel'].includes(id)) {
 				showAllInstances();
 			}
@@ -2281,7 +2284,7 @@ const frontendHTML = `<!doctype html>
 			document.getElementById('console-description').textContent = detail ? 'Terminal for ' + vm.uid + '. Open Console to connect.' : 'Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.';
 			document.getElementById('statistics-heading').textContent = detail ? 'Instance statistics' : 'Statistics explorer';
 			document.getElementById('statistics-description').textContent = detail ? 'CPU, memory, network, storage, and history for ' + vm.uid : 'Server health, VM resources, network traffic, storage I/O, and historical graphs';
-			for (const id of ['launch-panel', 'saved-configurations', 'connection-settings', 'port-panel', 'switch-panel', 'cards']) {
+			for (const id of ['launch-panel', 'automation-panel', 'saved-configurations', 'connection-settings', 'port-panel', 'switch-panel', 'cards']) {
 				document.getElementById(id).hidden = detail;
 			}
 			document.getElementById('statistics-vm').closest('.field').hidden = detail;
@@ -3235,11 +3238,8 @@ const refreshBtn = document.getElementById('refresh');
 				}
 			});
 		}
-		if (configToggleEl) {
-			configToggleEl.addEventListener('click', () => {
-				const currentlyVisible = !configPanelContentEl || configPanelContentEl.style.display !== 'none';
-				setSavedConfigsVisible(!currentlyVisible);
-			});
+		if (configPanelEl) {
+			configPanelEl.addEventListener('toggle', () => localStorage.setItem(savedConfigVisibilityKey, configPanelEl.open ? '1' : '0'));
 			setSavedConfigsVisible(localStorage.getItem(savedConfigVisibilityKey) === '1');
 		}
 
@@ -3292,6 +3292,7 @@ const refreshBtn = document.getElementById('refresh');
 		} else if (autoConsoleUID) {
 			openConsole().catch(err => consoleStatus.textContent = err.message);
 		}
+` + automationScript + `
     setInterval(() => refresh().catch(() => {}), 5000);
   </script>
 </body>
