@@ -1,13 +1,16 @@
 package virtio
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"sync"
+	"time"
 
 	"kube-vm/virtio/virtq"
 )
@@ -35,8 +38,11 @@ const (
 // VSockDevice configures a virtio-vsock device.
 type VSockDevice struct {
 	GuestCID uint64
-	// Backend accepts host Unix streams targeting the guest's configured port.
+	// Backend optionally accepts host Unix streams targeting a guest port.
 	Backend *VSOCK
+	// HostForwards permits guest connections to specific host-CID ports only.
+	// Values are operator-owned Unix sockets, never paths supplied by the guest.
+	HostForwards map[uint32]string
 }
 
 type vsockPacket struct {
@@ -88,6 +94,7 @@ func decodeVSock(b []byte) (vsockPacket, error) {
 type vsockConn struct {
 	conn                                          *net.UnixConn
 	port                                          uint32
+	guestPort                                     uint32
 	ready                                         bool
 	peerAlloc, peerFwd, sent, forwarded, received uint32
 	sendClosed, recvClosed                        bool
@@ -98,27 +105,42 @@ type vsockConn struct {
 	done                                          chan struct{}
 }
 
+func (c *vsockConn) key() uint64 {
+	return uint64(c.port)<<32 | uint64(c.guestPort)
+}
+
 type vsockHandler struct {
 	cfg      VSockDevice
 	stop     chan struct{}
 	rxWake   chan struct{}
 	mu       sync.Mutex
-	conns    map[uint32]*vsockConn
+	conns    map[uint64]*vsockConn
 	nextPort uint32
 	pending  [][]byte
 	wg       sync.WaitGroup
 	once     sync.Once
+	ctx      context.Context
+	cancel   context.CancelFunc
 }
 
 func (cfg VSockDevice) NewHandler() (DeviceHandler, error) {
 	if cfg.GuestCID <= vsockCIDHost {
 		return nil, errors.New("vsock guest CID must be greater than 2")
 	}
-	if cfg.Backend == nil {
+	if cfg.Backend == nil && len(cfg.HostForwards) == 0 {
 		return nil, errors.New("vsock device backend is nil")
 	}
+	forwards := make(map[uint32]string, len(cfg.HostForwards))
+	for port, path := range cfg.HostForwards {
+		if port == 0 || !filepath.IsAbs(path) {
+			return nil, errors.New("vsock host forwards require a nonzero port and absolute Unix socket path")
+		}
+		forwards[port] = path
+	}
+	cfg.HostForwards = forwards
+	ctx, cancel := context.WithCancel(context.Background())
 	return &vsockHandler{cfg: cfg, stop: make(chan struct{}), rxWake: make(chan struct{}, 1),
-		conns: make(map[uint32]*vsockConn), nextPort: 1023}, nil
+		conns: make(map[uint64]*vsockConn), nextPort: 1023, ctx: ctx, cancel: cancel}, nil
 }
 
 func (*vsockHandler) GetType() DeviceID   { return SocketDeviceID }
@@ -128,11 +150,14 @@ func (*vsockHandler) Ready(uint64) error  { return nil }
 func (h *vsockHandler) QueueReady(num int, q *virtq.Queue, notify <-chan struct{}) error {
 	switch num {
 	case vsockRXQ:
-		h.wg.Add(2)
-		go func() {
-			defer h.wg.Done()
-			h.accept()
-		}()
+		if h.cfg.Backend != nil {
+			h.wg.Add(1)
+			go func() {
+				defer h.wg.Done()
+				h.accept()
+			}()
+		}
+		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
 			h.receive(q, notify)
@@ -179,10 +204,13 @@ func (h *vsockHandler) Close() error {
 	var err error
 	h.once.Do(func() {
 		close(h.stop)
+		h.cancel()
 		err = h.cfg.Backend.Close()
 		h.mu.Lock()
 		for _, c := range h.conns {
-			_ = c.conn.Close()
+			if c.conn != nil {
+				_ = c.conn.Close()
+			}
 		}
 		h.mu.Unlock()
 	})
@@ -200,7 +228,7 @@ func (h *vsockHandler) queueLocked(p vsockPacket) {
 }
 
 func (h *vsockHandler) reply(c *vsockConn, op uint16, flags uint32, data []byte) {
-	h.queueLocked(vsockPacket{srcPort: c.port, dstPort: h.cfg.Backend.Port, op: op,
+	h.queueLocked(vsockPacket{srcPort: c.port, dstPort: c.guestPort, op: op,
 		flags: flags, bufAlloc: vsockWindow, fwdCnt: c.forwarded, data: data})
 }
 
@@ -218,13 +246,18 @@ func (h *vsockHandler) accept() {
 			return
 		default:
 		}
+		if len(h.conns) >= 256 {
+			h.mu.Unlock()
+			_ = conn.Close()
+			continue
+		}
 		var port uint32
 		for i := 0; i < 1<<16; i++ {
 			h.nextPort++
 			if h.nextPort < 1024 {
 				h.nextPort = 1024
 			}
-			if h.conns[h.nextPort] == nil {
+			if h.conns[uint64(h.nextPort)<<32|uint64(h.cfg.Backend.Port)] == nil {
 				port = h.nextPort
 				break
 			}
@@ -234,12 +267,12 @@ func (h *vsockHandler) accept() {
 			_ = conn.Close()
 			continue
 		}
-		c := &vsockConn{conn: conn, port: port, wake: make(chan struct{}, 1),
+		c := &vsockConn{conn: conn, port: port, guestPort: h.cfg.Backend.Port, wake: make(chan struct{}, 1),
 			writes: make(chan []byte, vsockWindow/vsockChunk), writeStop: make(chan struct{}), done: make(chan struct{})}
-		h.conns[port] = c
+		h.conns[c.key()] = c
 		h.reply(c, vsockRequest, 0, nil)
-		h.mu.Unlock()
 		h.wg.Add(2)
+		h.mu.Unlock()
 		go func() { defer h.wg.Done(); h.readHost(c) }()
 		go func() { defer h.wg.Done(); h.writeHost(c) }()
 	}
@@ -247,13 +280,15 @@ func (h *vsockHandler) accept() {
 
 func (h *vsockHandler) remove(c *vsockConn, reset bool) {
 	h.mu.Lock()
-	if h.conns[c.port] == c {
-		delete(h.conns, c.port)
+	if h.conns[c.key()] == c {
+		delete(h.conns, c.key())
 		close(c.done)
 		if reset {
 			h.reply(c, vsockRST, 0, nil)
 		}
-		_ = c.conn.Close()
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
 		select {
 		case c.wake <- struct{}{}:
 		default:
@@ -267,16 +302,16 @@ func (h *vsockHandler) readHost(c *vsockConn) {
 	for {
 		h.mu.Lock()
 		credit := uint32(0)
-		if c.ready && !c.sendClosed && h.conns[c.port] == c {
+		if c.ready && !c.sendClosed && h.conns[c.key()] == c {
 			used := c.sent - c.peerFwd
 			if used < c.peerAlloc {
 				credit = c.peerAlloc - used
 			}
 		}
-		if credit == 0 && c.ready && !c.sendClosed && h.conns[c.port] == c {
+		if credit == 0 && c.ready && !c.sendClosed && h.conns[c.key()] == c {
 			h.reply(c, vsockCreditRequest, 0, nil)
 		}
-		done := h.conns[c.port] != c || c.sendClosed
+		done := h.conns[c.key()] != c || c.sendClosed
 		h.mu.Unlock()
 		if done {
 			return
@@ -297,7 +332,7 @@ func (h *vsockHandler) readHost(c *vsockConn) {
 		n, err := c.conn.Read(buf[:credit])
 		if n > 0 {
 			h.mu.Lock()
-			if h.conns[c.port] == c {
+			if h.conns[c.key()] == c {
 				c.sent += uint32(n)
 				h.reply(c, vsockRW, 0, append([]byte(nil), buf[:n]...))
 			}
@@ -305,7 +340,7 @@ func (h *vsockHandler) readHost(c *vsockConn) {
 		}
 		if err != nil {
 			h.mu.Lock()
-			if h.conns[c.port] == c {
+			if h.conns[c.key()] == c {
 				c.sendClosed = true
 				h.reply(c, vsockShutdown, vsockShutdownSend, nil)
 				if c.writeDrained {
@@ -336,7 +371,7 @@ func (h *vsockHandler) writeHost(c *vsockConn) {
 			_ = c.conn.CloseWrite()
 			h.mu.Lock()
 			c.writeDrained = true
-			done := c.sendClosed && h.conns[c.port] == c
+			done := c.sendClosed && h.conns[c.key()] == c
 			h.mu.Unlock()
 			if done {
 				h.remove(c, true)
@@ -356,7 +391,7 @@ func (h *vsockHandler) writeHostData(c *vsockConn, data []byte) bool {
 		return false
 	}
 	h.mu.Lock()
-	if h.conns[c.port] == c {
+	if h.conns[c.key()] == c {
 		c.forwarded += uint32(len(data))
 		h.reply(c, vsockCreditUpdate, 0, nil)
 	}
@@ -402,11 +437,34 @@ func (h *vsockHandler) transmit(q *virtq.Queue) error {
 }
 
 func (h *vsockHandler) handlePacket(p vsockPacket) {
-	if p.srcCID != h.cfg.GuestCID || p.dstCID != vsockCIDHost || p.srcPort != h.cfg.Backend.Port || p.dstPort < 1024 {
+	if p.srcCID != h.cfg.GuestCID || p.dstCID != vsockCIDHost || p.srcPort == 0 || p.dstPort == 0 {
 		return
 	}
 	h.mu.Lock()
-	c := h.conns[p.dstPort]
+	select {
+	case <-h.stop:
+		h.mu.Unlock()
+		return
+	default:
+	}
+	key := uint64(p.dstPort)<<32 | uint64(p.srcPort)
+	c := h.conns[key]
+	if c == nil && p.op == vsockRequest {
+		if path, ok := h.cfg.HostForwards[p.dstPort]; ok && len(h.conns) < 256 {
+			c = &vsockConn{port: p.dstPort, guestPort: p.srcPort, peerAlloc: p.bufAlloc,
+				peerFwd: p.fwdCnt, wake: make(chan struct{}, 1), writes: make(chan []byte, vsockWindow/vsockChunk),
+				writeStop: make(chan struct{}), done: make(chan struct{})}
+			// A new stream has not sent any data, so its forwarded count must be zero.
+			if p.fwdCnt == 0 {
+				h.conns[key] = c
+				h.wg.Add(1)
+				go func() { defer h.wg.Done(); h.connectGuest(c, path) }()
+				h.mu.Unlock()
+				return
+			}
+			c = nil
+		}
+	}
 	if c == nil {
 		if p.op != vsockRST {
 			h.queueLocked(vsockPacket{srcPort: p.dstPort, dstPort: p.srcPort, op: vsockRST})
@@ -417,6 +475,11 @@ func (h *vsockHandler) handlePacket(p vsockPacket) {
 	if p.op == vsockRST {
 		h.mu.Unlock()
 		h.remove(c, false)
+		return
+	}
+	if c.conn == nil {
+		h.mu.Unlock()
+		h.remove(c, true)
 		return
 	}
 	if p.op == vsockRequest || (!c.ready && p.op != vsockResponse) {
@@ -475,6 +538,30 @@ func (h *vsockHandler) handlePacket(p vsockPacket) {
 	default:
 	}
 	h.mu.Unlock()
+}
+
+func (h *vsockHandler) connectGuest(c *vsockConn, path string) {
+	ctx, cancel := context.WithTimeout(h.ctx, 2*time.Second)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		slog.Warn("vsock host forward", "port", c.port, "error", err)
+		h.remove(c, true)
+		return
+	}
+	h.mu.Lock()
+	if h.conns[c.key()] != c || h.ctx.Err() != nil {
+		h.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	c.conn = conn.(*net.UnixConn)
+	c.ready = true
+	h.reply(c, vsockResponse, 0, nil)
+	h.wg.Add(2)
+	h.mu.Unlock()
+	go func() { defer h.wg.Done(); h.readHost(c) }()
+	go func() { defer h.wg.Done(); h.writeHost(c) }()
 }
 
 func (h *vsockHandler) receive(q *virtq.Queue, notify <-chan struct{}) {

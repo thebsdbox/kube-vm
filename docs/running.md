@@ -144,6 +144,34 @@ enabled; changing the kernel command-line option cannot hot-plug hardware.
 The host and guest must use compatible builds of kube-vm and kube-vm-init.
 Live vsock devices do not support VM checkpoint or disk-backed pause.
 
+### Guest-initiated connections to host services
+
+Local mode can allow a guest to connect to a specific host Unix socket:
+
+```sh
+./bin/kube-vm --server=false --kernel ./bzImage --block file:/var/lib/kube-vm/app.img \
+  --vsock-connect 5500=/run/my-service/control.sock
+```
+
+Guest connections to **CID 2, port 5500** become raw streams to that exact Unix
+socket. Repeat `--vsock-connect PORT=/absolute/host.sock` for additional ports.
+Other host ports are refused; the guest cannot choose a host socket path.
+Each connection is bound to the configured guest CID (default `3`) and its
+source/destination port pair. Failed host connections reset the guest stream
+and log an error; outstanding dials are canceled on VM shutdown.
+
+These are trusted operator mappings: exposing a privileged host service gives
+the guest access to it. Use protected per-VM socket directories and an
+authenticated application protocol. There is a limit of 256 simultaneous
+streams per device. Mappings are local-mode only and are not accepted through
+the daemon, web UI or saved templates. They do not enable the separate
+`kube-vm-init` guest socket proxy, and the host socket need not exist until the
+guest connects.
+
+This is the transport used by the experimental standalone
+[OpenShell compute driver](../openshell-driver-kube-vm/README.md). Live vsock
+connections still cannot be checkpointed or paused to disk.
+
 ### Shared configuration catalog
 
 `kube-vmctl template list` and the web UI configuration library use the same

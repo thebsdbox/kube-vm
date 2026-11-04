@@ -15,6 +15,9 @@ a Unix-socket daemon, a CLI and an optional browser UI.
   privileged builder; optionally sign and download artifacts.
 - **Control and visibility:** use `kube-vmctl` or the authenticated web UI for
   launches, consoles, configurations, metrics and storage statistics.
+- **OpenShell integration (experimental):** a standalone
+  [OpenShell compute driver](openshell-driver-kube-vm/README.md) uses kube-vm
+  with the native OpenShell supervisor and guest sandbox runtime.
 
 ## Get started
 

@@ -46,6 +46,7 @@ type Options struct {
 	NetworkInterfaces []virtio.NetworkConfig
 	VSOCKCID          uint64
 	VSOCKPort         uint32
+	VSOCKForwards     []string
 	// VSOCKSocket is the host Unix socket path for connections to VSOCKPort.
 	VSOCKSocket string
 	ConsoleIn   io.Reader
@@ -71,6 +72,12 @@ func ValidateIOUringOptions(enabled bool, depth int) error {
 
 // Build creates a vmm.Config and optional network metadata from a normalized options set.
 func Build(opts Options) (vmm.Config, vmnet.Config, error) {
+	if _, err := ParseVSockForwards(opts.VSOCKForwards); err != nil {
+		return vmm.Config{}, vmnet.Config{}, err
+	}
+	if len(opts.VSOCKForwards) != 0 && (opts.Snapshot != nil || opts.SnapshotPath != "") {
+		return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: vsock host forwards cannot be restored from a snapshot")
+	}
 	if err := ValidateIOUringOptions(opts.IOUring, opts.IOUringQueueDepth); err != nil {
 		return vmm.Config{}, vmnet.Config{}, err
 	}
@@ -285,7 +292,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		cfg.SnapshotConfig.VhostNet = interfaces[0].Vhost
 	}
 
-	if opts.VSOCKPort != 0 {
+	if opts.VSOCKPort != 0 || len(opts.VSOCKForwards) != 0 {
 		cid := opts.VSOCKCID
 		if cid == 0 {
 			cid = 3
@@ -293,11 +300,19 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		if cid <= 2 {
 			return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: virtio-vsock guest CID must be > 2")
 		}
-		backend, err := virtio.OpenVSOCK(opts.VSOCKPort, opts.VSOCKSocket)
+		var backend *virtio.VSOCK
+		if opts.VSOCKPort != 0 {
+			backend, err = virtio.OpenVSOCK(opts.VSOCKPort, opts.VSOCKSocket)
+			if err != nil {
+				return vmm.Config{}, vmnet.Config{}, err
+			}
+		}
+		forwards, err := ParseVSockForwards(opts.VSOCKForwards)
 		if err != nil {
+			_ = backend.Close()
 			return vmm.Config{}, vmnet.Config{}, err
 		}
-		cfg.Devices = append(cfg.Devices, &virtio.VSockDevice{GuestCID: cid, Backend: backend})
+		cfg.Devices = append(cfg.Devices, &virtio.VSockDevice{GuestCID: cid, Backend: backend, HostForwards: forwards})
 	}
 
 	console := opts.ConsoleIn != nil && opts.ConsoleOut != nil

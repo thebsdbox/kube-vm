@@ -55,6 +55,7 @@ type Options struct {
 	VhostNet          bool
 	VSOCKCID          uint64
 	VSOCKPort         uint32
+	VSOCKForwards     []string
 	SocketPath        string
 	WebHost           string
 	WebPort           int
@@ -106,6 +107,12 @@ func generateVMSSHKeyPair() (string, string, error) {
 }
 
 func Run(ctx context.Context, opts Options) error {
+	if len(opts.VSOCKForwards) > 0 && opts.ServerMode {
+		return errors.New("vsock host forwards require local mode")
+	}
+	if _, err := vmconfig.ParseVSockForwards(opts.VSOCKForwards); err != nil {
+		return err
+	}
 	if err := vmconfig.ValidateIOUringOptions(opts.IOUring, opts.IOUringQueueDepth); err != nil {
 		return err
 	}
@@ -266,6 +273,7 @@ func runLocalVM(ctx context.Context, opts Options) error {
 		VhostNet:          opts.VhostNet,
 		VSOCKCID:          opts.VSOCKCID,
 		VSOCKPort:         opts.VSOCKPort,
+		VSOCKForwards:     opts.VSOCKForwards,
 		VSOCKSocket:       vmconfig.VSockSocketPath(opts.SocketPath, "standalone"),
 		ConsoleIn:         os.Stdin,
 		ConsoleOut:        os.Stdout,
