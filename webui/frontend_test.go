@@ -512,7 +512,7 @@ function addNICRow(nic) { nicRowsEl.children.push({querySelector: selector => {
 	const key = selector.match(/data-nic="([^"]+)"/)[1];
 	return key === 'tap' ? {value: nic.tap || '', dataset: {autoTap: 'false'}} : {value: nic.nat ? 'nat' : nic.vhost ? 'tap-vhost' : nic.tap ? 'tap' : 'none'};
 }}); }
-const fields = new Map([['vsock', {value: ''}], ['vsock-cid', {value: ''}]]);
+const fields = new Map([['vsock', {value: ''}], ['vsock-cid', {value: ''}], ['activity_timeout', {value: '0'}], ['activity_disk_timeout', {value: '0'}], ['wake_on_network', {value: 'true'}]]);
 const startFormEl = {elements: {namedItem: key => fields.get(key)}};
 const document = {getElementById: () => ({checked: false, value: ''})};
 function revealPanel() {}
@@ -526,6 +526,18 @@ class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepth
 let cfg = collectFormConfig();
 assert.equal(cfg.io_uring_block, false);
 assert.equal(cfg.io_uring_queue_depth, 32);
+assert.equal(cfg.activity_timeout, '0');
+fields.get('activity_timeout').value = '5m';
+fields.get('activity_disk_timeout').value = '15m';
+fields.get('wake_on_network').value = 'false';
+cfg = collectFormConfig();
+assert.equal(cfg.activity_timeout, '5m');
+assert.equal(cfg.activity_disk_timeout, '15m');
+assert.equal(cfg.wake_on_network, false);
+applyFormConfig(JSON.parse(JSON.stringify(cfg)));
+assert.equal(fields.get('activity_timeout').value, '5m');
+assert.equal(fields.get('activity_disk_timeout').value, '15m');
+assert.equal(fields.get('wake_on_network').value, 'false');
 assert.equal(configSummary(cfg).includes('io_uring'), false);
 ioUringEl.checked = true; ioUringDepthEl.value = '64';
 cfg = collectFormConfig();
@@ -571,6 +583,9 @@ assert.equal(ioUringEl.checked, false);
 assert.equal(ioUringDepthEl.value, '32');
 assert.equal(collectFormConfig().io_uring_block, false);
 assert.equal(collectFormConfig().vsock, '');
+assert.equal(collectFormConfig().activity_timeout, '0');
+assert.equal(collectFormConfig().activity_disk_timeout, '0');
+assert.equal(collectFormConfig().wake_on_network, true);
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(script)
@@ -906,6 +921,12 @@ async function openConsole() { consoleCalls++; }
 async function closeConsole() { consoleSessionUID = ''; }
 const pauseCalls = [];
 const lifecycleCalls = [];
+const activityCalls = [];
+let activityPrompt = '5m', activityRefreshes = 0;
+function prompt(message) { return message.startsWith('Total idle') ? '15m' : activityPrompt; }
+function confirm() { return true; }
+async function api(url, options) { activityCalls.push([url, JSON.parse(options.body)]); return {ok: true}; }
+async function refresh() { activityRefreshes++; }
 async function pauseVM(...args) { pauseCalls.push(args); }
 async function resumeVM(uid) { lifecycleCalls.push(['resume', uid]); }
 async function saveVM(uid) { lifecycleCalls.push(['save', uid]); }
@@ -943,8 +964,8 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.equal(tree.children[0].children[0].children[0].textContent, vm.uid);
 	assert.ok(!text(card).includes('CPU seconds')); // Detailed metrics stay out of cards.
 	let buttons = rows.querySelectorAll('button');
-	assert.deepEqual(buttons.map(button => button.getAttribute('data-action')), ['console', 'statistics', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop']);
-	for (const state of ['running', 'paused', 'stopped', 'unknown']) {
+	assert.deepEqual(buttons.map(button => button.getAttribute('data-action')), ['console', 'statistics', 'activity-timeout', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop']);
+	for (const state of ['running', 'idle', 'paused', 'stopped', 'unknown']) {
 		const stateCard = createVMCard({...vm, state});
 		const badge = stateCard.children[0].children[1];
 		assert.equal(badge.textContent, state);
@@ -971,6 +992,13 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	const clickPause = async action => {
 		await rows.querySelectorAll('button').find(el => el.getAttribute('data-action') === action).events.click();
 	};
+	await clickPause('activity-timeout');
+	assert.deepEqual(activityCalls.pop(), ['/api/v1/vms/activity-timeout', {uid: vm.uid, activity_timeout: '5m', activity_disk_timeout: '15m', wake_on_network: true}]);
+	assert.equal(activityRefreshes, 1);
+	activityPrompt = null;
+	await clickPause('activity-timeout');
+	assert.equal(activityCalls.length, 0);
+	assert.equal(activityRefreshes, 1);
 	assert.equal(findWake().checked, false);
 	assert.match(text(rows), /Wake on network activity \(optional\)/);
 	await clickPause('pause');
@@ -1047,7 +1075,7 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	assert.match(text(document.getElementById('vm-statistics')), /Storage activity/);
 	showRows([]);
 	assert.equal(expandedVMs.size, 0);
-	for (const state of ['running', 'paused', 'stopped', 'unknown']) {
+	for (const state of ['running', 'idle', 'paused', 'stopped', 'unknown']) {
 		showRows([{...vm, state}]);
 		const link = tree.children[0].children[0];
 		assert.equal(link.children[1].textContent, state);
@@ -1087,7 +1115,7 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	]);
 	const directActions = rows.children[0].children.find(child => child.className === 'actions');
 	assert.deepEqual(directActions.children.map(button => button.getAttribute('data-action')),
-		['console', 'statistics', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop', 'refresh']);
+		['console', 'statistics', 'activity-timeout', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop', 'refresh']);
 	findWake().checked = true; findWake().events.change();
 	await clickPause('pause');
 	assert.deepEqual(pauseCalls.pop(), ['paused-machine', false, true]);

@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -150,6 +149,43 @@ func TestPauseDefaultsRetainResidentRAMAndDoNotWake(t *testing.T) {
 	}
 	if err := m.Resume(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSpillPausedRAMUpgradeAndNetworkWake(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	m := ramTestVM(t)
+	ramPattern(m.mem, 9)
+	want := bytes.Clone(m.mem)
+	startRAMWake(m)
+	if err := m.Pause(PauseOptions{WakeOnNetwork: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m.ramFile != nil {
+		t.Fatal("first pause spilled RAM")
+	}
+	if paused, err := m.SpillPausedRAM(); err != nil || !paused {
+		t.Fatalf("disk upgrade=%v err=%v", paused, err)
+	}
+	if m.ramFile == nil || !m.wakeEnabled {
+		t.Fatal("upgrade did not spill RAM or retain network wake")
+	}
+	assertRAMNonresident(t, m.mem)
+	m.networkActivity()()
+	deadline := time.Now().Add(time.Second)
+	for m.IsPaused() {
+		if time.Now().After(deadline) {
+			t.Fatal("disk-backed VM did not wake on network")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	m.snapshotMu.Lock()
+	if m.ramFile != nil || !bytes.Equal(want, m.mem) {
+		t.Error("network wake did not restore exact RAM")
+	}
+	m.snapshotMu.Unlock()
+	if paused, err := m.SpillPausedRAM(); err != nil || paused || m.IsPaused() {
+		t.Fatalf("stale disk timer re-paused a resumed VM: paused=%v err=%v", paused, err)
 	}
 }
 
@@ -643,7 +679,7 @@ func TestPausedRAMCloseSignalsShutdownBeforeWakingCPU(t *testing.T) {
 	}
 }
 
-func TestPausedRAMRejectsActualVSockBeforeChangingState(t *testing.T) {
+func TestPausedRAMSupportsActualVSock(t *testing.T) {
 	m := ramTestVM(t)
 	backend, err := virtio.OpenVSOCK(1024, filepath.Join(t.TempDir(), "vm.sock"))
 	if err != nil {
@@ -658,21 +694,25 @@ func TestPausedRAMRejectsActualVSockBeforeChangingState(t *testing.T) {
 	}
 	ramPattern(m.mem, 10)
 	want := bytes.Clone(m.mem)
-	// No SnapshotConfig metadata: admission must inspect installed devices.
+	// Exercise the installed device even without snapshot metadata.
 	if m.snapshotConfig.VSOCKPort != 0 {
 		t.Fatal("test unexpectedly configured VSock snapshot metadata")
 	}
-	if err := m.Pause(PauseOptions{ToDisk: true}); err == nil || !strings.Contains(err.Error(), "VSock") {
-		t.Fatalf("Pause did not reject actual VSock device: %v", err)
+	if err := m.Pause(PauseOptions{ToDisk: true}); err != nil {
+		t.Fatalf("VSock disk pause rejected: %v", err)
 	}
-	if m.paused || m.wakeEnabled || m.wakeArmed.Load() || m.ramFile != nil || m.ramRelease != nil || !bytes.Equal(want, m.mem) {
-		t.Fatal("rejected VSock pause changed VM state or RAM")
+	if !m.paused || m.ramFile == nil || m.ramRelease == nil {
+		t.Fatal("VSock pause did not spill RAM and retain the I/O gate")
 	}
+	assertRAMNonresident(t, m.mem)
 	if err := m.Pause(); err != nil {
 		t.Fatalf("ordinary pause rejected VSock: %v", err)
 	}
 	if err := m.Resume(); err != nil {
 		t.Fatal(err)
+	}
+	if !bytes.Equal(want, m.mem) {
+		t.Fatal("VSock resume did not restore exact RAM")
 	}
 	release := m.mmio.Quiesce()
 	release()

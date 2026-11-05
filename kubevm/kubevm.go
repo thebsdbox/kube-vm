@@ -212,6 +212,8 @@ func Run(ctx context.Context, opts Options) error {
 				Pause:               server.Pause,
 				PauseWithOptions:    server.PauseWithOptions,
 				Resume:              server.Resume,
+				SetActivityTimeout:  server.SetActivityTimeout,
+				SetActivityOptions:  server.SetActivityOptions,
 				Save:                server.Save,
 				Restore:             server.Restore,
 				CheckVM:             server.Connect,
@@ -229,7 +231,7 @@ func Run(ctx context.Context, opts Options) error {
 					if err != nil {
 						return "", err
 					}
-					if !vm.NAT || vm.NATGuestIP == "" || vm.State != "running" {
+					if !vm.NAT || vm.NATGuestIP == "" || (vm.State != "running" && vm.State != "idle") {
 						return "", fmt.Errorf("VM %q needs a running NAT guest address for browser port access", uid)
 					}
 					return vm.NATGuestIP, nil
@@ -343,8 +345,12 @@ func (s *vmServer) Status(uid string) string {
 			switch vm.Status() {
 			case "running":
 				return "running"
+			case "idle":
+				state = "idle"
 			case "paused":
-				state = "paused"
+				if state == "stopped" {
+					state = "paused"
+				}
 			}
 		}
 		return state
@@ -490,6 +496,10 @@ func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
 }
 
 func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
+	activityOptions, err := control.ParseActivityOptions(payload)
+	if err != nil {
+		return "", err
+	}
 	interfaces, err := networkInterfaces(payload)
 	if err != nil {
 		return "", err
@@ -614,27 +624,30 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		}
 	}()
 	vmc := &vmController{
-		ctx:            vmCtx,
-		cancel:         cancel,
-		consoleSession: consoleSession,
-		uid:            uid,
-		runDone:        make(chan struct{}),
-		startedAt:      time.Now(),
-		memMiB:         asInt(payload, "mem", 1024),
-		numCPU:         asInt(payload, "cpu", 1),
-		firmware:       asString(payload, "firmware", ""),
-		kernel:         asString(payload, "kernel", "bzImage"),
-		initrd:         asString(payload, "initrd", ""),
-		iso:            asString(payload, "iso", ""),
-		cmdline:        asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
-		serialConsole:  asBool(payload, "serial_console", false),
-		tap:            asString(payload, "tap", ""),
-		nat:            asBool(payload, "nat", false),
-		vhost:          asBool(payload, "vhost", false),
-		block:          asStringSlice(payload, "block"),
-		sshPrivateKey:  privateKeyPEM,
-		sshPublicKey:   publicKeyPEM,
-		sshUser:        sshUser,
+		ctx:                   vmCtx,
+		cancel:                cancel,
+		consoleSession:        consoleSession,
+		uid:                   uid,
+		runDone:               make(chan struct{}),
+		startedAt:             time.Now(),
+		memMiB:                asInt(payload, "mem", 1024),
+		numCPU:                asInt(payload, "cpu", 1),
+		firmware:              asString(payload, "firmware", ""),
+		kernel:                asString(payload, "kernel", "bzImage"),
+		initrd:                asString(payload, "initrd", ""),
+		iso:                   asString(payload, "iso", ""),
+		cmdline:               asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
+		serialConsole:         asBool(payload, "serial_console", false),
+		tap:                   asString(payload, "tap", ""),
+		nat:                   asBool(payload, "nat", false),
+		vhost:                 asBool(payload, "vhost", false),
+		block:                 asStringSlice(payload, "block"),
+		sshPrivateKey:         privateKeyPEM,
+		sshPublicKey:          publicKeyPEM,
+		sshUser:               sshUser,
+		activityTimeout:       activityOptions.Timeout,
+		activityDiskTimeout:   activityOptions.DiskTimeout,
+		activityWakeOnNetwork: activityOptions.WakeOnNetwork,
 	}
 	consoleSession.SetOnClose(func() {
 		logVM(uid, "console", "session closed; requesting shutdown")
@@ -792,6 +805,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}()
 
 	started = true
+	go vmc.monitorActivity(vmCtx)
 	return uid, nil
 }
 
@@ -813,9 +827,16 @@ func (s *vmServer) PauseWithOptions(uid string, options control.PauseOptions) er
 	s.mu.Lock()
 	vm, ok := s.vms[uid]
 	s.mu.Unlock()
-	if !ok || vm == nil || vm.vm == nil {
+	if !ok || vm == nil {
 		return errors.New("vm: instance is not running")
 	}
+	vm.mu.Lock()
+	defer vm.mu.Unlock()
+	if vm.vm == nil || vm.shuttingDown {
+		return errors.New("vm: instance is not running")
+	}
+	vm.activity = activityTracker{}
+	vm.autoPausedSince = time.Time{}
 	return vm.vm.Pause(vmm.PauseOptions{ToDisk: options.ToDisk, WakeOnNetwork: options.WakeOnNetwork})
 }
 
@@ -823,9 +844,16 @@ func (s *vmServer) Resume(uid string) error {
 	s.mu.Lock()
 	vm, ok := s.vms[uid]
 	s.mu.Unlock()
-	if !ok || vm == nil || vm.vm == nil {
+	if !ok || vm == nil {
 		return errors.New("vm: instance is not running")
 	}
+	vm.mu.Lock()
+	defer vm.mu.Unlock()
+	if vm.vm == nil || vm.shuttingDown {
+		return errors.New("vm: instance is not running")
+	}
+	vm.activity = activityTracker{}
+	vm.autoPausedSince = time.Time{}
 	return vm.vm.Resume()
 }
 
@@ -879,7 +907,12 @@ func (s *vmServer) Restore(uid, path string) error {
 			return errors.New("timed out waiting for old VM cleanup; checkpoint is unchanged")
 		}
 	}
-	_, err = s.Start(uid, map[string]any{"snapshot": path})
+	vm.mu.Lock()
+	timeout := vm.activityTimeout
+	diskTimeout, wake := vm.activityDiskTimeout, vm.activityWakeOnNetwork
+	vm.mu.Unlock()
+	_, err = s.Start(uid, map[string]any{"snapshot": path, "activity_timeout": timeout.String(),
+		"activity_disk_timeout": diskTimeout.String(), "wake_on_network": wake})
 	return err
 }
 
@@ -959,81 +992,91 @@ func waitForConsoleSocket(ctx context.Context, socketPath string, errC <-chan er
 // readURL reads body from a file path or URL.
 // It supports file, http, and https schemes.
 type vmController struct {
-	closeDisks        func()
-	switchSocket      string
-	switchPorts       []string
-	switchMu          sync.Mutex
-	mu                sync.Mutex
-	ctx               context.Context
-	cancel            context.CancelFunc
-	uid               string
-	startedAt         time.Time
-	stoppedAt         time.Time
-	memMiB            int
-	numCPU            int
-	firmware          string
-	kernel            string
-	initrd            string
-	iso               string
-	cmdline           string
-	tap               string
-	nat               bool
-	vhost             bool
-	vsockCID          uint64
-	vsockPort         uint32
-	serialConsole     bool
-	natSubnet         string
-	natGateway        string
-	natGuestIP        string
-	sshPrivateKey     string
-	sshPublicKey      string
-	sshUser           string
-	nics              []vmnet.NICStatsSource
-	networkInterfaces []control.VMNetworkInterface
-	storage           []*virtio.BlockMetrics
-	block             []string
-	lastError         string
-	hostCPUSec        float64
-	hostCPUPercent    float64
-	lastCPUAt         time.Time
-	lastCPUSec        float64
-	consoleSession    *control.ConsoleSession
-	vm                *vmm.VM
-	shuttingDown      bool
-	runDone           chan struct{}
+	activityTimeout       time.Duration
+	activityDiskTimeout   time.Duration
+	activityWakeOnNetwork bool
+	autoPausedSince       time.Time
+	activityDiskAttempted bool
+	activity              activityTracker
+	activityError         string
+	closeDisks            func()
+	switchSocket          string
+	switchPorts           []string
+	switchMu              sync.Mutex
+	mu                    sync.Mutex
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	uid                   string
+	startedAt             time.Time
+	stoppedAt             time.Time
+	memMiB                int
+	numCPU                int
+	firmware              string
+	kernel                string
+	initrd                string
+	iso                   string
+	cmdline               string
+	tap                   string
+	nat                   bool
+	vhost                 bool
+	vsockCID              uint64
+	vsockPort             uint32
+	serialConsole         bool
+	natSubnet             string
+	natGateway            string
+	natGuestIP            string
+	sshPrivateKey         string
+	sshPublicKey          string
+	sshUser               string
+	nics                  []vmnet.NICStatsSource
+	networkInterfaces     []control.VMNetworkInterface
+	storage               []*virtio.BlockMetrics
+	block                 []string
+	lastError             string
+	hostCPUSec            float64
+	hostCPUPercent        float64
+	lastCPUAt             time.Time
+	lastCPUSec            float64
+	consoleSession        *control.ConsoleSession
+	vm                    *vmm.VM
+	shuttingDown          bool
+	runDone               chan struct{}
 }
 
 type vmStats struct {
-	UID               string                       `json:"uid"`
-	State             string                       `json:"state"`
-	StartedAt         string                       `json:"started_at,omitempty"`
-	UptimeSec         int64                        `json:"uptime_sec,omitempty"`
-	MemMiB            int                          `json:"mem_mib,omitempty"`
-	NumCPU            int                          `json:"num_cpu,omitempty"`
-	Firmware          string                       `json:"firmware,omitempty"`
-	Kernel            string                       `json:"kernel,omitempty"`
-	Initrd            string                       `json:"initrd,omitempty"`
-	ISO               string                       `json:"iso,omitempty"`
-	Cmdline           string                       `json:"cmdline,omitempty"`
-	Tap               string                       `json:"tap,omitempty"`
-	NAT               bool                         `json:"nat,omitempty"`
-	VhostNet          bool                         `json:"vhost_net,omitempty"`
-	VSOCKCID          uint64                       `json:"vsock_cid,omitempty"`
-	VSOCKPort         uint32                       `json:"vsock_port,omitempty"`
-	NATSubnet         string                       `json:"nat_subnet,omitempty"`
-	NATGateway        string                       `json:"nat_gateway,omitempty"`
-	NATGuestIP        string                       `json:"nat_guest_ip,omitempty"`
-	SSHPrivateKey     string                       `json:"ssh_private_key,omitempty"`
-	SSHPublicKey      string                       `json:"ssh_public_key,omitempty"`
-	SSHUser           string                       `json:"ssh_user,omitempty"`
-	NICs              []nicStats                   `json:"nics,omitempty"`
-	NetworkInterfaces []control.VMNetworkInterface `json:"network_interfaces,omitempty"`
-	Block             []string                     `json:"block,omitempty"`
-	Storage           []virtio.BlockStats          `json:"storage,omitempty"`
-	HostMemBytes      uint64                       `json:"host_mem_bytes,omitempty"`
-	HostCPUSec        float64                      `json:"host_cpu_sec,omitempty"`
-	HostCPUPct        float64                      `json:"host_cpu_pct,omitempty"`
-	LastError         string                       `json:"last_error,omitempty"`
+	ActivityTimeout     string                       `json:"activity_timeout"`
+	ActivityDiskTimeout string                       `json:"activity_disk_timeout"`
+	WakeOnNetwork       bool                         `json:"wake_on_network"`
+	UID                 string                       `json:"uid"`
+	State               string                       `json:"state"`
+	StartedAt           string                       `json:"started_at,omitempty"`
+	UptimeSec           int64                        `json:"uptime_sec,omitempty"`
+	MemMiB              int                          `json:"mem_mib,omitempty"`
+	NumCPU              int                          `json:"num_cpu,omitempty"`
+	Firmware            string                       `json:"firmware,omitempty"`
+	Kernel              string                       `json:"kernel,omitempty"`
+	Initrd              string                       `json:"initrd,omitempty"`
+	ISO                 string                       `json:"iso,omitempty"`
+	Cmdline             string                       `json:"cmdline,omitempty"`
+	Tap                 string                       `json:"tap,omitempty"`
+	NAT                 bool                         `json:"nat,omitempty"`
+	VhostNet            bool                         `json:"vhost_net,omitempty"`
+	VSOCKCID            uint64                       `json:"vsock_cid,omitempty"`
+	VSOCKPort           uint32                       `json:"vsock_port,omitempty"`
+	NATSubnet           string                       `json:"nat_subnet,omitempty"`
+	NATGateway          string                       `json:"nat_gateway,omitempty"`
+	NATGuestIP          string                       `json:"nat_guest_ip,omitempty"`
+	SSHPrivateKey       string                       `json:"ssh_private_key,omitempty"`
+	SSHPublicKey        string                       `json:"ssh_public_key,omitempty"`
+	SSHUser             string                       `json:"ssh_user,omitempty"`
+	NICs                []nicStats                   `json:"nics,omitempty"`
+	NetworkInterfaces   []control.VMNetworkInterface `json:"network_interfaces,omitempty"`
+	Block               []string                     `json:"block,omitempty"`
+	Storage             []virtio.BlockStats          `json:"storage,omitempty"`
+	HostMemBytes        uint64                       `json:"host_mem_bytes,omitempty"`
+	HostCPUSec          float64                      `json:"host_cpu_sec,omitempty"`
+	HostCPUPct          float64                      `json:"host_cpu_pct,omitempty"`
+	LastError           string                       `json:"last_error,omitempty"`
 }
 
 type nicStats struct {
@@ -1065,34 +1108,37 @@ type daemonStats struct {
 
 func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 	out := control.VMDetails{
-		UID:               snap.UID,
-		State:             snap.State,
-		StartedAt:         snap.StartedAt,
-		UptimeSec:         snap.UptimeSec,
-		MemMiB:            snap.MemMiB,
-		NumCPU:            snap.NumCPU,
-		Firmware:          snap.Firmware,
-		Kernel:            snap.Kernel,
-		Initrd:            snap.Initrd,
-		ISO:               snap.ISO,
-		Cmdline:           snap.Cmdline,
-		Tap:               snap.Tap,
-		NAT:               snap.NAT,
-		VhostNet:          snap.VhostNet,
-		VSOCKCID:          snap.VSOCKCID,
-		VSOCKPort:         snap.VSOCKPort,
-		NATSubnet:         snap.NATSubnet,
-		NATGateway:        snap.NATGateway,
-		NATGuestIP:        snap.NATGuestIP,
-		SSHPrivateKey:     snap.SSHPrivateKey,
-		SSHPublicKey:      snap.SSHPublicKey,
-		SSHUser:           snap.SSHUser,
-		HostMemBytes:      snap.HostMemBytes,
-		HostCPUSec:        snap.HostCPUSec,
-		HostCPUPct:        snap.HostCPUPct,
-		LastError:         snap.LastError,
-		NetworkInterfaces: append([]control.VMNetworkInterface(nil), snap.NetworkInterfaces...),
-		Storage:           append([]virtio.BlockStats(nil), snap.Storage...),
+		ActivityTimeout:     snap.ActivityTimeout,
+		ActivityDiskTimeout: snap.ActivityDiskTimeout,
+		WakeOnNetwork:       snap.WakeOnNetwork,
+		UID:                 snap.UID,
+		State:               snap.State,
+		StartedAt:           snap.StartedAt,
+		UptimeSec:           snap.UptimeSec,
+		MemMiB:              snap.MemMiB,
+		NumCPU:              snap.NumCPU,
+		Firmware:            snap.Firmware,
+		Kernel:              snap.Kernel,
+		Initrd:              snap.Initrd,
+		ISO:                 snap.ISO,
+		Cmdline:             snap.Cmdline,
+		Tap:                 snap.Tap,
+		NAT:                 snap.NAT,
+		VhostNet:            snap.VhostNet,
+		VSOCKCID:            snap.VSOCKCID,
+		VSOCKPort:           snap.VSOCKPort,
+		NATSubnet:           snap.NATSubnet,
+		NATGateway:          snap.NATGateway,
+		NATGuestIP:          snap.NATGuestIP,
+		SSHPrivateKey:       snap.SSHPrivateKey,
+		SSHPublicKey:        snap.SSHPublicKey,
+		SSHUser:             snap.SSHUser,
+		HostMemBytes:        snap.HostMemBytes,
+		HostCPUSec:          snap.HostCPUSec,
+		HostCPUPct:          snap.HostCPUPct,
+		LastError:           snap.LastError,
+		NetworkInterfaces:   append([]control.VMNetworkInterface(nil), snap.NetworkInterfaces...),
+		Storage:             append([]virtio.BlockStats(nil), snap.Storage...),
 	}
 	if len(snap.Block) > 0 {
 		out.Block = append([]string(nil), snap.Block...)
@@ -1125,6 +1171,9 @@ func (c *vmController) stateLocked() string {
 	}
 	if c.vm.IsPaused() {
 		return "paused"
+	}
+	if !c.activity.idleSince.IsZero() {
+		return "idle"
 	}
 	return "running"
 }
@@ -1286,31 +1335,34 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 	c.updateHostCPULocked(now)
 
 	out := vmStats{
-		UID:               c.uid,
-		State:             c.stateLocked(),
-		MemMiB:            c.memMiB,
-		NumCPU:            c.numCPU,
-		Firmware:          c.firmware,
-		Kernel:            c.kernel,
-		Initrd:            c.initrd,
-		ISO:               c.iso,
-		Cmdline:           c.cmdline,
-		Tap:               c.tap,
-		NAT:               c.nat,
-		VhostNet:          c.vhost,
-		VSOCKCID:          c.vsockCID,
-		VSOCKPort:         c.vsockPort,
-		NATSubnet:         c.natSubnet,
-		NATGateway:        c.natGateway,
-		NATGuestIP:        c.natGuestIP,
-		SSHPrivateKey:     c.sshPrivateKey,
-		SSHPublicKey:      c.sshPublicKey,
-		SSHUser:           c.sshUser,
-		HostMemBytes:      uint64(c.memMiB) << 20,
-		HostCPUSec:        c.hostCPUSec,
-		HostCPUPct:        c.hostCPUPercent,
-		LastError:         c.lastError,
-		NetworkInterfaces: append([]control.VMNetworkInterface(nil), c.networkInterfaces...),
+		ActivityTimeout:     c.activityTimeout.String(),
+		ActivityDiskTimeout: c.activityDiskTimeout.String(),
+		WakeOnNetwork:       c.activityWakeOnNetwork,
+		UID:                 c.uid,
+		State:               c.stateLocked(),
+		MemMiB:              c.memMiB,
+		NumCPU:              c.numCPU,
+		Firmware:            c.firmware,
+		Kernel:              c.kernel,
+		Initrd:              c.initrd,
+		ISO:                 c.iso,
+		Cmdline:             c.cmdline,
+		Tap:                 c.tap,
+		NAT:                 c.nat,
+		VhostNet:            c.vhost,
+		VSOCKCID:            c.vsockCID,
+		VSOCKPort:           c.vsockPort,
+		NATSubnet:           c.natSubnet,
+		NATGateway:          c.natGateway,
+		NATGuestIP:          c.natGuestIP,
+		SSHPrivateKey:       c.sshPrivateKey,
+		SSHPublicKey:        c.sshPublicKey,
+		SSHUser:             c.sshUser,
+		HostMemBytes:        uint64(c.memMiB) << 20,
+		HostCPUSec:          c.hostCPUSec,
+		HostCPUPct:          c.hostCPUPercent,
+		LastError:           c.lastError,
+		NetworkInterfaces:   append([]control.VMNetworkInterface(nil), c.networkInterfaces...),
 	}
 	if c.vm == nil {
 		out.HostMemBytes = 0
@@ -1583,6 +1635,9 @@ func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error)
 	}
 	if _, exists := payload["ssh_access"]; exists {
 		return nil, errors.New("SSH provisioning cannot be saved")
+	}
+	if _, err := control.ParseActivityOptions(payload); err != nil {
+		return nil, err
 	}
 	id := strings.TrimSpace(asString(item, "id", ""))
 	if id == "global-default" {

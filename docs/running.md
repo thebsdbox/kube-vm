@@ -142,7 +142,11 @@ port values fail at launch.
 vsock device. A running VM without the device must be restarted with vsock
 enabled; changing the kernel command-line option cannot hot-plug hardware.
 The host and guest must use compatible builds of kube-vm and kube-vm-init.
-Live vsock devices do not support VM checkpoint or disk-backed pause.
+Live vsock devices support disk-backed pause, preserving their host-side streams
+and buffering data until guest RAM is restored. Peers can time out during a
+long pause. VSock traffic alone does not wake the VM; use manual resume or
+enabled TAP/NAT network wake. Portable VM checkpoints still do not support
+live vsock devices.
 
 ### Guest-initiated connections to host services
 
@@ -170,7 +174,7 @@ guest connects.
 
 This is the transport used by the experimental standalone
 [OpenShell compute driver](../openshell-driver-kube-vm/README.md). Live vsock
-connections still cannot be checkpointed or paused to disk.
+connections support disk-backed pause but still cannot be checkpointed.
 
 ### Shared configuration catalog
 

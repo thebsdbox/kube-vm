@@ -54,6 +54,8 @@ public interface. The generated self-signed certificate covers localhost only.</
 <ul>
 <li>start/stop VM</li>
 <li>list VM state</li>
+<li>show <code>idle</code> state and configure an activity timeout at launch or
+from a VM's <strong>Activity timeout</strong> button for automatic pausing</li>
 <li>configure a copy-on-write base image and overlay file from the Start VM form</li>
 <li>daemon stats</li>
 <li>per-VM host metrics (<code>host_cpu_pct</code>, <code>host_cpu_sec</code>, <code>host_mem_bytes</code>)</li>
@@ -71,8 +73,19 @@ history; use the query parameter only when required by a legacy client.</p>
 <h2 id="web-api-current">Web API (Current)</h2>
 <ul>
 <li><code>GET /api/v1/vms</code></li>
-<li><code>POST /api/v1/vms/start</code></li>
+<li><code>POST /api/v1/vms/start</code> accepts optional
+<code>"activity_timeout":"5m"</code>; <code>"0"</code> (the default) disables
+automatic pause. See <a href="howto-lifecycle.html#idle-state-and-automatic-pause">Idle state and automatic pause</a>.</li>
 <li><code>POST /api/v1/vms/stop?uid=&lt;uid&gt;</code></li>
+<li><code>POST /api/v1/vms/activity-timeout</code> accepts
+<code>{"uid":"guest","activity_timeout":"5m","activity_disk_timeout":"15m","wake_on_network":true}</code> to replace the live policy,
+or <code>"activity_timeout":"0"</code> to disable it.
+<code>GET /api/v1/vms</code> includes each VM's <code>activity_timeout</code>,
+<code>activity_disk_timeout</code>, and <code>wake_on_network</code>, and may
+report <code>state:"idle"</code>. Both timers measure total idle duration; the
+disk timer must be zero or greater than a nonzero pause timer. Omitted disk
+timeout and wake fields default to zero and true. Launch payloads accept the
+same three settings.</li>
 <li><code>GET /api/v1/stats</code></li>
 <li><code>POST /api/v1/console/open?uid=&lt;uid&gt;</code></li>
 <li><code>GET /api/v1/console/poll?id=&lt;session_id&gt;</code></li>

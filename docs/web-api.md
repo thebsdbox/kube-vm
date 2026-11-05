@@ -27,7 +27,7 @@ http://127.0.0.1:9090
 Web features:
 
 - dark dashboard by default (switch to light mode with the appearance control); the sidebar links to instances, utilization, console, guest web port, configurations, and connection settings
-- expand **Workspace** → **Instances** for a live tree of VMs and their running, paused, or stopped status. Selecting a VM opens its own workspace with compact vCPU, memory, and uptime details, always-visible lifecycle controls, read-only configuration, a terminal targeted to that VM, and VM-only statistics/history sources. Use **Open Console** to connect; switching VMs disconnects the previous terminal. **Back to all instances** returns to the fleet overview. **New instance** is also under **Workspace**.
+- expand **Workspace** → **Instances** for a live tree of VMs and their running, idle, paused, or stopped status. Selecting a VM opens its own workspace with compact vCPU, memory, and uptime details, always-visible lifecycle controls, read-only configuration, a terminal targeted to that VM, and VM-only statistics/history sources. Use **Open Console** to connect; switching VMs disconnects the previous terminal. **Back to all instances** returns to the fleet overview. **New instance** is also under **Workspace**.
 - utilization history graphs use live samples collected in the browser every five seconds; choose a source, metric, and time window under **Statistics** → **Show History** (history is cleared on reload)
 - start/stop VM
 - **Workspace → Automation** edits and stores ordered template-based node groups, executes SSH provisioning, captures outputs for later groups, imports/exports JSON, and monitors/cancels runs. See [Reusable workspace automations](provisioning.md#reusable-workspace-automations).
@@ -53,10 +53,21 @@ history; use the query parameter only when required by a legacy client.
 
 - `GET /api/v1/vms`
 - `POST /api/v1/vms/start`
+  - Optional `"activity_timeout":"5m"` automatically pauses continuously idle
+    VMs; `"0"` (the default) disables automatic pause. See [Idle state and
+    automatic pause](lifecycle.md#idle-state-and-automatic-pause).
   - Opt a TAP NIC into pre-run switch registration with
     `{"nics":[{"tap":"tap0","mac":"02:00:00:00:00:01","switch":true}]}`.
     Requires a configured switch socket and VM web token.
 - `POST /api/v1/vms/stop?uid=<uid>`
+- `POST /api/v1/vms/activity-timeout` accepts
+  `{"uid":"guest","activity_timeout":"5m","activity_disk_timeout":"15m","wake_on_network":true}` to replace the live idle policy, or
+  `"activity_timeout":"0"` to disable it. `GET /api/v1/vms` includes each VM's
+  `activity_timeout` and `activity_disk_timeout` duration strings,
+  `wake_on_network` boolean, and may report `state:"idle"`. Both timers measure
+  total idle duration; the disk timer must be `0` or greater than a nonzero
+  pause timer. Omitted disk timeout and wake fields default to `0` and `true`.
+  Launch payloads accept the same three settings.
 - `GET /api/v1/stats`
 - `GET /api/v1/automations` returns `{"ok":true,"automations":[...],"runs":[...]}` (including definition snapshots, node states, outputs and captured variables).
 - `POST /api/v1/automations` creates/updates a definition. Omit `id` to create; supply its saved `id` to update. The request is a JSON object with `name` and ordered `steps`.

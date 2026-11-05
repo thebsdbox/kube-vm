@@ -53,29 +53,32 @@ type sshInvocation struct {
 }
 
 var (
-	socketPath    string
-	builderSocket string
-	uid           string
-	detach        bool
-	firmware      string
-	kernel        string
-	initrd        string
-	iso           string
-	cmdline       string
-	serialConsole bool
-	memSize       int
-	numCPU        int
-	snapshot      string
-	tapName       string
-	macAddress    string
-	switchEnabled bool
-	baseDisk      string
-	natMode       bool
-	vhostNet      bool
-	vsockPort     uint32
-	vsockCID      uint64
-	blkdev        flagStrings
-	cowblk        flagStrings
+	socketPath            string
+	builderSocket         string
+	uid                   string
+	detach                bool
+	firmware              string
+	kernel                string
+	initrd                string
+	iso                   string
+	cmdline               string
+	serialConsole         bool
+	memSize               int
+	numCPU                int
+	snapshot              string
+	tapName               string
+	macAddress            string
+	switchEnabled         bool
+	baseDisk              string
+	natMode               bool
+	vhostNet              bool
+	activityTimeout       string
+	activityDiskTimeout   string
+	activityWakeOnNetwork bool
+	vsockPort             uint32
+	vsockCID              uint64
+	blkdev                flagStrings
+	cowblk                flagStrings
 )
 
 func newRootCmd() *cobra.Command {
@@ -113,6 +116,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newStartCmd())
 	rootCmd.AddCommand(newPauseCmd())
 	rootCmd.AddCommand(newResumeCmd())
+	rootCmd.AddCommand(newActivityTimeoutCmd())
 	rootCmd.AddCommand(newConsoleCmd())
 	rootCmd.AddCommand(newVSockCmd())
 	rootCmd.AddCommand(newSSHCmd())
@@ -285,27 +289,33 @@ func validateMACFlag() error {
 }
 
 func templatePayloadFromFlags() (map[string]any, error) {
+	if _, err := control.ParseActivityOptions(activityPayload()); err != nil {
+		return nil, err
+	}
 	blockSpecs, err := vmconfig.MergeBlockSpecs([]string(blkdev), []string(cowblk))
 	if err != nil {
 		return nil, err
 	}
 	payload := map[string]any{
-		"firmware":       firmware,
-		"kernel":         kernel,
-		"initrd":         initrd,
-		"block":          blockSpecs,
-		"iso":            iso,
-		"cmdline":        cmdline,
-		"serial_console": serialConsole,
-		"mem":            memSize,
-		"cpu":            numCPU,
-		"tap":            tapName,
-		"mac":            macAddress,
-		"switch":         switchEnabled,
-		"nat":            natMode,
-		"vhost":          vhostNet,
-		"vsock":          vsockPort,
-		"vsock-cid":      vsockCID,
+		"firmware":              firmware,
+		"kernel":                kernel,
+		"initrd":                initrd,
+		"block":                 blockSpecs,
+		"iso":                   iso,
+		"cmdline":               cmdline,
+		"serial_console":        serialConsole,
+		"mem":                   memSize,
+		"cpu":                   numCPU,
+		"tap":                   tapName,
+		"mac":                   macAddress,
+		"switch":                switchEnabled,
+		"nat":                   natMode,
+		"vhost":                 vhostNet,
+		"vsock":                 vsockPort,
+		"vsock-cid":             vsockCID,
+		"activity_timeout":      activityTimeout,
+		"activity_disk_timeout": activityDiskTimeout,
+		"wake_on_network":       activityWakeOnNetwork,
 	}
 	if strings.TrimSpace(baseDisk) != "" {
 		payload["base_disk"] = baseDisk
@@ -435,6 +445,8 @@ func newTemplateSaveCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&serialConsole, "serial-console", false, "attach a COM1 serial console and switch the stock cmdline to ttyS0 unless --cmdline overrides it")
 	cmd.Flags().IntVar(&memSize, "mem", 1024, "set the VM's memory size in MiB")
 	cmd.Flags().IntVar(&numCPU, "cpu", 1, "set the number of VCPUs")
+	cmd.Flags().StringVar(&activityTimeout, "activity-timeout", "0", "automatically pause after this idle duration (e.g. 5m; 0 disables)")
+	registerActivityFlags(cmd)
 	cmd.Flags().StringVar(&snapshot, "snapshot", "", "path to a snapshot to restore before starting the VM")
 	cmd.Flags().StringVar(&tapName, "tap", "", "attach a virtio-net device backed by TAP (optional name)")
 	cmd.Flags().StringVar(&macAddress, "mac", "", "optional guest virtio-net MAC address (requires --tap or --nat)")
@@ -658,6 +670,8 @@ func newExamineCmd() *cobra.Command {
 func printVMDetails(w io.Writer, vm control.VMDetails) {
 	fmt.Fprintf(w, "uid=%s\n", vm.UID)
 	fmt.Fprintf(w, "state=%s\n", vm.State)
+	fmt.Fprintf(w, "activity_timeout=%s\n", vm.ActivityTimeout)
+	fmt.Fprintf(w, "activity_disk_timeout=%s\nwake_on_network=%t\n", vm.ActivityDiskTimeout, vm.WakeOnNetwork)
 	if vm.StartedAt != "" {
 		fmt.Fprintf(w, "started_at=%s\n", vm.StartedAt)
 	}
@@ -733,6 +747,9 @@ func newStartCmd() *cobra.Command {
 		Short:   "Start a VM",
 		Args:    cobra.MaximumNArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := control.ParseActivityOptions(activityPayload()); err != nil {
+				return err
+			}
 			if err := validateMACFlag(); err != nil {
 				return err
 			}
@@ -759,24 +776,27 @@ func newStartCmd() *cobra.Command {
 				return err
 			}
 			payload := map[string]any{
-				"firmware":             firmware,
-				"kernel":               kernel,
-				"initrd":               initrd,
-				"block":                blockSpecs,
-				"iso":                  iso,
-				"cmdline":              cmdline,
-				"serial_console":       serialConsole,
-				"mem":                  memSize,
-				"cpu":                  numCPU,
-				"tap":                  tapName,
-				"mac":                  macAddress,
-				"switch":               switchEnabled,
-				"nat":                  natMode,
-				"vhost":                vhostNet,
-				"vsock":                vsockPort,
-				"vsock-cid":            vsockCID,
-				"io_uring_block":       ioUring,
-				"io_uring_queue_depth": ioUringQueueDepth,
+				"firmware":              firmware,
+				"kernel":                kernel,
+				"initrd":                initrd,
+				"block":                 blockSpecs,
+				"iso":                   iso,
+				"cmdline":               cmdline,
+				"serial_console":        serialConsole,
+				"mem":                   memSize,
+				"cpu":                   numCPU,
+				"tap":                   tapName,
+				"mac":                   macAddress,
+				"switch":                switchEnabled,
+				"nat":                   natMode,
+				"vhost":                 vhostNet,
+				"vsock":                 vsockPort,
+				"vsock-cid":             vsockCID,
+				"io_uring_block":        ioUring,
+				"io_uring_queue_depth":  ioUringQueueDepth,
+				"activity_timeout":      activityTimeout,
+				"activity_disk_timeout": activityDiskTimeout,
+				"wake_on_network":       activityWakeOnNetwork,
 			}
 			if strings.TrimSpace(baseDisk) != "" {
 				payload["base_disk"] = baseDisk
@@ -829,6 +849,8 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&serialConsole, "serial-console", false, "attach a COM1 serial console and switch the stock cmdline to ttyS0 unless --cmdline overrides it")
 	cmd.Flags().IntVar(&memSize, "mem", 1024, "set the VM's memory size in MiB")
 	cmd.Flags().IntVar(&numCPU, "cpu", 1, "set the number of VCPUs")
+	cmd.Flags().StringVar(&activityTimeout, "activity-timeout", "0", "automatically pause after this idle duration (e.g. 5m; 0 disables)")
+	registerActivityFlags(cmd)
 	cmd.Flags().StringVar(&snapshot, "snapshot", "", "path to a snapshot to restore before starting the VM")
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "start VM and return without attaching console")
 	cmd.Flags().StringVar(&tapName, "tap", "", "attach a virtio-net device backed by TAP (optional name)")
