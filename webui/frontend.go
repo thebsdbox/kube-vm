@@ -203,6 +203,7 @@ const frontendHTML = `<!doctype html>
     .mono { font-family: "IBM Plex Mono", monospace; }
     .state { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; }
     .running { background: #ddf1e2; color: var(--ok); }
+    .idle { background: #dceef8; color: #155878; }
     .paused { background: #fff0cc; color: #805600; }
     .stopped { background: #f8e1e1; color: var(--stop); }
 	body.dark .running { background: #183528; }
@@ -297,6 +298,7 @@ const frontendHTML = `<!doctype html>
 	.history-controls { align-items: end; }
 	.history-legend { font-family: "IBM Plex Mono", monospace; text-transform: uppercase; color: var(--muted); }
 	body.dark .running { background: #10362d; }
+	body.dark .idle { background: #183544; color: #9cdbff; }
 	body.dark .paused { background: #3d3218; }
 	body.dark .stopped { background: #302326; }
 	@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } body { animation: none; } button { transition: none; } }
@@ -434,6 +436,7 @@ const frontendHTML = `<!doctype html>
 						<div class="field"><label for="start-uid">Machine ID</label><input id="start-uid" name="uid" placeholder="Automatically generated" /></div>
 						<div class="field"><label for="start-memory">Memory (MiB)</label><input id="start-memory" name="mem" type="number" min="1" value="1024" /></div>
 						<div class="field"><label for="start-cpu">Virtual CPUs</label><input id="start-cpu" name="cpu" type="number" min="1" value="1" /></div>
+						<div class="field"><label for="start-activity-timeout">Activity timeout</label><input id="start-activity-timeout" name="activity_timeout" value="0" placeholder="5m" /><small class="section-note">Pause after this idle duration (e.g. 5m). 0 disables. Idle means below 1% host CPU and no NIC traffic.</small></div>
 						<div class="field"><label for="start-kernel">Kernel image</label><input id="start-kernel" name="kernel" value="bzImage" /></div>
 						<div class="field"><label for="start-initrd">Initial RAM disk</label><input id="start-initrd" name="initrd" value="initramfs.cpio.gz" /></div>
 			<div class="field base-disk-field"><label for="base-disk">Base disk</label><select name="base_disk" id="base-disk" aria-describedby="base-disk-status"><option value="">none</option></select><div class="status" id="base-disk-status" role="status" aria-live="polite"></div></div>
@@ -888,6 +891,7 @@ const frontendHTML = `<!doctype html>
 				uid: String(cfg.uid || '').trim(),
 				mem: String(cfg.mem || '').trim(),
 				cpu: String(cfg.cpu || '').trim(),
+				activity_timeout: String(cfg.activity_timeout || '0').trim(),
 				kernel: String(cfg.kernel || '').trim(),
 				initrd: String(cfg.initrd || '').trim(),
 				firmware: String(cfg.firmware || '').trim(),
@@ -1122,6 +1126,7 @@ const frontendHTML = `<!doctype html>
 				uid: fd.get('uid'),
 				mem: fd.get('mem'),
 				cpu: fd.get('cpu'),
+				activity_timeout: fd.get('activity_timeout'),
 				kernel: fd.get('kernel'),
 				initrd: fd.get('initrd'),
 				firmware: fd.get('firmware'),
@@ -1148,11 +1153,11 @@ const frontendHTML = `<!doctype html>
 			revealPanel('launch-panel');
 			clearProvisionRows();
 			clearSSHAccess();
-			const fields = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
+			const fields = ['uid', 'mem', 'cpu', 'activity_timeout', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
 			for (const key of fields) {
 				const el = startFormEl.elements.namedItem(key);
 				if (el && typeof el.value !== 'undefined') {
-					el.value = cfg[key] || '';
+					el.value = cfg[key] || (key === 'activity_timeout' ? '0' : '');
 				}
 			}
 			nicRowsEl.replaceChildren();
@@ -1926,7 +1931,7 @@ const frontendHTML = `<!doctype html>
 			prompt.value = '';
 			select.appendChild(prompt);
 			for (const {vm, nic, index} of switchNICs()) {
-				if (!['running', 'paused'].includes(vm.state)) continue;
+				if (!['running', 'idle', 'paused'].includes(vm.state)) continue;
 				if (switchPorts.some(port => port.interface === nic.tap || (nic.mac && port.mac.toLowerCase() === nic.mac.toLowerCase()))) continue;
 				const option = uiElement('option', '', vm.uid + ' · ' + nic.tap + ' · ' + (nic.mac || 'Enter guest MAC'));
 				option.value = JSON.stringify({uid: vm.uid, nic_index: index});
@@ -2217,7 +2222,7 @@ const frontendHTML = `<!doctype html>
 				card.appendChild(traffic);
 			}
 			button(actions, 'Console', 'console', () => { consoleUID.value = vm.uid; return openConsole(); }, 'primary');
-			if (vm.nat_guest_ip && vm.state === 'running') {
+			if (vm.nat_guest_ip && ['running', 'idle'].includes(vm.state)) {
 				button(actions, 'Web port', 'port', () => {
 					document.getElementById('port-uid').value = vm.uid;
 					revealPanel('port-panel');
@@ -2242,6 +2247,16 @@ const frontendHTML = `<!doctype html>
 				more.appendChild(details);
 			}
 			const extra = detail ? actions : uiElement('div', 'actions');
+			button(extra, 'Activity timeout: ' + (vm.activity_timeout || '0s'), 'activity-timeout', async () => {
+				const timeout = prompt('Pause after this idle duration (e.g. 5m; 0 disables). Idle means below 1% host CPU and no NIC traffic. Automatic pause retains RAM; use Resume to wake.', vm.activity_timeout || '0');
+				if (timeout === null) return;
+				await api('/api/v1/vms/activity-timeout', {
+					method: 'POST', headers: {'Content-Type': 'application/json'},
+					body: JSON.stringify({uid: vm.uid, activity_timeout: timeout.trim()})
+				});
+				statusEl.textContent = 'activity timeout updated for ' + vm.uid;
+				await refresh();
+			});
 			const wakeLabel = uiElement('label');
 			const wake = uiElement('input');
 			wake.type = 'checkbox';
@@ -2268,7 +2283,7 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function vmState(vm) {
-			return ['running', 'paused', 'stopped'].includes(vm.state) ? vm.state : 'unknown';
+			return ['running', 'idle', 'paused', 'stopped'].includes(vm.state) ? vm.state : 'unknown';
 		}
 
 		function renderInstanceLayout() {
@@ -2470,7 +2485,7 @@ const frontendHTML = `<!doctype html>
 			statsHistory.record(body.daemon || {}, body.vms || [], Date.now());
       showCards(body.daemon || {});
       showRows(body.vms || []);
-			const counts = ['running', 'paused', 'stopped'].map(state => dashboardVMs.filter(vm => vm.state === state).length + ' ' + state);
+			const counts = ['running', 'idle', 'paused', 'stopped'].map(state => dashboardVMs.filter(vm => vm.state === state).length + ' ' + state);
 			document.getElementById('fleet-summary').textContent = counts.join(' · ') + ' · ' + dashboardVMs.length + ' machines · Updated ' + new Date().toLocaleTimeString();
 			if (document.getElementById('statistics-panel').open) renderVMStatistics();
 			renderStatsHistory();

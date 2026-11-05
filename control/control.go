@@ -122,6 +122,7 @@ type VMNetworkInterface struct {
 }
 
 type VMDetails struct {
+	ActivityTimeout   string               `json:"activity_timeout"`
 	UID               string               `json:"uid,omitempty"`
 	State             string               `json:"state,omitempty"`
 	StartedAt         string               `json:"started_at,omitempty"`
@@ -329,6 +330,23 @@ func handleRequest(req Request, handler Handler) Response {
 			return Response{OK: false, Error: err.Error()}
 		}
 		return Response{OK: true, UID: uid, State: handler.Status(uid), Message: "vm instance paused"}
+
+	case "activity-timeout":
+		if _, present := req.Payload["activity_timeout"]; !present {
+			return Response{Error: "activity_timeout is required"}
+		}
+		timeout, err := ParseActivityTimeout(req.Payload)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		h, ok := handler.(activityTimeoutHandler)
+		if !ok {
+			return Response{Error: "activity timeout is not supported by this daemon"}
+		}
+		if err := h.SetActivityTimeout(uid, timeout); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{OK: true, UID: uid, State: handler.Status(uid)}
 
 	case "resume":
 		if err := handler.Resume(uid); err != nil {

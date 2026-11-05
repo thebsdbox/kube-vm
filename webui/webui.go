@@ -34,6 +34,7 @@ type Service struct {
 	Pause               func(uid string) error
 	PauseWithOptions    func(uid string, options control.PauseOptions) error
 	Resume              func(uid string) error
+	SetActivityTimeout  func(uid string, timeout time.Duration) error
 	Save                func(uid, path string) error
 	Restore             func(uid, path string) error
 	CheckVM             func(uid string) error
@@ -196,6 +197,42 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			"daemon": svc.DaemonStats(),
 			"vms":    svc.ListVMs(),
 		})
+	}))
+
+	mux.HandleFunc("/api/v1/vms/activity-timeout", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			return
+		}
+		var request struct {
+			UID     string  `json:"uid"`
+			Timeout *string `json:"activity_timeout"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil || strings.TrimSpace(request.UID) == "" || request.Timeout == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "expected VM uid and activity_timeout duration string"})
+			return
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "expected exactly one JSON object"})
+			return
+		}
+		timeout, err := control.ParseActivityTimeout(map[string]any{"activity_timeout": *request.Timeout})
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if svc.SetActivityTimeout == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "activity timeout is not available"})
+			return
+		}
+		if err := svc.SetActivityTimeout(request.UID, timeout); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "activity_timeout": timeout.String()})
 	}))
 
 	mux.HandleFunc("/api/v1/disks/base", api(func(w http.ResponseWriter, r *http.Request) {

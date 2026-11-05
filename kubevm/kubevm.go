@@ -212,6 +212,7 @@ func Run(ctx context.Context, opts Options) error {
 				Pause:               server.Pause,
 				PauseWithOptions:    server.PauseWithOptions,
 				Resume:              server.Resume,
+				SetActivityTimeout:  server.SetActivityTimeout,
 				Save:                server.Save,
 				Restore:             server.Restore,
 				CheckVM:             server.Connect,
@@ -229,7 +230,7 @@ func Run(ctx context.Context, opts Options) error {
 					if err != nil {
 						return "", err
 					}
-					if !vm.NAT || vm.NATGuestIP == "" || vm.State != "running" {
+					if !vm.NAT || vm.NATGuestIP == "" || (vm.State != "running" && vm.State != "idle") {
 						return "", fmt.Errorf("VM %q needs a running NAT guest address for browser port access", uid)
 					}
 					return vm.NATGuestIP, nil
@@ -343,8 +344,12 @@ func (s *vmServer) Status(uid string) string {
 			switch vm.Status() {
 			case "running":
 				return "running"
+			case "idle":
+				state = "idle"
 			case "paused":
-				state = "paused"
+				if state == "stopped" {
+					state = "paused"
+				}
 			}
 		}
 		return state
@@ -490,6 +495,10 @@ func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
 }
 
 func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
+	activityTimeout, err := control.ParseActivityTimeout(payload)
+	if err != nil {
+		return "", err
+	}
 	interfaces, err := networkInterfaces(payload)
 	if err != nil {
 		return "", err
@@ -614,27 +623,28 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		}
 	}()
 	vmc := &vmController{
-		ctx:            vmCtx,
-		cancel:         cancel,
-		consoleSession: consoleSession,
-		uid:            uid,
-		runDone:        make(chan struct{}),
-		startedAt:      time.Now(),
-		memMiB:         asInt(payload, "mem", 1024),
-		numCPU:         asInt(payload, "cpu", 1),
-		firmware:       asString(payload, "firmware", ""),
-		kernel:         asString(payload, "kernel", "bzImage"),
-		initrd:         asString(payload, "initrd", ""),
-		iso:            asString(payload, "iso", ""),
-		cmdline:        asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
-		serialConsole:  asBool(payload, "serial_console", false),
-		tap:            asString(payload, "tap", ""),
-		nat:            asBool(payload, "nat", false),
-		vhost:          asBool(payload, "vhost", false),
-		block:          asStringSlice(payload, "block"),
-		sshPrivateKey:  privateKeyPEM,
-		sshPublicKey:   publicKeyPEM,
-		sshUser:        sshUser,
+		ctx:             vmCtx,
+		cancel:          cancel,
+		consoleSession:  consoleSession,
+		uid:             uid,
+		runDone:         make(chan struct{}),
+		startedAt:       time.Now(),
+		memMiB:          asInt(payload, "mem", 1024),
+		numCPU:          asInt(payload, "cpu", 1),
+		firmware:        asString(payload, "firmware", ""),
+		kernel:          asString(payload, "kernel", "bzImage"),
+		initrd:          asString(payload, "initrd", ""),
+		iso:             asString(payload, "iso", ""),
+		cmdline:         asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
+		serialConsole:   asBool(payload, "serial_console", false),
+		tap:             asString(payload, "tap", ""),
+		nat:             asBool(payload, "nat", false),
+		vhost:           asBool(payload, "vhost", false),
+		block:           asStringSlice(payload, "block"),
+		sshPrivateKey:   privateKeyPEM,
+		sshPublicKey:    publicKeyPEM,
+		sshUser:         sshUser,
+		activityTimeout: activityTimeout,
 	}
 	consoleSession.SetOnClose(func() {
 		logVM(uid, "console", "session closed; requesting shutdown")
@@ -792,6 +802,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}()
 
 	started = true
+	go vmc.monitorActivity(vmCtx)
 	return uid, nil
 }
 
@@ -813,9 +824,15 @@ func (s *vmServer) PauseWithOptions(uid string, options control.PauseOptions) er
 	s.mu.Lock()
 	vm, ok := s.vms[uid]
 	s.mu.Unlock()
-	if !ok || vm == nil || vm.vm == nil {
+	if !ok || vm == nil {
 		return errors.New("vm: instance is not running")
 	}
+	vm.mu.Lock()
+	defer vm.mu.Unlock()
+	if vm.vm == nil || vm.shuttingDown {
+		return errors.New("vm: instance is not running")
+	}
+	vm.activity = activityTracker{}
 	return vm.vm.Pause(vmm.PauseOptions{ToDisk: options.ToDisk, WakeOnNetwork: options.WakeOnNetwork})
 }
 
@@ -823,9 +840,15 @@ func (s *vmServer) Resume(uid string) error {
 	s.mu.Lock()
 	vm, ok := s.vms[uid]
 	s.mu.Unlock()
-	if !ok || vm == nil || vm.vm == nil {
+	if !ok || vm == nil {
 		return errors.New("vm: instance is not running")
 	}
+	vm.mu.Lock()
+	defer vm.mu.Unlock()
+	if vm.vm == nil || vm.shuttingDown {
+		return errors.New("vm: instance is not running")
+	}
+	vm.activity = activityTracker{}
 	return vm.vm.Resume()
 }
 
@@ -879,7 +902,10 @@ func (s *vmServer) Restore(uid, path string) error {
 			return errors.New("timed out waiting for old VM cleanup; checkpoint is unchanged")
 		}
 	}
-	_, err = s.Start(uid, map[string]any{"snapshot": path})
+	vm.mu.Lock()
+	timeout := vm.activityTimeout
+	vm.mu.Unlock()
+	_, err = s.Start(uid, map[string]any{"snapshot": path, "activity_timeout": timeout.String()})
 	return err
 }
 
@@ -959,6 +985,9 @@ func waitForConsoleSocket(ctx context.Context, socketPath string, errC <-chan er
 // readURL reads body from a file path or URL.
 // It supports file, http, and https schemes.
 type vmController struct {
+	activityTimeout   time.Duration
+	activity          activityTracker
+	activityError     string
 	closeDisks        func()
 	switchSocket      string
 	switchPorts       []string
@@ -1004,6 +1033,7 @@ type vmController struct {
 }
 
 type vmStats struct {
+	ActivityTimeout   string                       `json:"activity_timeout"`
 	UID               string                       `json:"uid"`
 	State             string                       `json:"state"`
 	StartedAt         string                       `json:"started_at,omitempty"`
@@ -1065,6 +1095,7 @@ type daemonStats struct {
 
 func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 	out := control.VMDetails{
+		ActivityTimeout:   snap.ActivityTimeout,
 		UID:               snap.UID,
 		State:             snap.State,
 		StartedAt:         snap.StartedAt,
@@ -1125,6 +1156,9 @@ func (c *vmController) stateLocked() string {
 	}
 	if c.vm.IsPaused() {
 		return "paused"
+	}
+	if !c.activity.idleSince.IsZero() {
+		return "idle"
 	}
 	return "running"
 }
@@ -1286,6 +1320,7 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 	c.updateHostCPULocked(now)
 
 	out := vmStats{
+		ActivityTimeout:   c.activityTimeout.String(),
 		UID:               c.uid,
 		State:             c.stateLocked(),
 		MemMiB:            c.memMiB,
@@ -1583,6 +1618,9 @@ func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error)
 	}
 	if _, exists := payload["ssh_access"]; exists {
 		return nil, errors.New("SSH provisioning cannot be saved")
+	}
+	if _, err := control.ParseActivityTimeout(payload); err != nil {
+		return nil, err
 	}
 	id := strings.TrimSpace(asString(item, "id", ""))
 	if id == "global-default" {

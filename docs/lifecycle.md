@@ -54,6 +54,41 @@ network device, use an explicit resume.
 Pause-to-disk is unavailable for VSock devices, whose I/O cannot currently be
 quiesced safely.
 
+## Idle state and automatic pause
+
+Daemon-managed VMs report `idle` while using less than 1% of one host CPU core
+(summed across vCPU threads) with no RX/TX packet or byte counter changes on
+any TAP/NAT interface. The daemon samples every second, independently of CLI
+or browser polling. CPU or network activity returns the VM to `running` and
+resets its continuous inactivity window. Missing CPU telemetry never counts
+as idle. A VM without NICs is judged on CPU activity alone.
+
+Automatic pause is disabled by default. Set an activity timeout at launch, in
+a saved template, or on an existing VM:
+
+```sh
+./bin/kube-vmctl start vm1 --detach --kernel bzImage --activity-timeout 5m
+./bin/kube-vmctl activity-timeout vm1 --timeout 10m
+./bin/kube-vmctl activity-timeout vm1 --timeout 0  # Disable automatic pause.
+./bin/kube-vmctl examine vm1
+./bin/kube-vmctl resume vm1
+```
+
+Timeouts are nonnegative Go durations such as `30s`, `5m`, or `1h30m`.
+The VM pauses after a full continuously idle timeout, at the next sample.
+Automatic pause retains RAM in memory and does not enable network wake-up;
+use **Resume** to wake the VM. Changing the timeout or resuming starts a
+fresh inactivity window. Manual pause and stop states take precedence over
+`idle`. Idle detection remains enabled when automatic pause is disabled.
+
+In the web UI, set **Activity timeout** in the launch form, or use the
+**Activity timeout** button in a VM's **Details & actions** or instance
+workspace. The timeout is included in saved/recent configurations and VM
+details. Runtime edits apply only to that VM, not its saved template.
+Replacing a VM using **Restore snapshot** retains its current timeout;
+starting a new VM from a checkpoint requires setting the timeout again.
+This daemon policy is not part of the portable checkpoint.
+
 ## VM checkpoints: save, resume, and move hosts
 
 New **version 3** checkpoints save guest RAM, vCPU registers and extended state,

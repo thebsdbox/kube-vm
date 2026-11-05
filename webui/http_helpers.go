@@ -78,6 +78,7 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 	copyFormValue(payload, r, "snapshot")
 	copyFormValue(payload, r, "mem")
 	copyFormValue(payload, r, "cpu")
+	copyFormValue(payload, r, "activity_timeout")
 	copyFormValue(payload, r, "base_disk")
 
 	blocks := splitBlockSpecs(strings.TrimSpace(r.FormValue("block")))
