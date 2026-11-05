@@ -31,6 +31,7 @@ func main() {
 	opts := kubevm.DefaultOptions()
 	var blkdev flagStrings
 	var cowblk flagStrings
+	var vsockForwards flagStrings
 	vsockPort := uint(opts.VSOCKPort)
 	var configPath string
 	flag.StringVar(&configPath, "config", sharedconfig.DefaultPath, "protected shared JSON configuration")
@@ -50,6 +51,7 @@ func main() {
 	flag.BoolVar(&opts.VhostNet, "vhost-net", opts.VhostNet, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
 	flag.Uint64Var(&opts.VSOCKCID, "vsock-cid", opts.VSOCKCID, "attach a virtio-vsock device with guest CID (0 disables, 1/2 reserved)")
 	flag.UintVar(&vsockPort, "vsock", vsockPort, "attach a virtio-vsock device and expose the guest socket proxy on this port (also inferred from ginit.vsock_port)")
+	flag.Var(&vsockForwards, "vsock-connect", "allow guest connections to host CID 2 at PORT=/absolute/host.sock (repeatable; local mode only)")
 	flag.StringVar(&opts.SocketPath, "socket", opts.SocketPath, "path to the kube-vm control socket")
 	flag.StringVar(&opts.SwitchSocket, "switch-socket", "", "kube-vm-switch Unix socket (empty disables switch registration; usual path: "+switchclient.DefaultSocket+")")
 	flag.StringVar(&opts.WebHost, "web-host", opts.WebHost, "host to bind the web frontend")
@@ -73,8 +75,13 @@ func main() {
 		os.Exit(2)
 	}
 	opts.VSOCKPort = uint32(vsockPort)
+	opts.VSOCKForwards = []string(vsockForwards)
 	if err := configureOptions(flag.CommandLine, configPath, &opts); err != nil {
 		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
+		os.Exit(2)
+	}
+	if len(opts.VSOCKForwards) > 0 && opts.ServerMode {
+		fmt.Fprintln(os.Stderr, "kube-vm: --vsock-connect requires --server=false")
 		os.Exit(2)
 	}
 	if err := vmconfig.ValidateIOUringOptions(opts.IOUring, opts.IOUringQueueDepth); err != nil {
