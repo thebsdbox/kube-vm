@@ -971,7 +971,6 @@ type PauseOptions struct {
 
 // Pause stops CPUs, retaining RAM by default. Options can enable disk-backed RAM
 // or network wake independently. Repeated calls never disable existing options.
-// VSock devices cannot be safely quiesced for disk-backed pause.
 func (m *VM) Pause(options ...PauseOptions) error {
 	if m == nil {
 		return ErrVMClosed
@@ -1030,13 +1029,6 @@ func (m *VM) SetPausedNetworkWake(enabled bool) error {
 func (m *VM) pauseWithOptions(opts PauseOptions) error {
 	if isShutdown(m.doneC) {
 		return ErrVMClosed
-	}
-	if opts.ToDisk && m.mmio != nil {
-		for _, device := range m.mmio.Devices() {
-			if device.Type == virtio.SocketDeviceID {
-				return errors.New("VSock devices do not support disk-backed pause")
-			}
-		}
 	}
 	if opts.WakeOnNetwork && !m.wakeEnabled {
 		m.wakeRequested.Store(false)

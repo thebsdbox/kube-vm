@@ -722,9 +722,6 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	if vmc.vsockPort != 0 && vmc.vsockCID == 0 {
 		vmc.vsockCID = 3
 	}
-	if activityOptions.DiskTimeout != 0 && vmc.vsockPort != 0 {
-		return "", errors.New("vm: VSock devices do not support disk-backed pause")
-	}
 	vmc.block = append([]string(nil), cfg.SnapshotConfig.BlockSpecs...)
 	if netCfg.TapName != "" {
 		vmc.tap = netCfg.TapName

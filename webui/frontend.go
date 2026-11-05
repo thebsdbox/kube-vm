@@ -437,7 +437,7 @@ const frontendHTML = `<!doctype html>
 						<div class="field"><label for="start-memory">Memory (MiB)</label><input id="start-memory" name="mem" type="number" min="1" value="1024" /></div>
 						<div class="field"><label for="start-cpu">Virtual CPUs</label><input id="start-cpu" name="cpu" type="number" min="1" value="1" /></div>
 						<div class="field"><label for="start-activity-timeout">Activity timeout</label><input id="start-activity-timeout" name="activity_timeout" value="0" placeholder="5m" /><small class="section-note">Pause after this idle duration (e.g. 5m). 0 disables. Idle means below 1% host CPU and no NIC traffic.</small></div>
-						<div class="field"><label for="start-activity-disk-timeout">RAM-to-disk timeout</label><input id="start-activity-disk-timeout" name="activity_disk_timeout" value="0" placeholder="15m" /><small class="section-note">Total idle duration before releasing RAM; must exceed Activity timeout. 0 disables. Requires disk-backed TMPDIR; unavailable with VSock.</small></div>
+						<div class="field"><label for="start-activity-disk-timeout">RAM-to-disk timeout</label><input id="start-activity-disk-timeout" name="activity_disk_timeout" value="0" placeholder="15m" /><small class="section-note">Total idle duration before releasing RAM; must exceed Activity timeout. 0 disables. Requires disk-backed TMPDIR.</small></div>
 						<div class="field"><label for="start-activity-wake">Automatic network wake</label><select id="start-activity-wake" name="wake_on_network"><option value="true">Enabled (incoming NIC traffic)</option><option value="false">Disabled (manual Resume)</option></select></div>
 						<div class="field"><label for="start-kernel">Kernel image</label><input id="start-kernel" name="kernel" value="bzImage" /></div>
 						<div class="field"><label for="start-initrd">Initial RAM disk</label><input id="start-initrd" name="initrd" value="initramfs.cpio.gz" /></div>
@@ -2258,7 +2258,7 @@ const frontendHTML = `<!doctype html>
 			button(extra, 'Idle policy: pause ' + (vm.activity_timeout || '0s') + ', disk ' + (vm.activity_disk_timeout || '0s') + ', wake ' + (vm.wake_on_network !== false ? 'on' : 'off'), 'activity-timeout', async () => {
 				const timeout = prompt('Pause after this idle duration (e.g. 5m; 0 disables). Idle means below 1% host CPU and no NIC traffic.', vm.activity_timeout || '0');
 				if (timeout === null) return;
-				const diskTimeout = prompt('Total idle duration before spilling RAM to disk (e.g. 15m; 0 disables). Must exceed a nonzero pause timeout. Unavailable with VSock.', vm.activity_disk_timeout || '0');
+				const diskTimeout = prompt('Total idle duration before spilling RAM to disk (e.g. 15m; 0 disables). Must exceed a nonzero pause timeout.', vm.activity_disk_timeout || '0');
 				if (diskTimeout === null) return;
 				const wake = confirm('Enable automatic wake on incoming network traffic? Cancel selects manual Resume.');
 				await api('/api/v1/vms/activity-timeout', {

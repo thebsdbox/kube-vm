@@ -62,9 +62,6 @@ func (s *vmServer) SetActivityOptions(uid string, options control.ActivityOption
 	if c.vm == nil || c.shuttingDown {
 		return errors.New("vm: instance is not running")
 	}
-	if options.DiskTimeout != 0 && c.vsockPort != 0 {
-		return errors.New("vm: VSock devices do not support disk-backed pause")
-	}
 	if err := c.vm.SetPausedNetworkWake(options.WakeOnNetwork); err != nil {
 		return err
 	}

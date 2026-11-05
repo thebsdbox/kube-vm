@@ -206,14 +206,22 @@ func TestIdleDiskTimerAndWakePolicy(t *testing.T) {
 	}
 }
 
-func TestIdlePolicyChangesAndDiskRejection(t *testing.T) {
+func TestIdlePolicyChangesWithVSock(t *testing.T) {
 	c := &vmController{vm: &vmm.VM{}, vsockPort: 1024}
 	s := &vmServer{vms: map[string]*vmController{"vm": c}}
 	o := control.ActivityOptions{Timeout: time.Second, DiskTimeout: 2 * time.Second, WakeOnNetwork: true}
-	if err := s.SetActivityOptions("vm", o); err == nil {
-		t.Fatal("VSock accepted disk timer")
+	if err := s.SetActivityOptions("vm", o); err != nil {
+		t.Fatalf("VSock disk timer rejected: %v", err)
 	}
-	c.vsockPort = 0
+	c.activity.idleSince = time.Now().Add(-time.Minute)
+	c.pauseIfIdleLocked(time.Now(), func() error { return c.vm.Pause() })
+	c.spillIfIdleLocked(time.Now())
+	if !c.activityDiskAttempted || !c.vm.IsPaused() {
+		t.Fatal("VSock idle disk timer did not fire")
+	}
+	if err := s.Resume("vm"); err != nil {
+		t.Fatal(err)
+	}
 	o.DiskTimeout = time.Second
 	if err := s.SetActivityOptions("vm", o); err == nil {
 		t.Fatal("accepted equal timers")

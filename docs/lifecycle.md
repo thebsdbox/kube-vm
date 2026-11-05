@@ -51,8 +51,11 @@ Any incoming traffic, including broadcasts and ARP, can wake the VM; this is not
 limited to established connections or a particular port. Host routing and
 firewall rules must allow traffic to reach the VM's network backend. Without a
 network device, use an explicit resume.
-Pause-to-disk is unavailable for VSock devices, whose I/O cannot currently be
-quiesced safely.
+Pause-to-disk also supports VSock devices. RX/TX access to guest RAM is quiesced
+while host-side streams and copied buffers remain alive. Guest communication
+continues after RAM is restored; external peers may still time out during a
+long pause. VSock traffic does not trigger network wake: use **Resume** or
+incoming TAP/NAT traffic on a VM with network wake enabled.
 
 ## Idle state and automatic pause
 
@@ -84,7 +87,7 @@ RAM to a private temporary disk file and releases its resident pages.
 Both timers measure from the start of the same idle period: `5m` and `15m`
 pause after five minutes and spill after fifteen total minutes, not twenty.
 The disk timer must be `0` (disabled), or strictly greater than a nonzero
-first timer. Disk-backed pause is unavailable with VSock devices.
+first timer. The disk timer also works with VSock devices.
 
 Automatic pauses enable network wake by default, including after RAM is spilled.
 Incoming TAP/NAT traffic restores RAM if needed and resumes the VM. Any frame,
