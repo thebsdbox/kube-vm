@@ -79,6 +79,13 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 	copyFormValue(payload, r, "mem")
 	copyFormValue(payload, r, "cpu")
 	copyFormValue(payload, r, "activity_timeout")
+	copyFormValue(payload, r, "activity_disk_timeout")
+	if values, present := r.Form["wake_on_network"]; present {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+			return "", nil, fmt.Errorf("wake_on_network must be true or false")
+		}
+		payload["wake_on_network"] = values[0] == "true"
+	}
 	copyFormValue(payload, r, "base_disk")
 
 	blocks := splitBlockSpecs(strings.TrimSpace(r.FormValue("block")))

@@ -35,6 +35,7 @@ type Service struct {
 	PauseWithOptions    func(uid string, options control.PauseOptions) error
 	Resume              func(uid string) error
 	SetActivityTimeout  func(uid string, timeout time.Duration) error
+	SetActivityOptions  func(uid string, options control.ActivityOptions) error
 	Save                func(uid, path string) error
 	Restore             func(uid, path string) error
 	CheckVM             func(uid string) error
@@ -206,8 +207,10 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			return
 		}
 		var request struct {
-			UID     string  `json:"uid"`
-			Timeout *string `json:"activity_timeout"`
+			UID           string          `json:"uid"`
+			Timeout       *string         `json:"activity_timeout"`
+			DiskTimeout   json.RawMessage `json:"activity_disk_timeout"`
+			WakeOnNetwork json.RawMessage `json:"wake_on_network"`
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		decoder.DisallowUnknownFields()
@@ -219,20 +222,36 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "expected exactly one JSON object"})
 			return
 		}
-		timeout, err := control.ParseActivityTimeout(map[string]any{"activity_timeout": *request.Timeout})
+		payload := map[string]any{"activity_timeout": *request.Timeout}
+		for key, raw := range map[string]json.RawMessage{"activity_disk_timeout": request.DiskTimeout, "wake_on_network": request.WakeOnNetwork} {
+			if len(raw) != 0 {
+				var value any
+				if err := json.Unmarshal(raw, &value); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+				payload[key] = value
+			}
+		}
+		options, err := control.ParseActivityOptions(payload)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		if svc.SetActivityTimeout == nil {
+		if svc.SetActivityOptions != nil {
+			err = svc.SetActivityOptions(request.UID, options)
+		} else if svc.SetActivityTimeout != nil && request.DiskTimeout == nil && request.WakeOnNetwork == nil {
+			err = svc.SetActivityTimeout(request.UID, options.Timeout)
+		} else {
 			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "activity timeout is not available"})
 			return
 		}
-		if err := svc.SetActivityTimeout(request.UID, timeout); err != nil {
+		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "activity_timeout": timeout.String()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "activity_timeout": options.Timeout.String(),
+			"activity_disk_timeout": options.DiskTimeout.String(), "wake_on_network": options.WakeOnNetwork})
 	}))
 
 	mux.HandleFunc("/api/v1/disks/base", api(func(w http.ResponseWriter, r *http.Request) {

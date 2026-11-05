@@ -149,6 +149,7 @@ func TestAggregateActivityStatePriority(t *testing.T) {
 	if err := paused.vm.Pause(); err != nil {
 		t.Fatal(err)
 	}
+
 	s := &vmServer{vms: map[string]*vmController{"idle": idle, "paused": paused, "stopped": {}}}
 	for range 20 {
 		if got := s.Status(""); got != "idle" {
@@ -158,5 +159,86 @@ func TestAggregateActivityStatePriority(t *testing.T) {
 	s.vms["active"] = &vmController{vm: &vmm.VM{}}
 	if got := s.Status(""); got != "running" {
 		t.Fatalf("aggregate=%s want running", got)
+	}
+}
+
+func TestIdleDiskTimerAndWakePolicy(t *testing.T) {
+	start := time.Now().Add(-time.Minute)
+	c := &vmController{uid: "vm", vm: &vmm.VM{}}
+	s := &vmServer{vms: map[string]*vmController{"vm": c}}
+	options := control.ActivityOptions{Timeout: 5 * time.Second, DiskTimeout: 15 * time.Second, WakeOnNetwork: true}
+	if err := s.SetActivityOptions("vm", options); err != nil {
+		t.Fatal(err)
+	}
+	c.activity.idleSince = start
+	c.pauseIfIdleLocked(start.Add(5*time.Second), func() error {
+		return c.vm.Pause(vmm.PauseOptions{WakeOnNetwork: c.activityWakeOnNetwork})
+	})
+	if !c.vm.IsPaused() || c.autoPausedSince != start {
+		t.Fatal("first timer did not preserve original idle epoch")
+	}
+	c.spillIfIdleLocked(start.Add(14 * time.Second))
+	if c.activityDiskAttempted {
+		t.Fatal("disk timer fired early")
+	}
+	c.spillIfIdleLocked(start.Add(15 * time.Second))
+	if !c.activityDiskAttempted || c.lastError != "" {
+		t.Fatal("second timer did not fire at total idle duration")
+	}
+	details, err := s.Examine("vm")
+	if err != nil || details.ActivityDiskTimeout != "15s" || !details.WakeOnNetwork {
+		t.Fatalf("policy metadata=%+v err=%v", details, err)
+	}
+	// A VMM resume (including network wake) bypasses vmServer.Resume.
+	if err := c.vm.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	c.pollActivity()
+	if !c.autoPausedSince.IsZero() || c.vm.IsPaused() {
+		t.Fatal("network resume retained stale idle deadline")
+	}
+	if err := s.Pause("vm"); err != nil {
+		t.Fatal(err)
+	}
+	c.spillIfIdleLocked(start.Add(time.Hour))
+	if !c.autoPausedSince.IsZero() {
+		t.Fatal("manual pause inherited automatic disk timer")
+	}
+}
+
+func TestIdlePolicyChangesAndDiskRejection(t *testing.T) {
+	c := &vmController{vm: &vmm.VM{}, vsockPort: 1024}
+	s := &vmServer{vms: map[string]*vmController{"vm": c}}
+	o := control.ActivityOptions{Timeout: time.Second, DiskTimeout: 2 * time.Second, WakeOnNetwork: true}
+	if err := s.SetActivityOptions("vm", o); err == nil {
+		t.Fatal("VSock accepted disk timer")
+	}
+	c.vsockPort = 0
+	o.DiskTimeout = time.Second
+	if err := s.SetActivityOptions("vm", o); err == nil {
+		t.Fatal("accepted equal timers")
+	}
+	o.DiskTimeout = 0
+	if err := s.SetActivityOptions("vm", o); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PauseWithOptions("vm", control.PauseOptions{WakeOnNetwork: true}); err != nil {
+		t.Fatal(err)
+	}
+	o.WakeOnNetwork = false
+	if err := s.SetActivityOptions("vm", o); err != nil {
+		t.Fatalf("could not update paused wake policy: %v", err)
+	}
+	if err := s.Resume("vm"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetActivityOptions("vm", o); err != nil {
+		t.Fatal(err)
+	}
+	c.activity.idleSince = time.Now().Add(-time.Minute)
+	c.pauseIfIdleLocked(time.Now(), func() error { return c.vm.Pause() })
+	o.WakeOnNetwork = true
+	if err := s.SetActivityOptions("vm", o); err != nil {
+		t.Fatalf("could not enable wake on paused VM: %v", err)
 	}
 }

@@ -985,6 +985,49 @@ func (m *VM) Pause(options ...PauseOptions) error {
 	}
 	m.snapshotMu.Lock()
 	defer m.snapshotMu.Unlock()
+	return m.pauseWithOptions(opts)
+}
+
+// SpillPausedRAM upgrades an existing pause without re-pausing a VM that woke
+// on network traffic while the caller was checking its state.
+func (m *VM) SpillPausedRAM() (bool, error) {
+	if m == nil {
+		return false, ErrVMClosed
+	}
+	m.snapshotMu.Lock()
+	defer m.snapshotMu.Unlock()
+	if isShutdown(m.doneC) {
+		return false, ErrVMClosed
+	}
+	if !m.IsPaused() {
+		return false, nil
+	}
+	return true, m.pauseWithOptions(PauseOptions{ToDisk: true})
+}
+
+// SetPausedNetworkWake changes wake policy without pausing a running VM.
+func (m *VM) SetPausedNetworkWake(enabled bool) error {
+	if m == nil {
+		return ErrVMClosed
+	}
+	m.snapshotMu.Lock()
+	defer m.snapshotMu.Unlock()
+	if isShutdown(m.doneC) {
+		return ErrVMClosed
+	}
+	if !m.IsPaused() {
+		return nil
+	}
+	if enabled {
+		return m.pauseWithOptions(PauseOptions{WakeOnNetwork: true})
+	}
+	m.wakeArmed.Store(false)
+	m.wakeRequested.Store(false)
+	m.wakeEnabled = false
+	return nil
+}
+
+func (m *VM) pauseWithOptions(opts PauseOptions) error {
 	if isShutdown(m.doneC) {
 		return ErrVMClosed
 	}

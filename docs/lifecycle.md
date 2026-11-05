@@ -67,8 +67,10 @@ Automatic pause is disabled by default. Set an activity timeout at launch, in
 a saved template, or on an existing VM:
 
 ```sh
-./bin/kube-vmctl start vm1 --detach --kernel bzImage --activity-timeout 5m
-./bin/kube-vmctl activity-timeout vm1 --timeout 10m
+./bin/kube-vmctl start vm1 --detach --kernel bzImage \
+  --activity-timeout 5m --activity-disk-timeout 15m
+./bin/kube-vmctl activity-timeout vm1 --timeout 10m --disk-timeout 30m
+./bin/kube-vmctl activity-timeout vm1 --timeout 10m --wake-on-network=false
 ./bin/kube-vmctl activity-timeout vm1 --timeout 0  # Disable automatic pause.
 ./bin/kube-vmctl examine vm1
 ./bin/kube-vmctl resume vm1
@@ -76,18 +78,40 @@ a saved template, or on an existing VM:
 
 Timeouts are nonnegative Go durations such as `30s`, `5m`, or `1h30m`.
 The VM pauses after a full continuously idle timeout, at the next sample.
-Automatic pause retains RAM in memory and does not enable network wake-up;
-use **Resume** to wake the VM. Changing the timeout or resuming starts a
-fresh inactivity window. Manual pause and stop states take precedence over
-`idle`. Idle detection remains enabled when automatic pause is disabled.
+The first timer retains RAM in memory. An optional second timer
+(`--activity-disk-timeout` at launch, `--disk-timeout` for live updates) spills
+RAM to a private temporary disk file and releases its resident pages.
+Both timers measure from the start of the same idle period: `5m` and `15m`
+pause after five minutes and spill after fifteen total minutes, not twenty.
+The disk timer must be `0` (disabled), or strictly greater than a nonzero
+first timer. Disk-backed pause is unavailable with VSock devices.
 
-In the web UI, set **Activity timeout** in the launch form, or use the
-**Activity timeout** button in a VM's **Details & actions** or instance
-workspace. The timeout is included in saved/recent configurations and VM
+Automatic pauses enable network wake by default, including after RAM is spilled.
+Incoming TAP/NAT traffic restores RAM if needed and resumes the VM. Any frame,
+including ARP or broadcast traffic, can wake it. Use `--wake-on-network=false`
+to require manual **Resume**; guests without NICs always need manual resume.
+Changing settings on a paused VM updates its wake policy immediately.
+Automatic network wake and manual resume start a fresh inactivity window.
+Manual pauses do not inherit the automatic disk timer. Idle detection remains
+enabled when automatic pause is disabled.
+
+RAM spill uses the daemon's `TMPDIR`: choose a disk-backed filesystem, not tmpfs,
+to reduce host memory usage. Allow space for the configured RAM. Failures are
+logged and shown as the VM's last error; a failed spill is not retried each
+second. Correct the storage problem and update the policy or resume to retry.
+The temporary RAM file is not a checkpoint and does not survive daemon shutdown.
+
+In the web UI, set **Activity timeout**, **RAM-to-disk timeout**, and
+**Automatic network wake** in the launch form, or use the **Idle policy** button
+in a VM's **Details & actions** or instance workspace.
+These settings are included in saved/recent configurations and VM
 details. Runtime edits apply only to that VM, not its saved template.
-Replacing a VM using **Restore snapshot** retains its current timeout;
-starting a new VM from a checkpoint requires setting the timeout again.
+Replacing a VM using **Restore snapshot** retains its current settings;
+starting a new VM from a checkpoint requires setting the timers again.
 This daemon policy is not part of the portable checkpoint.
+Live updates replace the policy; omitted disk timeout and network wake settings
+default to `0` and `true`. Changing the policy restarts the inactivity window,
+including the disk deadline for an automatically paused VM, without resuming it.
 
 ## VM checkpoints: save, resume, and move hosts
 

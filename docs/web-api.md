@@ -61,9 +61,13 @@ history; use the query parameter only when required by a legacy client.
     Requires a configured switch socket and VM web token.
 - `POST /api/v1/vms/stop?uid=<uid>`
 - `POST /api/v1/vms/activity-timeout` accepts
-  `{"uid":"guest","activity_timeout":"5m"}` to change the live timeout, or
+  `{"uid":"guest","activity_timeout":"5m","activity_disk_timeout":"15m","wake_on_network":true}` to replace the live idle policy, or
   `"activity_timeout":"0"` to disable it. `GET /api/v1/vms` includes each VM's
-  `activity_timeout` duration string and may report `state:"idle"`.
+  `activity_timeout` and `activity_disk_timeout` duration strings,
+  `wake_on_network` boolean, and may report `state:"idle"`. Both timers measure
+  total idle duration; the disk timer must be `0` or greater than a nonzero
+  pause timer. Omitted disk timeout and wake fields default to `0` and `true`.
+  Launch payloads accept the same three settings.
 - `GET /api/v1/stats`
 - `GET /api/v1/automations` returns `{"ok":true,"automations":[...],"runs":[...]}` (including definition snapshots, node states, outputs and captured variables).
 - `POST /api/v1/automations` creates/updates a definition. Omit `id` to create; supply its saved `id` to update. The request is a JSON object with `name` and ordered `steps`.

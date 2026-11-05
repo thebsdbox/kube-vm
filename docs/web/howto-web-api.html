@@ -78,10 +78,14 @@ history; use the query parameter only when required by a legacy client.</p>
 automatic pause. See <a href="howto-lifecycle.html#idle-state-and-automatic-pause">Idle state and automatic pause</a>.</li>
 <li><code>POST /api/v1/vms/stop?uid=&lt;uid&gt;</code></li>
 <li><code>POST /api/v1/vms/activity-timeout</code> accepts
-<code>{"uid":"guest","activity_timeout":"5m"}</code> to update the live timeout,
+<code>{"uid":"guest","activity_timeout":"5m","activity_disk_timeout":"15m","wake_on_network":true}</code> to replace the live policy,
 or <code>"activity_timeout":"0"</code> to disable it.
-<code>GET /api/v1/vms</code> includes each VM's <code>activity_timeout</code>
-duration string and may report <code>state:"idle"</code>.</li>
+<code>GET /api/v1/vms</code> includes each VM's <code>activity_timeout</code>,
+<code>activity_disk_timeout</code>, and <code>wake_on_network</code>, and may
+report <code>state:"idle"</code>. Both timers measure total idle duration; the
+disk timer must be zero or greater than a nonzero pause timer. Omitted disk
+timeout and wake fields default to zero and true. Launch payloads accept the
+same three settings.</li>
 <li><code>GET /api/v1/stats</code></li>
 <li><code>POST /api/v1/console/open?uid=&lt;uid&gt;</code></li>
 <li><code>GET /api/v1/console/poll?id=&lt;session_id&gt;</code></li>

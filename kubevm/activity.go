@@ -7,7 +7,9 @@ import (
 	"slices"
 	"time"
 
+	"kube-vm/control"
 	"kube-vm/hoststats"
+	"kube-vm/vmm"
 	"kube-vm/vmnet"
 )
 
@@ -42,8 +44,12 @@ func (a *activityTracker) observe(sample activitySample) {
 }
 
 func (s *vmServer) SetActivityTimeout(uid string, timeout time.Duration) error {
-	if timeout < 0 {
-		return errors.New("vm: activity timeout cannot be negative")
+	return s.SetActivityOptions(uid, control.ActivityOptions{Timeout: timeout, WakeOnNetwork: true})
+}
+
+func (s *vmServer) SetActivityOptions(uid string, options control.ActivityOptions) error {
+	if err := options.Validate(); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	c := s.vms[uid]
@@ -56,8 +62,20 @@ func (s *vmServer) SetActivityTimeout(uid string, timeout time.Duration) error {
 	if c.vm == nil || c.shuttingDown {
 		return errors.New("vm: instance is not running")
 	}
-	c.activityTimeout = timeout
+	if options.DiskTimeout != 0 && c.vsockPort != 0 {
+		return errors.New("vm: VSock devices do not support disk-backed pause")
+	}
+	if err := c.vm.SetPausedNetworkWake(options.WakeOnNetwork); err != nil {
+		return err
+	}
+	c.activityTimeout = options.Timeout
+	c.activityDiskTimeout = options.DiskTimeout
+	c.activityWakeOnNetwork = options.WakeOnNetwork
 	c.activity = activityTracker{}
+	if !c.autoPausedSince.IsZero() {
+		c.autoPausedSince = time.Now()
+		c.activityDiskAttempted = false
+	}
 	return nil
 }
 
@@ -79,9 +97,19 @@ func (c *vmController) pollActivity() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
-	if c.vm == nil || c.shuttingDown || c.vm.IsPaused() {
+	if c.vm == nil || c.shuttingDown {
+		c.activity = activityTracker{}
+		c.autoPausedSince = time.Time{}
+		return
+	}
+	if c.vm.IsPaused() {
+		c.spillIfIdleLocked(now)
 		c.activity = activityTracker{}
 		return
+	}
+	if !c.autoPausedSince.IsZero() {
+		c.autoPausedSince = time.Time{}
+		c.activity = activityTracker{}
 	}
 	sample := activitySample{at: now, threadIDs: c.vm.ThreadIDs()}
 	if len(sample.threadIDs) == 0 || len(sample.threadIDs) != c.numCPU {
@@ -111,7 +139,9 @@ func (c *vmController) pollActivity() {
 		sample.nics = append(sample.nics, nic.Snapshot())
 	}
 	c.activity.observe(sample)
-	c.pauseIfIdleLocked(now, func() error { return c.vm.Pause() })
+	c.pauseIfIdleLocked(now, func() error {
+		return c.vm.Pause(vmm.PauseOptions{WakeOnNetwork: c.activityWakeOnNetwork})
+	})
 }
 
 func (c *vmController) pauseIfIdleLocked(now time.Time, pause func() error) {
@@ -122,7 +152,27 @@ func (c *vmController) pauseIfIdleLocked(now time.Time, pause func() error) {
 		c.lastError = fmt.Sprintf("automatic idle pause: %v", err)
 		logVM(c.uid, "activity", "%s", c.lastError)
 	} else {
+		c.autoPausedSince = c.activity.idleSince
+		c.activityDiskAttempted = false
 		logVM(c.uid, "activity", "automatically paused after %s idle", c.activityTimeout)
 	}
+
 	c.activity = activityTracker{}
+}
+
+func (c *vmController) spillIfIdleLocked(now time.Time) {
+	if c.autoPausedSince.IsZero() || c.activityDiskTimeout == 0 || c.activityDiskAttempted ||
+		now.Sub(c.autoPausedSince) < c.activityDiskTimeout {
+		return
+	}
+	c.activityDiskAttempted = true
+	paused, err := c.vm.SpillPausedRAM()
+	if err != nil {
+		c.lastError = fmt.Sprintf("automatic idle disk pause: %v", err)
+		logVM(c.uid, "activity", "%s", c.lastError)
+	} else if paused {
+		logVM(c.uid, "activity", "spilled RAM to disk after %s idle", c.activityDiskTimeout)
+	} else {
+		c.autoPausedSince = time.Time{}
+	}
 }

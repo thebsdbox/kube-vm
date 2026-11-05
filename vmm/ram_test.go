@@ -153,6 +153,43 @@ func TestPauseDefaultsRetainResidentRAMAndDoNotWake(t *testing.T) {
 	}
 }
 
+func TestSpillPausedRAMUpgradeAndNetworkWake(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	m := ramTestVM(t)
+	ramPattern(m.mem, 9)
+	want := bytes.Clone(m.mem)
+	startRAMWake(m)
+	if err := m.Pause(PauseOptions{WakeOnNetwork: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m.ramFile != nil {
+		t.Fatal("first pause spilled RAM")
+	}
+	if paused, err := m.SpillPausedRAM(); err != nil || !paused {
+		t.Fatalf("disk upgrade=%v err=%v", paused, err)
+	}
+	if m.ramFile == nil || !m.wakeEnabled {
+		t.Fatal("upgrade did not spill RAM or retain network wake")
+	}
+	assertRAMNonresident(t, m.mem)
+	m.networkActivity()()
+	deadline := time.Now().Add(time.Second)
+	for m.IsPaused() {
+		if time.Now().After(deadline) {
+			t.Fatal("disk-backed VM did not wake on network")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	m.snapshotMu.Lock()
+	if m.ramFile != nil || !bytes.Equal(want, m.mem) {
+		t.Error("network wake did not restore exact RAM")
+	}
+	m.snapshotMu.Unlock()
+	if paused, err := m.SpillPausedRAM(); err != nil || paused || m.IsPaused() {
+		t.Fatalf("stale disk timer re-paused a resumed VM: paused=%v err=%v", paused, err)
+	}
+}
+
 func TestPauseWakeWithoutDiskAndRepeatedOptions(t *testing.T) {
 	m := ramTestVM(t)
 	ramPattern(m.mem, 4)

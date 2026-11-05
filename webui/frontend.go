@@ -437,6 +437,8 @@ const frontendHTML = `<!doctype html>
 						<div class="field"><label for="start-memory">Memory (MiB)</label><input id="start-memory" name="mem" type="number" min="1" value="1024" /></div>
 						<div class="field"><label for="start-cpu">Virtual CPUs</label><input id="start-cpu" name="cpu" type="number" min="1" value="1" /></div>
 						<div class="field"><label for="start-activity-timeout">Activity timeout</label><input id="start-activity-timeout" name="activity_timeout" value="0" placeholder="5m" /><small class="section-note">Pause after this idle duration (e.g. 5m). 0 disables. Idle means below 1% host CPU and no NIC traffic.</small></div>
+						<div class="field"><label for="start-activity-disk-timeout">RAM-to-disk timeout</label><input id="start-activity-disk-timeout" name="activity_disk_timeout" value="0" placeholder="15m" /><small class="section-note">Total idle duration before releasing RAM; must exceed Activity timeout. 0 disables. Requires disk-backed TMPDIR; unavailable with VSock.</small></div>
+						<div class="field"><label for="start-activity-wake">Automatic network wake</label><select id="start-activity-wake" name="wake_on_network"><option value="true">Enabled (incoming NIC traffic)</option><option value="false">Disabled (manual Resume)</option></select></div>
 						<div class="field"><label for="start-kernel">Kernel image</label><input id="start-kernel" name="kernel" value="bzImage" /></div>
 						<div class="field"><label for="start-initrd">Initial RAM disk</label><input id="start-initrd" name="initrd" value="initramfs.cpio.gz" /></div>
 			<div class="field base-disk-field"><label for="base-disk">Base disk</label><select name="base_disk" id="base-disk" aria-describedby="base-disk-status"><option value="">none</option></select><div class="status" id="base-disk-status" role="status" aria-live="polite"></div></div>
@@ -892,6 +894,8 @@ const frontendHTML = `<!doctype html>
 				mem: String(cfg.mem || '').trim(),
 				cpu: String(cfg.cpu || '').trim(),
 				activity_timeout: String(cfg.activity_timeout || '0').trim(),
+				activity_disk_timeout: String(cfg.activity_disk_timeout || '0').trim(),
+				wake_on_network: cfg.wake_on_network !== false && cfg.wake_on_network !== 'false',
 				kernel: String(cfg.kernel || '').trim(),
 				initrd: String(cfg.initrd || '').trim(),
 				firmware: String(cfg.firmware || '').trim(),
@@ -1127,6 +1131,8 @@ const frontendHTML = `<!doctype html>
 				mem: fd.get('mem'),
 				cpu: fd.get('cpu'),
 				activity_timeout: fd.get('activity_timeout'),
+				activity_disk_timeout: fd.get('activity_disk_timeout'),
+				wake_on_network: fd.get('wake_on_network') !== 'false',
 				kernel: fd.get('kernel'),
 				initrd: fd.get('initrd'),
 				firmware: fd.get('firmware'),
@@ -1153,13 +1159,15 @@ const frontendHTML = `<!doctype html>
 			revealPanel('launch-panel');
 			clearProvisionRows();
 			clearSSHAccess();
-			const fields = ['uid', 'mem', 'cpu', 'activity_timeout', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
+			const fields = ['uid', 'mem', 'cpu', 'activity_timeout', 'activity_disk_timeout', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
 			for (const key of fields) {
 				const el = startFormEl.elements.namedItem(key);
 				if (el && typeof el.value !== 'undefined') {
-					el.value = cfg[key] || (key === 'activity_timeout' ? '0' : '');
+					el.value = cfg[key] || (key === 'activity_timeout' || key === 'activity_disk_timeout' ? '0' : '');
 				}
 			}
+			const activityWake = startFormEl.elements.namedItem('wake_on_network');
+			if (activityWake) activityWake.value = String(cfg.wake_on_network !== false && cfg.wake_on_network !== 'false');
 			nicRowsEl.replaceChildren();
 			for (const nic of configNICs(cfg)) addNICRow(nic);
 			syncAutoTAPNames();
@@ -2247,12 +2255,15 @@ const frontendHTML = `<!doctype html>
 				more.appendChild(details);
 			}
 			const extra = detail ? actions : uiElement('div', 'actions');
-			button(extra, 'Activity timeout: ' + (vm.activity_timeout || '0s'), 'activity-timeout', async () => {
-				const timeout = prompt('Pause after this idle duration (e.g. 5m; 0 disables). Idle means below 1% host CPU and no NIC traffic. Automatic pause retains RAM; use Resume to wake.', vm.activity_timeout || '0');
+			button(extra, 'Idle policy: pause ' + (vm.activity_timeout || '0s') + ', disk ' + (vm.activity_disk_timeout || '0s') + ', wake ' + (vm.wake_on_network !== false ? 'on' : 'off'), 'activity-timeout', async () => {
+				const timeout = prompt('Pause after this idle duration (e.g. 5m; 0 disables). Idle means below 1% host CPU and no NIC traffic.', vm.activity_timeout || '0');
 				if (timeout === null) return;
+				const diskTimeout = prompt('Total idle duration before spilling RAM to disk (e.g. 15m; 0 disables). Must exceed a nonzero pause timeout. Unavailable with VSock.', vm.activity_disk_timeout || '0');
+				if (diskTimeout === null) return;
+				const wake = confirm('Enable automatic wake on incoming network traffic? Cancel selects manual Resume.');
 				await api('/api/v1/vms/activity-timeout', {
 					method: 'POST', headers: {'Content-Type': 'application/json'},
-					body: JSON.stringify({uid: vm.uid, activity_timeout: timeout.trim()})
+					body: JSON.stringify({uid: vm.uid, activity_timeout: timeout.trim(), activity_disk_timeout: diskTimeout.trim(), wake_on_network: wake})
 				});
 				statusEl.textContent = 'activity timeout updated for ' + vm.uid;
 				await refresh();
@@ -3173,6 +3184,9 @@ const frontendHTML = `<!doctype html>
 				if (runConfig.vsock && !payload.vsock) payload.vsock = runConfig.vsock;
 				payload.io_uring_block = runConfig.io_uring_block;
 				payload.io_uring_queue_depth = runConfig.io_uring_queue_depth;
+				payload.activity_timeout = runConfig.activity_timeout;
+				payload.activity_disk_timeout = runConfig.activity_disk_timeout;
+				payload.wake_on_network = runConfig.wake_on_network;
 				const sshAccess = collectSSHAccess(runConfig);
 				if (sshAccess) payload.ssh_access = sshAccess;
 				const provision = await collectProvisionEntries(runConfig);
