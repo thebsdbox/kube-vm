@@ -435,6 +435,8 @@ const frontendHTML = `<!doctype html>
           <div class="grid compact-grid">
 						<div class="field"><label for="start-uid">Machine ID</label><input id="start-uid" name="uid" placeholder="Automatically generated" /></div>
 						<div class="field"><label for="start-memory">Memory (MiB)</label><input id="start-memory" name="mem" type="number" min="1" value="1024" /></div>
+						<div class="field"><label for="start-memory-balancing">Automatic memory balancing (opt in)</label><input id="start-memory-balancing" name="memory_balancing" type="checkbox" style="width:auto;" /><small class="section-note">Requires the guest virtio_balloon driver. Redistributes spare RAM asynchronously; overcommit is not guaranteed.</small></div>
+						<div class="field"><label for="start-memory-min">Minimum memory (MiB)</label><input id="start-memory-min" name="memory_min" type="number" min="1" step="1" placeholder="Half of configured memory" /><small class="section-note">Only with balancing enabled; a positive floor no greater than configured memory. Blank selects half.</small></div>
 						<div class="field"><label for="start-cpu">Virtual CPUs</label><input id="start-cpu" name="cpu" type="number" min="1" value="1" /></div>
 						<div class="field"><label for="start-activity-timeout">Activity timeout</label><input id="start-activity-timeout" name="activity_timeout" value="0" placeholder="5m" /><small class="section-note">Pause after this idle duration (e.g. 5m). 0 disables. Idle means below 1% host CPU and no NIC traffic.</small></div>
 						<div class="field"><label for="start-activity-disk-timeout">RAM-to-disk timeout</label><input id="start-activity-disk-timeout" name="activity_disk_timeout" value="0" placeholder="15m" /><small class="section-note">Total idle duration before releasing RAM; must exceed Activity timeout. 0 disables. Requires disk-backed TMPDIR.</small></div>
@@ -892,6 +894,8 @@ const frontendHTML = `<!doctype html>
 			return {
 				uid: String(cfg.uid || '').trim(),
 				mem: String(cfg.mem || '').trim(),
+				memory_balancing: cfg.memory_balancing === true,
+				...(cfg.memory_min !== undefined && cfg.memory_min !== '' ? {memory_min: Number(cfg.memory_min)} : {}),
 				cpu: String(cfg.cpu || '').trim(),
 				activity_timeout: String(cfg.activity_timeout || '0').trim(),
 				activity_disk_timeout: String(cfg.activity_disk_timeout || '0').trim(),
@@ -1087,6 +1091,11 @@ const frontendHTML = `<!doctype html>
 
 		function collectFormConfig() {
 			const fd = new FormData(startFormEl);
+			const memoryBalancing = startFormEl.elements.namedItem('memory_balancing')?.checked === true;
+			const memoryMin = String(fd.get('memory_min') || '').trim();
+			if (memoryMin && (!memoryBalancing || !Number.isInteger(Number(memoryMin)) || Number(memoryMin) <= 0 || Number(memoryMin) > Number(fd.get('mem')))) {
+				throw new Error('Minimum memory requires balancing and must be positive and no greater than configured memory.');
+			}
 			const ioUring = !!(ioUringEl && ioUringEl.checked);
 			const depth = Number(fd.get('io_uring_queue_depth') || 32);
 			if (ioUring && (!Number.isInteger(depth) || depth < 0 || depth > 256)) {
@@ -1129,6 +1138,8 @@ const frontendHTML = `<!doctype html>
 			return normalizeConfigPayload({
 				uid: fd.get('uid'),
 				mem: fd.get('mem'),
+				memory_balancing: memoryBalancing,
+				...(memoryMin ? {memory_min: Number(memoryMin)} : {}),
 				cpu: fd.get('cpu'),
 				activity_timeout: fd.get('activity_timeout'),
 				activity_disk_timeout: fd.get('activity_disk_timeout'),
@@ -1157,6 +1168,10 @@ const frontendHTML = `<!doctype html>
 				return;
 			}
 			revealPanel('launch-panel');
+			const balancingInput = startFormEl.elements.namedItem('memory_balancing');
+			const minimumInput = startFormEl.elements.namedItem('memory_min');
+			if (balancingInput) balancingInput.checked = cfg.memory_balancing === true;
+			if (minimumInput) minimumInput.value = cfg.memory_min === undefined ? '' : String(cfg.memory_min);
 			clearProvisionRows();
 			clearSSHAccess();
 			const fields = ['uid', 'mem', 'cpu', 'activity_timeout', 'activity_disk_timeout', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
@@ -1187,11 +1202,12 @@ const frontendHTML = `<!doctype html>
 			const baseDisk = cfg.base_disk ? ', base ' + String(cfg.base_disk).replace(/^.*\/base-disks\//, '') : '';
 			const serialMode = cfg.serial_console ? ', ttyS0' : '';
 			const blockIO = cfg.io_uring_block ? ', io_uring depth ' + (cfg.io_uring_queue_depth || 32) : '';
+			const balancing = cfg.memory_balancing ? ', balanced (min ' + (cfg.memory_min === undefined ? 'half' : cfg.memory_min + ' MiB') + ')' : '';
 			const vsock = cfg.vsock ? ', vsock port ' + cfg.vsock : '';
 			const storage = cfg.cow_base && cfg.cow_overlay
 				? ', cow ' + cfg.cow_base + ' -> ' + cfg.cow_overlay
 				: (cfg.block ? ', block ' + String(cfg.block).split(/\n|,/).filter(Boolean).length : '');
-			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + serialMode + blockIO + vsock;
+			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + serialMode + blockIO + vsock + balancing;
 		}
 
 		function newConfigID() {
@@ -2126,6 +2142,13 @@ const frontendHTML = `<!doctype html>
 			const resources = section('Host resources');
 			resources.appendChild(uiElement('p', 'mono', 'CPU ' + Number(vm.host_cpu_pct || 0).toFixed(1) + '% · ' + Number(vm.host_cpu_sec || 0).toFixed(2) + ' CPU seconds'));
 			resources.appendChild(uiElement('p', 'mono', 'Assigned memory ' + fmtBytes(vm.host_mem_bytes)));
+			const balloon = vm.memory_balloon;
+			if (balloon && balloon.enabled) {
+				resources.appendChild(uiElement('p', 'mono', memoryBalloonState(balloon)));
+				resources.appendChild(uiElement('p', 'mono', 'Floor ' + fmtBytes(balloon.min_memory) + ' · Target ' + fmtBytes(balloon.target_memory) + ' · Actual ' + fmtBytes(balloon.actual_memory) + ' · Guest available ' + fmtBytes(balloon.available_memory)));
+				resources.appendChild(uiElement('p', 'section-note', 'Guest stats updated: ' + (balloon.stats_updated_at ? new Date(balloon.stats_updated_at).toLocaleString() : 'unavailable') + '. Targets are asynchronous, not guaranteed capacity.'));
+				if (balloon.error) resources.appendChild(uiElement('p', 'error-text', balloon.error));
+			}
 			resources.appendChild(uiElement('p', 'mono', 'Uptime ' + fmtUptime(vm.uptime_sec)));
 			const network = section('Network activity');
 			const nics = Array.isArray(vm.nics) ? vm.nics : [];
@@ -2183,6 +2206,15 @@ const frontendHTML = `<!doctype html>
 				: 'Rates: sampling…';
 		}
 
+		function memoryBalloonState(balloon, now = Date.now()) {
+			if (!balloon?.enabled) return 'Memory balancing disabled';
+			if (balloon.error) return 'Memory balancing: suspended — ' + balloon.error;
+			if (!balloon.ready) return 'Memory balancing: waiting for guest driver';
+			const age = now - Date.parse(balloon.stats_updated_at);
+			if (!Number.isFinite(age) || age < 0 || age >= 15000) return 'Memory balancing: stale guest stats; balancing suspended';
+			return 'Memory balancing: ready';
+		}
+
 		function createVMCard(vm, detail = false) {
 			const card = uiElement(detail ? 'div' : 'article', detail ? 'instance-details' : 'vm-card');
 			card.setAttribute('data-instance', vm.uid);
@@ -2206,6 +2238,9 @@ const frontendHTML = `<!doctype html>
 				}
 			}
 			card.appendChild(resources);
+			if (vm.memory_balloon?.enabled) {
+				card.appendChild(uiElement('p', 'section-note', memoryBalloonState(vm.memory_balloon)));
+			}
 			if (!detail) card.appendChild(uiElement('div', 'vm-network', networkLabel(vm) === 'none' ? 'No network attached' : 'Network · ' + networkLabel(vm)));
 			const actions = uiElement('div', 'actions');
 			function button(parent, label, name, callback, className) {
@@ -3183,6 +3218,8 @@ const frontendHTML = `<!doctype html>
         }
 				if (runConfig.vsock && !payload.vsock) payload.vsock = runConfig.vsock;
 				payload.io_uring_block = runConfig.io_uring_block;
+				payload.memory_balancing = runConfig.memory_balancing;
+				if (runConfig.memory_min !== undefined) payload.memory_min = runConfig.memory_min;
 				payload.io_uring_queue_depth = runConfig.io_uring_queue_depth;
 				payload.activity_timeout = runConfig.activity_timeout;
 				payload.activity_disk_timeout = runConfig.activity_disk_timeout;

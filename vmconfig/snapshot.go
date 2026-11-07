@@ -78,6 +78,8 @@ func snapshotOptions(opts Options, state *vmm.VMSnapshot) (Options, error) {
 		InitrdPath:        saved.InitrdPath,
 		Cmdline:           saved.Cmdline,
 		MemMiB:            saved.MemSize >> 20,
+		MemoryBalancing:   saved.MemoryBalancing,
+		MemoryMinMiB:      saved.MemoryMin >> 20,
 		NumCPU:            saved.NumCPU,
 		SerialConsole:     saved.SerialConsole,
 		TapName:           saved.TapName,
@@ -122,6 +124,8 @@ func snapshotDeviceOrder(devices []virtio.DeviceConfig, state *vmm.VMSnapshot) (
 			kind = virtio.ConsoleDeviceID
 		case *virtio.VSockDevice:
 			kind = virtio.SocketDeviceID
+		case *virtio.BalloonDevice:
+			kind = virtio.BalloonDeviceID
 		}
 		byType[kind] = append(byType[kind], device)
 	}

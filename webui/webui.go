@@ -314,6 +314,12 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "missing config payload"})
 				return
 			}
+			if payload, ok := item["payload"].(map[string]any); ok {
+				if _, _, err := control.ParseMemoryOptions(payload); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+			}
 			cfg, err := svc.SaveConfig(item)
 			if err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
@@ -395,6 +401,10 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 		if len(payload) == 0 && svc.DefaultStartPayload != nil {
 			payload = svc.DefaultStartPayload()
+		}
+		if _, _, err := control.ParseMemoryOptions(payload); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
 		}
 		if (!svc.SwitchEnabled || token == "") && switchRequested(payload) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "switch registration requires a configured switch socket and web token"})

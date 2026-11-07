@@ -41,6 +41,7 @@ const (
 	NetworkDeviceID = DeviceID(1)
 	BlockDeviceID   = DeviceID(2)
 	ConsoleDeviceID = DeviceID(3)
+	BalloonDeviceID = DeviceID(5)
 	SocketDeviceID  = DeviceID(19)
 )
 
@@ -133,7 +134,7 @@ const (
 	FRingReset = 1 << 40
 )
 
-// RequiredFeatures are the feature bits negotiated for all virtio devices.
+// RequiredFeatures are the default mandatory transport feature bits.
 const RequiredFeatures = FVersion1 | FRingPacked | FIndirectDesc | FEventIdx
 
 func (id DeviceID) String() string {
@@ -149,6 +150,9 @@ func (id DeviceID) String() string {
 
 	case ConsoleDeviceID:
 		return "console"
+
+	case BalloonDeviceID:
+		return "balloon"
 
 	case SocketDeviceID:
 		return "socket"

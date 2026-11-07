@@ -33,7 +33,9 @@ type Config struct {
 	// MemSize is the size of the VM's memory in bytes.
 	// It must be a multiple of the host's page size.
 	// If MemSize is 0, the VM will have 1G of memory.
-	MemSize int
+	MemSize         int
+	MemoryBalancing bool
+	MemoryMin       int
 
 	// NumCPU is the number of VCPUs attached to the VM.
 	// If NumCPU is 0, the VM will have one VCPU.
@@ -107,6 +109,7 @@ type VM struct {
 	mem           []byte
 	cpu           []*vcpu
 	mmio          *mmio.Bus
+	balloon       *virtio.BalloonDevice
 	serial        *serialDevice
 	irqf          map[int]int // irq:fd
 	pciConfigMu   sync.Mutex
@@ -167,6 +170,8 @@ type SnapshotConfig struct {
 	UID               string
 	NetworkUID        string
 	MemSize           int
+	MemoryBalancing   bool
+	MemoryMin         int
 	NumCPU            int
 	FirmwarePath      string
 	KernelPath        string
@@ -247,6 +252,8 @@ func New(cfg Config) (*VM, error) {
 
 	cfg = cfg.withDefaults()
 	cfg.SnapshotConfig = cfg.SnapshotConfig.withVMDefaults(cfg.MemSize, cfg.NumCPU)
+	cfg.SnapshotConfig.MemoryBalancing = cfg.MemoryBalancing
+	cfg.SnapshotConfig.MemoryMin = cfg.MemoryMin
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
 	}
@@ -381,6 +388,26 @@ func New(cfg Config) (*VM, error) {
 	m.pauseCond = sync.NewCond(&m.pauseMu)
 	if cfg.SerialIn != nil || cfg.SerialOut != nil {
 		m.serial = newSerialDevice(cfg.SerialIn, cfg.SerialOut)
+	}
+
+	if cfg.MemoryBalancing {
+		m.balloon = &virtio.BalloonDevice{
+			MemorySize: uint64(cfg.MemSize), Minimum: uint64(cfg.MemoryMin),
+			MemAt: m.memoryAt, Discard: m.discardBalloonPages,
+		}
+		found := false
+		cfg.Devices = append([]virtio.DeviceConfig(nil), cfg.Devices...)
+		for i, device := range cfg.Devices {
+			if _, ok := device.(*virtio.BalloonDevice); ok {
+				if found {
+					return nil, errors.New("multiple balloon devices are unsupported")
+				}
+				cfg.Devices[i], found = m.balloon, true
+			}
+		}
+		if !found {
+			cfg.Devices = append(cfg.Devices, m.balloon)
+		}
 	}
 
 	m.mmio, err = mmio.NewBus(cfg.Devices, mmio.Config{
@@ -1241,6 +1268,16 @@ func (cfg Config) validate() error {
 	if cfg.MemSize > MemSizeMax {
 		return fmt.Errorf("memory is too large: %d > %d", cfg.MemSize, MemSizeMax)
 	}
+	if cfg.MemoryBalancing {
+		if os.Getpagesize() != virtio.BalloonPageSize {
+			return errors.New("memory balancing requires 4 KiB host pages")
+		}
+		if cfg.MemoryMin <= 0 || cfg.MemoryMin > cfg.MemSize || cfg.MemoryMin%virtio.BalloonPageSize != 0 {
+			return errors.New("minimum memory must be page aligned, positive and no larger than configured memory")
+		}
+	} else if cfg.MemoryMin != 0 {
+		return errors.New("minimum memory requires memory balancing")
+	}
 
 	if cfg.Loader == nil && cfg.Snapshot == nil {
 		return errors.New("loader is not set")
@@ -1261,6 +1298,9 @@ func (cfg Config) withDefaults() Config {
 
 	if cfg.MemSize == 0 {
 		cfg.MemSize = MemSizeDefault
+	}
+	if cfg.MemoryBalancing && cfg.MemoryMin == 0 {
+		cfg.MemoryMin = (cfg.MemSize / 2 / virtio.BalloonPageSize) * virtio.BalloonPageSize
 	}
 
 	return cfg

@@ -18,6 +18,8 @@ Local mode (no daemon) example:
 Useful direct flags:
 
 - `-mem` MiB (default `1024`)
+- `-memory-balancing` opt in to virtio balloon automatic memory redistribution
+- `-memory-min` guest floor in MiB (requires balancing; omitted defaults to half RAM)
 - `-cpu` vCPUs (default `1`)
 - `-kernel` kernel path/URL
 - `-initrd` initrd path/URL
@@ -31,6 +33,54 @@ Useful direct flags:
 - `-tap` TAP interface name
 - `-nat` auto-create TAP with host NAT (Linux only, mutually exclusive with `-tap`)
 - `-vhost-net` request vhost-net acceleration for TAP networking (currently rejected; requires `-tap` and cannot be combined with `-nat`)
+
+### Automatic memory balancing
+
+```sh
+./bin/kubevmctl start --detach --kernel ./bzImage --mem 2048 \
+  --memory-balancing --memory-min 1024
+```
+
+Balancing is disabled unless explicitly requested. The same flags work for
+direct `kube-vm` launches and `kubevmctl template save`; the web launch form and
+saved/recent configurations also retain them. API starts accept
+`"memory_balancing": true` and optional `"memory_min": 1024` in MiB.
+`kubevmctl template start NAME --memory-balancing=false` disables balancing for
+that launch and removes the inherited floor without modifying the saved template.
+Snapshots preserve their saved balloon device and floor; launch overrides cannot
+change checkpoint hardware.
+The configured `--mem` remains the maximum; the minimum must be positive and
+no larger than that maximum, and cannot be specified with balancing disabled.
+Omitting the minimum selects half the maximum (at least 1 MiB).
+
+Use a guest kernel with `CONFIG_VIRTIO_BALLOON` and the relevant virtio transport
+enabled; load `virtio_balloon` for a modular driver. Every five seconds the daemon
+considers only running, unpaused opted-in VMs with a ready driver and guest stats
+newer than 15 seconds. It observes host `MemAvailable` and, where available,
+cgroup v2 memory headroom, reserving the greater of 256 MiB or 10% of effective
+host capacity. Below that reserve it asks guests with spare memory above a
+cushion to surrender at most 64 MiB per guest per tick, never below their floor.
+Above the reserve plus 128 MiB it returns capacity to pressured guests, bounded
+by observed host headroom and pages actually reclaimed. Pending requests are
+not counted as reclaimed capacity.
+
+`kubevmctl examine --json`, daemon List/Examine, and live web status expose
+`memory_balloon`, including readiness, minimum, target, actual guest memory,
+available guest memory, last stats time, and device errors. **Target** is the
+requested guest capacity; **actual** reflects acknowledged balloon pages and
+may lag. A missing driver reports not ready; stale stats suspend adjustments.
+Paused/stopped VMs are excluded. Ballooning is asynchronous and cooperative:
+floors, missing telemetry, busy guests and delayed acknowledgments can prevent
+reclaim. It does not guarantee safe overcommit or prevent host/guest OOM; size
+workloads accordingly and monitor both target and actual.
+
+For a real-VM smoke test, use a host with accessible `/dev/kvm`, launch the
+opted-in example above, and check `kubevmctl examine UID --json` alongside guest
+`/proc/meminfo`. Confirm the guest driver is loaded, readiness is true, statistics
+refresh about every five seconds, and actual memory follows changed targets
+under a controlled workload without crossing the floor. Queue-emulation and
+policy tests can run without KVM, but do not verify guest-driver interoperability
+or actual host memory reclamation.
 
 ### Experimental asynchronous block I/O
 

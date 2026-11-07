@@ -59,6 +59,13 @@ func (s *VMSnapshot) ValidateRestore() error {
 	if len(s.Mem) != s.Config.MemSize || len(s.Mem) < MemSizeMin || len(s.Mem)%os.Getpagesize() != 0 {
 		return errors.New("snapshot memory size is invalid or disagrees with launch metadata")
 	}
+	if s.Config.MemoryBalancing {
+		if s.Config.MemoryMin <= 0 || s.Config.MemoryMin > s.Config.MemSize || s.Config.MemoryMin%virtio.BalloonPageSize != 0 {
+			return errors.New("snapshot minimum memory is invalid")
+		}
+	} else if s.Config.MemoryMin != 0 {
+		return errors.New("snapshot minimum memory requires memory balancing")
+	}
 	if len(s.CPU) < 1 || len(s.CPU) != s.Config.NumCPU {
 		return errors.New("snapshot CPU count disagrees with launch metadata")
 	}
@@ -86,6 +93,7 @@ func (s *VMSnapshot) ValidateRestore() error {
 		wantDisks++
 	}
 	deviceDisks := 0
+	deviceBalloons := 0
 	for _, device := range s.DeviceState {
 		if device.SnapshotVersion != 1 {
 			return errors.New("snapshot device state is missing packed-queue cursor metadata")
@@ -104,6 +112,12 @@ func (s *VMSnapshot) ValidateRestore() error {
 		if device.Type == virtio.BlockDeviceID {
 			deviceDisks++
 		}
+		if device.Type == virtio.BalloonDeviceID {
+			deviceBalloons++
+		}
+	}
+	if (s.Config.MemoryBalancing && deviceBalloons != 1) || (!s.Config.MemoryBalancing && deviceBalloons != 0) {
+		return errors.New("snapshot balloon devices and launch metadata disagree")
 	}
 	if len(s.Storage) != wantDisks || deviceDisks != wantDisks {
 		return errors.New("snapshot disk assets, devices, and launch metadata disagree")

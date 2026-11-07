@@ -98,11 +98,12 @@ type pauseOptionsHandler interface {
 
 // VMSummary describes a running VM instance.
 type VMSummary struct {
-	UID       string `json:"uid"`
-	State     string `json:"state"`
-	IPAddress string `json:"ip_address,omitempty"`
-	UptimeSec int64  `json:"uptime_sec,omitempty"`
-	BaseDisk  string `json:"base_disk,omitempty"`
+	MemoryBalloon virtio.BalloonStatus `json:"memory_balloon"`
+	UID           string               `json:"uid"`
+	State         string               `json:"state"`
+	IPAddress     string               `json:"ip_address,omitempty"`
+	UptimeSec     int64                `json:"uptime_sec,omitempty"`
+	BaseDisk      string               `json:"base_disk,omitempty"`
 }
 
 type VMNIC struct {
@@ -122,6 +123,7 @@ type VMNetworkInterface struct {
 }
 
 type VMDetails struct {
+	MemoryBalloon       virtio.BalloonStatus `json:"memory_balloon"`
 	ActivityTimeout     string               `json:"activity_timeout"`
 	ActivityDiskTimeout string               `json:"activity_disk_timeout"`
 	WakeOnNetwork       bool                 `json:"wake_on_network"`
