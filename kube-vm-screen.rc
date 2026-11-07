@@ -3,7 +3,7 @@ mousetrack on
 bindkey "^[[5~" eval "copy" "stuff ^b"
 bindkey "^[[6~" eval "copy" "stuff ^f"
 sessionname kube-vm-test
-screen 0 sudo "${KUBE_VM_DEMO_VM}" --config "${KUBE_VM_DEMO_CONFIG}" --server
+screen 0 sudo "${KUBE_VM_DEMO_VM}" --config "${KUBE_VM_DEMO_CONFIG}" --server --web-token password --switch-socket /run/kube-vm-switch/control.sock
 split
 focus down
 resize 60%

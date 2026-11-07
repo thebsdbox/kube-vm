@@ -12,7 +12,7 @@ import (
 // Keep these copies byte-identical to the repository's /Dockerfiles examples.
 // They live in this module so standalone builder builds remain self-contained.
 //
-//go:embed Dockerfiles/Dockerfile_*
+//go:embed Dockerfiles/*
 var dockerfiles embed.FS
 
 type dockerfilePreset struct {
