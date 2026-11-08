@@ -861,11 +861,16 @@ func (d *device) newQueue(qs queueState) (*virtq.Queue, error) {
 }
 
 func (d *device) writeQueueNotify(v uint32) error {
-	if !d.isOperatingNormally() {
+	if v >= uint32(len(d.state.queue)) || d.state.queue[v].Ready != 1 {
 		return unix.EPERM
 	}
 
-	if v >= uint32(len(d.state.queue)) || d.state.queue[v].Ready != 1 {
+	if !d.isOperatingNormally() {
+		// Linux primes balloon stats in init_vqs, before setting DRIVER_OK.
+		// The handler polls the submitted buffer once the driver is ready.
+		if d.info.Type == virtio.BalloonDeviceID && v == 2 && d.isConfiguringQueues() {
+			return nil
+		}
 		return unix.EPERM
 	}
 

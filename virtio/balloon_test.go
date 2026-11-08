@@ -174,6 +174,7 @@ func TestBalloonResetAndClose(t *testing.T) {
 	if err := h.Ready(h.GetFeatures()); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := h.changePages(balloonPFNs(2), true); err != nil {
 		t.Fatal(err)
 	}
@@ -188,5 +189,29 @@ func TestBalloonResetAndClose(t *testing.T) {
 	}
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBalloonStatsPollingWaitsForDriverReady(t *testing.T) {
+	d, h, mem, _ := testBalloon(t)
+	binary.LittleEndian.PutUint16(mem[128:], balloonStatAvailable)
+	binary.LittleEndian.PutUint64(mem[130:], 1234)
+	ring := []virtq.Desc{{Addr: 128, Len: 10, Flags: virtq.DescFAvail}}
+	q := virtq.New(ring, nil, nil, virtq.Config{MemAt: d.MemAt})
+	before := q.Snapshot()
+	if err := h.handleQueue(2, q); err != nil {
+		t.Fatal(err)
+	}
+	if q.Snapshot() != before || !d.Status().StatsUpdatedAt.IsZero() {
+		t.Fatal("polling consumed primed statistics before DRIVER_OK")
+	}
+	if err := h.Ready(h.GetFeatures()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.handleQueue(2, q); err != nil {
+		t.Fatal(err)
+	}
+	if q.Snapshot() == before || d.Status().AvailableMemory != 1234 {
+		t.Fatal("primed statistics were not processed after DRIVER_OK")
 	}
 }

@@ -73,9 +73,33 @@ func TestBalloonMMIONegotiationConfigurationAndInflate(t *testing.T) {
 	balloonMMIOWrite(t, b, regQueueDriverLow, 0x2000)
 	balloonMMIOWrite(t, b, regQueueDeviceLow, 0x2004)
 	balloonMMIOWrite(t, b, regQueueReady, 1)
+	balloonMMIOWrite(t, b, regQueueSel, 2)
+	balloonMMIOWrite(t, b, regQueueNum, 4)
+	balloonMMIOWrite(t, b, regQueueDescLow, 0x5000)
+	balloonMMIOWrite(t, b, regQueueDriverLow, 0x6000)
+	balloonMMIOWrite(t, b, regQueueDeviceLow, 0x6004)
+	balloonMMIOWrite(t, b, regQueueReady, 1)
+	// Linux init_vqs primes and kicks stats before probe sets DRIVER_OK.
+	binary.LittleEndian.PutUint16(mem[0x7000:], 6)
+	binary.LittleEndian.PutUint64(mem[0x7002:], balloon.Minimum)
+	*(*virtq.Desc)(unsafe.Pointer(&mem[0x5000])) = virtq.Desc{Addr: 0x7000, Len: 10, Flags: virtq.DescFAvail}
+	balloonMMIOWrite(t, b, regQueueNotify, 2)
+	if balloon.Status().Ready {
+		t.Fatal("priming stats marked the driver ready before DRIVER_OK")
+	}
 	balloonMMIOWrite(t, b, regStatus, operatingNormally)
 	if !balloon.Status().Ready {
 		t.Fatal("Linux balloon negotiation without indirect descriptors failed")
+	}
+	statsDeadline := time.Now().Add(6 * time.Second)
+	for balloon.Status().StatsUpdatedAt.IsZero() {
+		if time.Now().After(statsDeadline) {
+			t.Fatal("primed statistics were not polled after DRIVER_OK")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if balloon.Status().AvailableMemory != balloon.Minimum {
+		t.Fatal("primed statistics reported incorrect available memory")
 	}
 	if err := balloon.SetTarget(balloon.Minimum); err != nil {
 		t.Fatal(err)
@@ -145,5 +169,34 @@ func TestBalloonRequiredFeatureExceptionIsDeviceSpecific(t *testing.T) {
 	console := &device{handler: new(snapshotHandler)}
 	if console.requiredFeatures() != virtio.RequiredFeatures {
 		t.Fatal("existing devices lost required features")
+	}
+}
+
+func TestEarlyQueueNotifyOnlyAllowsConfiguredBalloonStats(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		typ    virtio.DeviceID
+		status uint32
+		queue  uint32
+		ready  uint32
+	}{
+		{"inflate", virtio.BalloonDeviceID, configuringQueues, 0, 1},
+		{"deflate", virtio.BalloonDeviceID, configuringQueues, 1, 1},
+		{"unconfigured stats", virtio.BalloonDeviceID, configuringQueues, 2, 0},
+		{"before features", virtio.BalloonDeviceID, negotiatingFeatures, 2, 1},
+		{"failed", virtio.BalloonDeviceID, configuringQueues | statusFailed, 2, 1},
+		{"needs reset", virtio.BalloonDeviceID, configuringQueues | statusNeedsReset, 2, 1},
+		{"other device", virtio.SocketDeviceID, configuringQueues, 2, 1},
+		{"invalid queue", virtio.BalloonDeviceID, configuringQueues, 16, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &device{info: DeviceInfo{Type: tc.typ}, state: deviceState{status: tc.status}}
+			if tc.queue < uint32(len(d.state.queue)) {
+				d.state.queue[tc.queue].Ready = tc.ready
+			}
+			if err := d.writeQueueNotify(tc.queue); err == nil {
+				t.Fatal("invalid early queue notification was accepted")
+			}
+		})
 	}
 }

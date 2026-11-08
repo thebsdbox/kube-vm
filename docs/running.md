@@ -54,8 +54,10 @@ no larger than that maximum, and cannot be specified with balancing disabled.
 Omitting the minimum selects half the maximum (at least 1 MiB).
 
 Use a guest kernel with `CONFIG_VIRTIO_BALLOON` and the relevant virtio transport
-enabled; load `virtio_balloon` for a modular driver. Every five seconds the daemon
-considers only running, unpaused opted-in VMs with a ready driver and guest stats
+enabled; load `virtio_balloon` for a modular driver. Linux primes its statistics
+queue before marking the driver ready; kube-vm accepts this startup notification
+but waits for driver readiness before polling the buffer. Every five seconds
+the daemon considers only running, unpaused opted-in VMs with a ready driver and guest stats
 newer than 15 seconds. It observes host `MemAvailable` and, where available,
 cgroup v2 memory headroom, reserving the greater of 256 MiB or 10% of effective
 host capacity. Below that reserve it asks guests with spare memory above a

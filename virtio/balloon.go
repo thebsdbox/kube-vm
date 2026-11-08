@@ -224,7 +224,7 @@ func (h *balloonHandler) QueueReady(n int, q *virtq.Queue, notify <-chan struct{
 				}
 			case <-tick:
 			}
-			if err := q.WithAccess(func() error { return h.drain(n, q) }); err != nil {
+			if err := h.handleQueue(n, q); err != nil {
 				h.dev.recordError(err)
 				slog.Error("balloon queue", "queue", n, "error", err)
 				return
@@ -232,6 +232,18 @@ func (h *balloonHandler) QueueReady(n int, q *virtq.Queue, notify <-chan struct{
 		}
 	}()
 	return nil
+}
+
+func (h *balloonHandler) handleQueue(n int, q *virtq.Queue) error {
+	return q.WithAccess(func() error {
+		h.dev.mu.Lock()
+		ready := h.dev.ready
+		h.dev.mu.Unlock()
+		if !ready {
+			return nil
+		}
+		return h.drain(n, q)
+	})
 }
 
 func (h *balloonHandler) drain(n int, q *virtq.Queue) error {
