@@ -51,6 +51,52 @@ history; use the query parameter only when required by a legacy client.
 
 ## Web API (Current)
 
+### Terminal statistics dashboard
+
+`kubevmctl stats` mirrors the web statistics explorer in the terminal: daemon
+summary cards, an instance table, and live `asciigraph` line charts. It refreshes
+every five seconds, retains up to 720 samples within a 15-minute window, and
+restores the terminal on Ctrl+C. History starts when the command starts; it does
+not invent past samples. Redirected output defaults to one snapshot.
+
+Live terminal charts are paged to fit the terminal: press **n/p** to switch graph
+pages, **s** to cycle fleet/VM/device sources, and **q** to quit. Wide terminals
+use two chart columns. For the complete instance/device table, use `--once`.
+The instance table fills the rows remaining below the graphs, automatically
+expanding or shrinking when the terminal is resized. An overflow notice reports
+instances that do not fit; redirected output and `--once` list every instance.
+Instance states use the web UI's default dark-theme colours: running is green,
+idle is light blue, paused is amber, and stopped is red. Terminal `list` output
+uses the same colours; redirected output stays plain. Set `NO_COLOR` to disable
+state colours.
+
+- `kubevmctl stats guest` selects a VM by UID or unique prefix.
+- `kubevmctl stats --sources` lists fleet, VM, disk and NIC source identifiers.
+- `kubevmctl stats --source vm:guest:disk:0 --metric throughput,iops,latency`
+  inspects a disk (device indices are zero-based).
+- `kubevmctl stats --source vm:guest:nic:0 --metric network,packets`
+  inspects a NIC; RX/TX and read/write remain separate chart series.
+- `kubevmctl stats --metric cpu,memory --interval 2s --window 5m`
+  selects metrics, refresh interval and visible history.
+- `kubevmctl stats --once` prints one plain snapshot, including VM device details
+  when a VM source is selected. Rates show **n/a** until a second sample arrives.
+- `kubevmctl stats --watch --samples 10` produces ten timed frames even when
+  redirected. `--width` and `--height` control graph dimensions.
+
+Metric names: `cpu`, `memory`, `throughput`, `iops`, `latency`, `pending`,
+`errors`, `network`, `packets`, `runtime`, `heap`, and `balloon`. Byte axes use
+IEC units; I/O and network rates use counter deltas divided by elapsed seconds.
+Average interval latency is weighted by completed I/O count. Counter resets,
+restarts, disappearing devices and gaps over 20 seconds restart rate sampling.
+Unavailable measurements remain gaps, rather than false zero activity.
+
+The CLI uses the control socket's `stats` action, backed by the same daemon/VM
+snapshots as the web API. Rebuild/restart the daemon as well as the CLI after
+upgrading. Daemon RSS and runtime statistics are measured in the daemon process,
+never in the CLI process.
+
+### HTTP endpoints
+
 - `GET /api/v1/vms`
 - `POST /api/v1/vms/start`
   - Optional `"activity_timeout":"5m"` automatically pauses continuously idle

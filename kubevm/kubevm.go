@@ -1490,6 +1490,18 @@ func (s *vmServer) vmStats() []vmStats {
 	return stats
 }
 
+// Statistics exposes the web dashboard's data through the control socket.
+func (s *vmServer) Statistics() control.StatsSnapshot {
+	result := control.StatsSnapshot{Daemon: control.DaemonStats(s.daemonStats())}
+	for _, vm := range s.vmStats() {
+		details := vmDetailsFromSnapshot(vm)
+		// Statistics must not disclose provisioning credentials.
+		details.SSHPrivateKey, details.SSHPublicKey = "", ""
+		result.VMs = append(result.VMs, details)
+	}
+	return result
+}
+
 func (s *vmServer) daemonStats() daemonStats {
 	s.mu.Lock()
 	count := len(s.vms)

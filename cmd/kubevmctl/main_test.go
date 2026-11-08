@@ -260,6 +260,40 @@ func TestTemplateStartPreservesBootSettingsWithUIDOverride(t *testing.T) {
 	}
 }
 
+func TestTemplateStartMultipleInstancesUsesUIDSequence(t *testing.T) {
+	socket := startCatalogDaemon(t)
+	if _, err := saveTemplate(socket, "nginx", map[string]any{"kernel": "test-kernel"}); err != nil {
+		t.Fatal(err)
+	}
+	oldDial, oldSocket, oldUID, oldDetach := controlDial, socketPath, uid, detach
+	t.Cleanup(func() { controlDial, socketPath, uid, detach = oldDial, oldSocket, oldUID, oldDetach })
+	var started []map[string]any
+	controlDial = func(path, action string, payload map[string]any) (control.Response, error) {
+		if action == "start" {
+			started = append(started, payload)
+			return control.Response{OK: true, UID: fmt.Sprint(payload["uid"])}, nil
+		}
+		return control.Dial(path, action, payload)
+	}
+	socketPath = socket
+	cmd := newTemplateStartCmd()
+	cmd.SetArgs([]string{"nginx", "--count", "3", "--detach"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if len(started) != 3 {
+		t.Fatalf("launched %d VMs, want 3", len(started))
+	}
+	for i, req := range started {
+		if req["uid"] != fmt.Sprintf("nginx-%d", i) {
+			t.Fatalf("started[%d].uid = %v, want %q", i, req["uid"], fmt.Sprintf("nginx-%d", i))
+		}
+		if req["kernel"] != "test-kernel" {
+			t.Fatalf("started[%d].kernel = %v, want %q", i, req["kernel"], "test-kernel")
+		}
+	}
+}
+
 func TestResolveSSHTargetUsesIPAddressDirectly(t *testing.T) {
 	got, err := resolveSSHTarget("/tmp/unused.sock", "10.0.2.15", "")
 	if err != nil {

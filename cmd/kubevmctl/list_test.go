@@ -65,6 +65,65 @@ func TestListEmptyOutput(t *testing.T) {
 	}
 }
 
+func TestListUIDFlagPrintsOnlyUIDs(t *testing.T) {
+	oldDial := controlDial
+	t.Cleanup(func() { controlDial = oldDial })
+	controlDial = func(_ string, action string, _ map[string]any) (control.Response, error) {
+		if action != "list" {
+			t.Fatalf("action = %q, want list", action)
+		}
+		return control.Response{OK: true, VMs: []control.VMSummary{{UID: "vm-a"}, {UID: "vm-b"}}}, nil
+	}
+
+	cmd := newRootCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"list", "-u"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	buf := &bytes.Buffer{}
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	cmd.SetArgs([]string{"list", "-u"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(buf.String()); got != "vm-a\nvm-b" {
+		t.Fatalf("uids-only output = %q, want %q", got, "vm-a\nvm-b")
+	}
+}
+
+func TestStatsCommandShowsSummaryAndGraphs(t *testing.T) {
+	oldDial := controlDial
+	t.Cleanup(func() { controlDial = oldDial })
+	controlDial = func(_ string, action string, payload map[string]any) (control.Response, error) {
+		switch action {
+		case "stats":
+			return control.Response{OK: true, Stats: &control.StatsSnapshot{
+				Daemon: control.DaemonStats{State: "running", VMTotal: 1, RSSBytes: 64 << 20},
+				VMs: []control.VMDetails{{UID: "vm-a", State: "running", MemMiB: 2048, HostCPUPct: 42.5, HostMemBytes: 1024 * 1024 * 1024, NATGuestIP: "10.0.2.15"}},
+			}}, nil
+		default:
+			t.Fatalf("unexpected action %q", action)
+			return control.Response{}, nil
+		}
+	}
+	cmd := newRootCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"stats", "--once"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "vm-a") || !strings.Contains(got, "CPU") || !strings.Contains(got, "Memory") {
+		t.Fatalf("stats output = %q; want VM summary and graph labels", got)
+	}
+}
+
 func TestListAndStatusDisplayLifecycleStates(t *testing.T) {
 	oldDial, oldUID := controlDial, uid
 	t.Cleanup(func() { controlDial, uid = oldDial, oldUID })

@@ -167,6 +167,7 @@ type Request struct {
 
 // Response is sent back over the control socket.
 type Response struct {
+	Stats   *StatsSnapshot   `json:"stats,omitempty"`
 	Configs []map[string]any `json:"configs,omitempty"`
 	Config  map[string]any   `json:"config,omitempty"`
 	OK      bool             `json:"ok"`
@@ -262,6 +263,13 @@ func handleRequest(req Request, handler Handler) Response {
 	uid := uidFromPayload(req.Payload)
 
 	switch action {
+	case "stats":
+		provider, ok := handler.(interface{ Statistics() StatsSnapshot })
+		if !ok {
+			return Response{Error: "statistics are not supported by this daemon; upgrade kube-vm"}
+		}
+		snapshot := provider.Statistics()
+		return Response{OK: true, Stats: &snapshot}
 	case "configs-list", "config-save", "config-delete", "config-promote":
 		catalog, ok := handler.(ConfigHandler)
 		if !ok {
