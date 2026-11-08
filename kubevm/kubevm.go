@@ -40,6 +40,8 @@ import (
 
 type Options struct {
 	MemSize           int
+	MemoryBalancing   bool
+	MemoryMinMiB      int
 	NumCPU            int
 	FirmwarePath      string
 	KernelPath        string
@@ -107,6 +109,17 @@ func generateVMSSHKeyPair() (string, string, error) {
 }
 
 func Run(ctx context.Context, opts Options) error {
+	memoryPayload := map[string]any{"mem": opts.MemSize, "memory_balancing": opts.MemoryBalancing}
+	if opts.MemoryMinMiB != 0 {
+		memoryPayload["memory_min"] = opts.MemoryMinMiB
+	}
+	_, memoryMinimum, err := control.ParseMemoryOptions(memoryPayload)
+	if err != nil {
+		return err
+	}
+	if opts.MemoryBalancing {
+		opts.MemoryMinMiB = memoryMinimum
+	}
 	if len(opts.VSOCKForwards) > 0 && opts.ServerMode {
 		return errors.New("vsock host forwards require local mode")
 	}
@@ -153,6 +166,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	server.defaultStart = map[string]any{
 		"mem":                  opts.MemSize,
+		"memory_balancing":     opts.MemoryBalancing,
 		"cpu":                  opts.NumCPU,
 		"firmware":             opts.FirmwarePath,
 		"kernel":               opts.KernelPath,
@@ -168,6 +182,9 @@ func Run(ctx context.Context, opts Options) error {
 		"io_uring_queue_depth": opts.IOUringQueueDepth,
 		"vsock":                opts.VSOCKPort,
 		"vsock-cid":            opts.VSOCKCID,
+	}
+	if opts.MemoryMinMiB != 0 {
+		server.defaultStart["memory_min"] = opts.MemoryMinMiB
 	}
 	if len(opts.BlockSpecs) > 0 {
 		server.defaultStart["block"] = append([]string(nil), opts.BlockSpecs...)
@@ -189,6 +206,7 @@ func Run(ctx context.Context, opts Options) error {
 			fmt.Fprintf(os.Stderr, "kube-vm: control server: %v\n", err)
 		}
 	}()
+	go server.balanceMemory(ctx)
 
 	if opts.WebPort > 0 {
 		addr := net.JoinHostPort(opts.WebHost, strconv.Itoa(opts.WebPort))
@@ -268,6 +286,8 @@ func runLocalVM(ctx context.Context, opts Options) error {
 		Cmdline:           opts.Cmdline,
 		SerialConsole:     opts.SerialConsole,
 		MemMiB:            opts.MemSize,
+		MemoryBalancing:   opts.MemoryBalancing,
+		MemoryMinMiB:      opts.MemoryMinMiB,
 		NumCPU:            opts.NumCPU,
 		TapName:           opts.TapName,
 		MAC:               opts.MAC,
@@ -298,6 +318,11 @@ func runLocalVM(ctx context.Context, opts Options) error {
 		return err
 	}
 	defer m.Close()
+	if server := localMemoryBalancer(m, cfg); server != nil {
+		balanceCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go server.balanceMemory(balanceCtx)
+	}
 
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		old, err := term.MakeRaw(int(os.Stdin.Fd()))
@@ -376,11 +401,12 @@ func (s *vmServer) List() []control.VMSummary {
 	for _, vm := range vms {
 		snap := vm.snapshot(now)
 		summaries = append(summaries, control.VMSummary{
-			UID:       snap.UID,
-			State:     snap.State,
-			IPAddress: snap.NATGuestIP,
-			UptimeSec: snap.UptimeSec,
-			BaseDisk:  baseDiskFromBlockSpecs(snap.Block),
+			MemoryBalloon: snap.MemoryBalloon,
+			UID:           snap.UID,
+			State:         snap.State,
+			IPAddress:     snap.NATGuestIP,
+			UptimeSec:     snap.UptimeSec,
+			BaseDisk:      baseDiskFromBlockSpecs(snap.Block),
 		})
 	}
 	sort.Slice(summaries, func(i, j int) bool {
@@ -496,6 +522,10 @@ func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
 }
 
 func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
+	memoryBalancing, memoryMinimum, err := control.ParseMemoryOptions(payload)
+	if err != nil {
+		return "", err
+	}
 	activityOptions, err := control.ParseActivityOptions(payload)
 	if err != nil {
 		return "", err
@@ -670,6 +700,8 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		Cmdline:           asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
 		SerialConsole:     asBool(payload, "serial_console", false),
 		MemMiB:            asInt(payload, "mem", 1024),
+		MemoryBalancing:   memoryBalancing,
+		MemoryMinMiB:      memoryMinimum,
 		NumCPU:            asInt(payload, "cpu", 1),
 		TapName:           asString(payload, "tap", ""),
 		MAC:               asString(payload, "mac", ""),
@@ -1044,6 +1076,7 @@ type vmController struct {
 }
 
 type vmStats struct {
+	MemoryBalloon       virtio.BalloonStatus         `json:"memory_balloon"`
 	ActivityTimeout     string                       `json:"activity_timeout"`
 	ActivityDiskTimeout string                       `json:"activity_disk_timeout"`
 	WakeOnNetwork       bool                         `json:"wake_on_network"`
@@ -1108,6 +1141,7 @@ type daemonStats struct {
 
 func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 	out := control.VMDetails{
+		MemoryBalloon:       snap.MemoryBalloon,
 		ActivityTimeout:     snap.ActivityTimeout,
 		ActivityDiskTimeout: snap.ActivityDiskTimeout,
 		WakeOnNetwork:       snap.WakeOnNetwork,
@@ -1366,6 +1400,8 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 	}
 	if c.vm == nil {
 		out.HostMemBytes = 0
+	} else {
+		out.MemoryBalloon = c.vm.MemoryBalloon()
 	}
 	if len(c.block) > 0 {
 		out.Block = append([]string(nil), c.block...)
@@ -1637,6 +1673,9 @@ func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error)
 		return nil, errors.New("SSH provisioning cannot be saved")
 	}
 	if _, err := control.ParseActivityOptions(payload); err != nil {
+		return nil, err
+	}
+	if _, _, err := control.ParseMemoryOptions(payload); err != nil {
 		return nil, err
 	}
 	id := strings.TrimSpace(asString(item, "id", ""))

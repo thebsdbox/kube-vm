@@ -31,7 +31,7 @@ func (b *Bus) ValidateSnapshotSupport() error {
 			if _, ok := d.handler.(blockSnapshot); !ok {
 				return fmt.Errorf("device %d: block handler does not support storage snapshots", i)
 			}
-		case virtio.NetworkDeviceID, virtio.ConsoleDeviceID:
+		case virtio.NetworkDeviceID, virtio.ConsoleDeviceID, virtio.BalloonDeviceID:
 		case virtio.SocketDeviceID:
 			return fmt.Errorf("device %d: VSock snapshots are unsupported (live connections cannot be restored)", i)
 		default:

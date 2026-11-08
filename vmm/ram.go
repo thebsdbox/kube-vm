@@ -87,6 +87,11 @@ func (m *VM) resumeRAM() error {
 		if err := m.readPausedRAM(m.mem); err != nil {
 			return err
 		}
+		if m.balloon != nil {
+			if err := m.balloon.Reclaim(); err != nil {
+				return err
+			}
+		}
 		m.closeRAMFile()
 	}
 	m.wakeArmed.Store(false)

@@ -6,6 +6,21 @@ Bootstrap protected credentials, configure paths and TLS, and connect the VM and
 
 ## Shared configuration and coordinated startup
 
+Memory balancing is **off by default**. Opt in per VM with
+`kubevmctl start --memory-balancing --mem 2048 --memory-min 1024`, or the
+**Automatic memory balancing** checkbox and optional minimum in the web launch
+form. Saved/recent configurations and `kubevmctl template save` preserve these
+settings; older configurations remain disabled. `kube-vm` accepts the same flags
+for direct launch or daemon default launch settings. An omitted minimum selects
+half the configured RAM (at least 1 MiB); an explicit minimum must be positive,
+no greater than `--mem`, and requires balancing enabled. API launch fields are
+`memory_balancing` (boolean) and optional `memory_min` (integer MiB).
+
+The guest kernel must enable `CONFIG_VIRTIO_BALLOON` and its virtio transport
+driver; load `virtio_balloon` if modular. Missing drivers or stale guest statistics
+suspend redistribution. See [memory balancing](running.md#automatic-memory-balancing)
+for host reserves and asynchronous behavior.
+
 Initialize a protected installation without manually creating credentials:
 
 ```sh

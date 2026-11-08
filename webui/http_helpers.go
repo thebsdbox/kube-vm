@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,6 +78,19 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 	copyFormValue(payload, r, "vhost")
 	copyFormValue(payload, r, "snapshot")
 	copyFormValue(payload, r, "mem")
+	if values, present := r.Form["memory_balancing"]; present {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false" && values[0] != "on") {
+			return "", nil, fmt.Errorf("memory_balancing must be a boolean")
+		}
+		payload["memory_balancing"] = values[0] != "false"
+	}
+	if raw := strings.TrimSpace(r.FormValue("memory_min")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || len(r.Form["memory_min"]) != 1 {
+			return "", nil, fmt.Errorf("memory_min must be an integer MiB value")
+		}
+		payload["memory_min"] = value
+	}
 	copyFormValue(payload, r, "cpu")
 	copyFormValue(payload, r, "activity_timeout")
 	copyFormValue(payload, r, "activity_disk_timeout")

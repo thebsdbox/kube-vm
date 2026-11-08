@@ -37,6 +37,8 @@ type Options struct {
 	Cmdline           string
 	SerialConsole     bool
 	MemMiB            int
+	MemoryBalancing   bool
+	MemoryMinMiB      int
 	NumCPU            int
 	TapName           string
 	MAC               string
@@ -72,6 +74,9 @@ func ValidateIOUringOptions(enabled bool, depth int) error {
 
 // Build creates a vmm.Config and optional network metadata from a normalized options set.
 func Build(opts Options) (vmm.Config, vmnet.Config, error) {
+	if err := ValidateMemoryBalancingOptions(opts.MemoryBalancing, opts.MemoryMinMiB, opts.MemMiB); err != nil {
+		return vmm.Config{}, vmnet.Config{}, err
+	}
 	if _, err := ParseVSockForwards(opts.VSOCKForwards); err != nil {
 		return vmm.Config{}, vmnet.Config{}, err
 	}
@@ -193,16 +198,18 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 	}
 
 	cfg := vmm.Config{
-		MemSize:   memMiB << 20,
-		NumCPU:    numCPU,
-		Loader:    loader,
-		Snapshot:  state,
-		SerialIn:  opts.ConsoleIn,
-		SerialOut: opts.ConsoleOut,
+		MemSize:         memMiB << 20,
+		MemoryBalancing: opts.MemoryBalancing,
+		NumCPU:          numCPU,
+		Loader:          loader,
+		Snapshot:        state,
+		SerialIn:        opts.ConsoleIn,
+		SerialOut:       opts.ConsoleOut,
 		SnapshotConfig: vmm.SnapshotConfig{
 			UID:               opts.UID,
 			NetworkUID:        opts.NetworkUID,
 			MemSize:           memMiB << 20,
+			MemoryBalancing:   opts.MemoryBalancing,
 			NumCPU:            numCPU,
 			FirmwarePath:      opts.FirmwarePath,
 			KernelPath:        snapshotKernel,
@@ -219,8 +226,21 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 			BlockSpecs:        append([]string(nil), opts.BlockSpecs...),
 		},
 	}
+	if opts.MemoryBalancing {
+		minimum := opts.MemoryMinMiB
+		if minimum == 0 {
+			minimum = memMiB / 2
+			if minimum == 0 {
+				minimum = 1
+			}
+		}
+		cfg.MemoryMin = minimum << 20
+		cfg.SnapshotConfig.MemoryMin = cfg.MemoryMin
+		cfg.Devices = append(cfg.Devices, &virtio.BalloonDevice{})
+	}
 	if state != nil {
 		cfg.MemSize, cfg.NumCPU = state.Config.MemSize, state.Config.NumCPU
+		cfg.MemoryBalancing, cfg.MemoryMin = state.Config.MemoryBalancing, state.Config.MemoryMin
 		cfg.SnapshotConfig = state.Config
 		cfg.SnapshotConfig.NetworkUID = opts.NetworkUID
 		cfg.SnapshotConfig.TapName = opts.TapName

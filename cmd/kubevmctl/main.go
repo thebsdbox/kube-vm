@@ -428,6 +428,9 @@ func newTemplateSaveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := addMemoryPayload(cmd, payload); err != nil {
+				return err
+			}
 			item, err := saveTemplate(socketPath, args[0], payload)
 			if err != nil {
 				return err
@@ -444,6 +447,7 @@ func newTemplateSaveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cmdline, "cmdline", "console=hvc0 root=/dev/vda reboot=t", "guest kernel command line")
 	cmd.Flags().BoolVar(&serialConsole, "serial-console", false, "attach a COM1 serial console and switch the stock cmdline to ttyS0 unless --cmdline overrides it")
 	cmd.Flags().IntVar(&memSize, "mem", 1024, "set the VM's memory size in MiB")
+	registerMemoryFlags(cmd)
 	cmd.Flags().IntVar(&numCPU, "cpu", 1, "set the number of VCPUs")
 	cmd.Flags().StringVar(&activityTimeout, "activity-timeout", "0", "automatically pause after this idle duration (e.g. 5m; 0 disables)")
 	registerActivityFlags(cmd)
@@ -525,12 +529,15 @@ func newTemplateStartCmd() *cobra.Command {
 			if payload == nil {
 				return fmt.Errorf("template %q not found", args[0])
 			}
+			copyPayload := map[string]any{}
+			for k, v := range payload {
+				copyPayload[k] = v
+			}
+			payload = copyPayload
+			if err := addMemoryPayload(cmd, payload); err != nil {
+				return err
+			}
 			if uid != "" {
-				copyPayload := map[string]any{}
-				for k, v := range payload {
-					copyPayload[k] = v
-				}
-				payload = copyPayload
 				payload["uid"] = uid
 			}
 			resp, err := controlDial(socketPath, "start", payload)
@@ -552,6 +559,7 @@ func newTemplateStartCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&uid, "uid", "u", uid, "VM UID to target")
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "start VM and return without attaching console")
+	registerMemoryFlags(cmd)
 	return cmd
 }
 
@@ -694,6 +702,11 @@ func printVMDetails(w io.Writer, vm control.VMDetails) {
 	fmt.Fprintf(w, "nat_gateway=%s\n", vm.NATGateway)
 	fmt.Fprintf(w, "nat_guest_ip=%s\n", vm.NATGuestIP)
 	fmt.Fprintf(w, "host_mem_bytes=%d\n", vm.HostMemBytes)
+	if vm.MemoryBalloon.Enabled {
+		b := vm.MemoryBalloon
+		fmt.Fprintf(w, "memory_balancing=true\nmemory_balloon_ready=%t\nmemory_min_bytes=%d\nmemory_target_bytes=%d\nmemory_actual_bytes=%d\nmemory_available_bytes=%d\nmemory_stats_updated_at=%s\nmemory_balloon_error=%s\n",
+			b.Ready, b.MinMemory, b.TargetMemory, b.ActualMemory, b.AvailableMemory, b.StatsUpdatedAt.Format(time.RFC3339), b.Error)
+	}
 	fmt.Fprintf(w, "host_cpu_sec=%.6f\n", vm.HostCPUSec)
 	fmt.Fprintf(w, "host_cpu_pct=%.2f\n", vm.HostCPUPct)
 	fmt.Fprintf(w, "last_error=%s\n", vm.LastError)
@@ -747,6 +760,9 @@ func newStartCmd() *cobra.Command {
 		Short:   "Start a VM",
 		Args:    cobra.MaximumNArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := addMemoryPayload(cmd, map[string]any{"mem": memSize}); err != nil {
+				return err
+			}
 			if _, err := control.ParseActivityOptions(activityPayload()); err != nil {
 				return err
 			}
@@ -798,6 +814,9 @@ func newStartCmd() *cobra.Command {
 				"activity_disk_timeout": activityDiskTimeout,
 				"wake_on_network":       activityWakeOnNetwork,
 			}
+			if err := addMemoryPayload(cmd, payload); err != nil {
+				return err
+			}
 			if strings.TrimSpace(baseDisk) != "" {
 				payload["base_disk"] = baseDisk
 			}
@@ -848,6 +867,7 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cmdline, "cmdline", "console=hvc0 root=/dev/vda reboot=t", "guest kernel command line")
 	cmd.Flags().BoolVar(&serialConsole, "serial-console", false, "attach a COM1 serial console and switch the stock cmdline to ttyS0 unless --cmdline overrides it")
 	cmd.Flags().IntVar(&memSize, "mem", 1024, "set the VM's memory size in MiB")
+	registerMemoryFlags(cmd)
 	cmd.Flags().IntVar(&numCPU, "cpu", 1, "set the number of VCPUs")
 	cmd.Flags().StringVar(&activityTimeout, "activity-timeout", "0", "automatically pause after this idle duration (e.g. 5m; 0 disables)")
 	registerActivityFlags(cmd)

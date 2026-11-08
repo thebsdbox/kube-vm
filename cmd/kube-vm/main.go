@@ -12,6 +12,7 @@ import (
 
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm-builder/pkg/protocol"
+	"kube-vm/control"
 	kubevm "kube-vm/kubevm"
 	"kube-vm/switchclient"
 	"kube-vm/vmconfig"
@@ -37,6 +38,7 @@ func main() {
 	flag.StringVar(&configPath, "config", sharedconfig.DefaultPath, "protected shared JSON configuration")
 
 	flag.IntVar(&opts.MemSize, "mem", opts.MemSize, "set the VM's memory size in MiB")
+	registerMemoryFlags(flag.CommandLine, &opts)
 	flag.IntVar(&opts.NumCPU, "cpu", opts.NumCPU, "set the number of VCPUs")
 	flag.StringVar(&opts.FirmwarePath, "firmware", opts.FirmwarePath, "boot guest from firmware image (BIOS/UEFI blob)")
 	flag.StringVar(&opts.KernelPath, "kernel", opts.KernelPath, "load bzImage from file or URL")
@@ -71,6 +73,10 @@ func main() {
 	flag.Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
 	registerBlockIOFlags(flag.CommandLine, &opts)
 	if err := flag.CommandLine.Parse(standaloneArgs(os.Args[1:])); err != nil {
+		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
+		os.Exit(2)
+	}
+	if err := validateMemoryFlags(flag.CommandLine, opts); err != nil {
 		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
 		os.Exit(2)
 	}
@@ -114,6 +120,22 @@ func main() {
 func registerBlockIOFlags(flags *flag.FlagSet, opts *kubevm.Options) {
 	flags.BoolVar(&opts.IOUring, "io-uring-block", false, "enable io_uring block acceleration when available (Linux only)")
 	flags.IntVar(&opts.IOUringQueueDepth, "io-uring-queue-depth", vmconfig.DefaultIOUringQueueDepth, "io_uring block queue depth (1..256; 0 uses 32)")
+}
+
+func registerMemoryFlags(flags *flag.FlagSet, opts *kubevm.Options) {
+	flags.BoolVar(&opts.MemoryBalancing, "memory-balancing", false, "opt in to automatic virtio balloon memory redistribution")
+	flags.IntVar(&opts.MemoryMinMiB, "memory-min", 0, "minimum guest memory in MiB (requires memory-balancing; default half of mem)")
+}
+
+func validateMemoryFlags(flags *flag.FlagSet, opts kubevm.Options) error {
+	payload := map[string]any{"mem": opts.MemSize, "memory_balancing": opts.MemoryBalancing}
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "memory-min" {
+			payload["memory_min"] = opts.MemoryMinMiB
+		}
+	})
+	_, _, err := control.ParseMemoryOptions(payload)
+	return err
 }
 
 func runConfig(args []string, out io.Writer) error {

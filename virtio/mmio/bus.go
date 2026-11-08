@@ -141,6 +141,9 @@ func NewBus(devices []virtio.DeviceConfig, cfg Config) (*Bus, error) {
 		}
 
 		b.dev[i] = d
+		if notifier, ok := h.(interface{ SetConfigNotifier(func() error) }); ok {
+			notifier.SetConfigNotifier(d.notifyConfigChange)
+		}
 
 		irq++
 		addr += sz
@@ -285,7 +288,7 @@ func (b *Bus) RestoreDeviceState(states []DeviceState) error {
 			(ds.Status&statusFeaturesOK != 0 && ds.Status&negotiatingFeatures != negotiatingFeatures) {
 			return fmt.Errorf("device %d: invalid device status", i)
 		}
-		if ds.Status&statusDriverOK != 0 && (ds.DriverFeatures&virtio.RequiredFeatures != virtio.RequiredFeatures || ds.Status&configuringQueues != configuringQueues) {
+		if ds.Status&statusDriverOK != 0 && (ds.DriverFeatures&d.requiredFeatures() != d.requiredFeatures() || ds.Status&configuringQueues != configuringQueues) {
 			return fmt.Errorf("device %d: invalid ready status/features", i)
 		}
 		if ds.Status&statusDriverOK != 0 && d.info.Type == virtio.BlockDeviceID {
@@ -480,7 +483,7 @@ func (d *device) readMMIO(off int, p []byte) error {
 		switch {
 		case off >= regDeviceConfigStart:
 			if err := d.handler.ReadConfig(p, off-regDeviceConfigStart); err != nil {
-				panic(err)
+				return err
 			}
 
 		default:
@@ -544,6 +547,12 @@ func (d *device) writeMMIO(off int, p []byte) error {
 		return d.writeQueueDeviceHigh(le.Uint32(p))
 
 	default:
+		if off >= regDeviceConfigStart {
+			if writer, ok := d.handler.(interface{ WriteConfig([]byte, int) error }); ok {
+				return writer.WriteConfig(p, off-regDeviceConfigStart)
+			}
+			return unix.EPERM
+		}
 		panic(off)
 	}
 }
@@ -572,7 +581,7 @@ func (d *device) writeStatus(v uint32) error {
 	}
 
 	if d.isOperatingNormally() {
-		if d.state.driverFeatures&virtio.RequiredFeatures != virtio.RequiredFeatures {
+		if d.state.driverFeatures&d.requiredFeatures() != d.requiredFeatures() {
 			panic("missing required feature bits")
 		}
 
@@ -644,7 +653,8 @@ func (d *device) writeDriverFeatures(v uint32) error {
 		return unix.EPERM
 	}
 
-	d.state.driverFeatures |= uint64(v) << (32 * d.state.driverFeaturesSel)
+	shift := 32 * d.state.driverFeaturesSel
+	d.state.driverFeatures = d.state.driverFeatures&^(uint64(0xffffffff)<<shift) | uint64(v)<<shift
 
 	if d.state.driverFeatures&^d.getFeatures() != 0 {
 		return unix.EINVAL
@@ -769,6 +779,8 @@ func validQueueNumber(typ virtio.DeviceID, n int) bool {
 		return n >= 0 && n < 2
 	case virtio.SocketDeviceID:
 		return n >= 0 && n < 3
+	case virtio.BalloonDeviceID:
+		return n >= 0 && n < 3
 	default:
 		return false
 	}
@@ -849,11 +861,16 @@ func (d *device) newQueue(qs queueState) (*virtq.Queue, error) {
 }
 
 func (d *device) writeQueueNotify(v uint32) error {
-	if !d.isOperatingNormally() {
+	if v >= uint32(len(d.state.queue)) || d.state.queue[v].Ready != 1 {
 		return unix.EPERM
 	}
 
-	if v >= uint32(len(d.state.queue)) || d.state.queue[v].Ready != 1 {
+	if !d.isOperatingNormally() {
+		// Linux primes balloon stats in init_vqs, before setting DRIVER_OK.
+		// The handler polls the submitted buffer once the driver is ready.
+		if d.info.Type == virtio.BalloonDeviceID && v == 2 && d.isConfiguringQueues() {
+			return nil
+		}
 		return unix.EPERM
 	}
 
@@ -880,6 +897,29 @@ func (d *device) writeInterruptAck(v uint32) error {
 
 func (d *device) getFeatures() uint64 {
 	return virtio.RequiredFeatures | d.handler.GetFeatures()
+}
+
+func (d *device) requiredFeatures() uint64 {
+	if h, ok := d.handler.(interface{ RequiredFeatures() uint64 }); ok {
+		return h.RequiredFeatures()
+	}
+	return virtio.RequiredFeatures
+}
+
+func (d *device) notifyConfigChange() error {
+	d.mu.Lock()
+	if d.bus.closed.Load() {
+		d.mu.Unlock()
+		return fmt.Errorf("virtio bus is closed")
+	}
+	d.state.version++
+	d.state.intStatus |= intStatusConfigChange
+	notify := d.isOperatingNormally()
+	d.mu.Unlock()
+	if notify && d.bus.cfg.Notify != nil {
+		return d.bus.cfg.Notify(d.info.IRQ)
+	}
+	return nil
 }
 
 func (d *device) isNegotiatingFeatures() bool {

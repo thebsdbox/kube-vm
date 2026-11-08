@@ -26,6 +26,11 @@ allowing device I/O and CPUs to run.
 The memory file is temporary, not a restartable checkpoint; the daemon must stay
 running. Use **save** for checkpoints that survive daemon shutdown.
 
+Opted-in memory balancing stops making adjustments while a VM is paused.
+Checkpoints preserve its balloon target, acknowledged size, and surrendered
+pages. Restore releases those pages again before the guest runs and waits for
+fresh guest statistics before automatically adjusting memory.
+
 In the dashboard's **Details & actions**, **Pause** keeps RAM in memory and
 **Pause to disk** explicitly spills it. Enable **Wake on network activity**
 before pausing to opt in to automatic resume; it is off by default and can be
