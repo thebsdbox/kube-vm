@@ -99,6 +99,9 @@ func newRootCmd() *cobra.Command {
 	rootCmd.PersistentFlags().StringVarP(&socketPath, "socket", "s", defaultSocketPath(), "path to the kube-vm control socket")
 	rootCmd.PersistentFlags().StringVar(&configPath, "config", sharedconfig.DefaultPath, "protected shared JSON configuration")
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		if uid == "true" && cmd.Name() != "list" {
+			uid = ""
+		}
 		cfg, err := sharedconfig.Load(configPath, cmd.Flags().Changed("config"), true)
 		if err != nil {
 			return err
@@ -109,10 +112,12 @@ func newRootCmd() *cobra.Command {
 	}
 	rootCmd.PersistentFlags().StringVar(&builderSocket, "builder-socket", protocol.DefaultSocket, "path to the separate kube-vm-builder socket")
 	rootCmd.PersistentFlags().StringVarP(&uid, "uid", "u", "", "VM UID or unique prefix to target (start uses the literal UID)")
+	rootCmd.PersistentFlags().Lookup("uid").NoOptDefVal = "true"
 
 	rootCmd.AddCommand(newListCmd())
 	rootCmd.AddCommand(newExamineCmd())
 	rootCmd.AddCommand(newStatusCmd())
+	rootCmd.AddCommand(newStatsCmd())
 	rootCmd.AddCommand(newStartCmd())
 	rootCmd.AddCommand(newPauseCmd())
 	rootCmd.AddCommand(newResumeCmd())
@@ -508,11 +513,15 @@ func newTemplatePromoteCmd() *cobra.Command {
 }
 
 func newTemplateStartCmd() *cobra.Command {
+	var count int
 	cmd := &cobra.Command{
 		Use:   "start <name>",
-		Short: "Start a VM from a saved template",
+		Short: "Start one or more VMs from a saved template",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if count < 1 {
+				return fmt.Errorf("count must be at least 1")
+			}
 			templates, err := listTemplates(socketPath)
 			if err != nil {
 				return err
@@ -537,28 +546,52 @@ func newTemplateStartCmd() *cobra.Command {
 			if err := addMemoryPayload(cmd, payload); err != nil {
 				return err
 			}
-			if uid != "" {
-				payload["uid"] = uid
-			}
-			resp, err := controlDial(socketPath, "start", payload)
-			if err != nil {
-				return err
-			}
-			if !resp.OK {
-				if resp.Error != "" {
-					return fmt.Errorf("%s", resp.Error)
+			baseUID := uid
+			if count > 1 {
+				if baseUID == "" {
+					baseUID = strings.TrimSpace(args[0])
 				}
-				return fmt.Errorf("control request failed")
 			}
-			fmt.Printf("uid=%s\n", resp.UID)
-			if !detach {
-				return attachConsole(socketPath, resp.UID)
+			var firstUID string
+			for i := 0; i < count; i++ {
+				request := map[string]any{}
+				for k, v := range payload {
+					request[k] = v
+				}
+				if count == 1 {
+					if uid != "" {
+						request["uid"] = uid
+					}
+				} else {
+					request["uid"] = fmt.Sprintf("%s-%d", baseUID, i)
+					if firstUID == "" {
+						firstUID = request["uid"].(string)
+					}
+				}
+				resp, err := controlDial(socketPath, "start", request)
+				if err != nil {
+					return err
+				}
+				if !resp.OK {
+					if resp.Error != "" {
+						return fmt.Errorf("%s", resp.Error)
+					}
+					return fmt.Errorf("control request failed")
+				}
+				fmt.Printf("uid=%s\n", resp.UID)
+				if !detach && count == 1 {
+					return attachConsole(socketPath, resp.UID)
+				}
+			}
+			if !detach && firstUID != "" {
+				return attachConsole(socketPath, firstUID)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&uid, "uid", "u", uid, "VM UID to target")
-	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "start VM and return without attaching console")
+	cmd.Flags().StringVarP(&uid, "uid", "u", uid, "VM UID for a single instance, or a prefix for multiple instances")
+	cmd.Flags().IntVarP(&count, "count", "c", 1, "number of template instances to start")
+	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "start VM(s) and return without attaching console")
 	registerMemoryFlags(cmd)
 	return cmd
 }
@@ -608,11 +641,23 @@ func newListCmd() *cobra.Command {
 				}
 				return fmt.Errorf("control request failed")
 			}
+			if cmd.Flag("uid") != nil && cmd.Flag("uid").Changed && uid == "true" {
+				if len(resp.VMs) == 0 {
+					return nil
+				}
+				for _, vm := range resp.VMs {
+					if _, err := fmt.Fprintln(cmd.OutOrStdout(), vm.UID); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
 			if len(resp.VMs) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "no VMs")
 				return nil
 			}
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			var table strings.Builder
+			w := tabwriter.NewWriter(&table, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "UID\tSTATE\tIP\tUPTIME\tBASE DISK")
 			for _, vm := range resp.VMs {
 				ip := vm.IPAddress
@@ -630,7 +675,11 @@ func newListCmd() *cobra.Command {
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", vm.UID, vm.State, ip,
 					(time.Duration(uptime) * time.Second).String(), baseDisk)
 			}
-			return w.Flush()
+			if err := w.Flush(); err != nil {
+				return err
+			}
+			_, err = io.WriteString(cmd.OutOrStdout(), colorInstanceStates(table.String(), terminalStateColors(cmd.OutOrStdout())))
+			return err
 		},
 	}
 	return cmd
@@ -1054,24 +1103,33 @@ func newBuildDiskCmd() *cobra.Command {
 
 func newStopCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "stop [uid]",
-		Short: "Stop a running VM",
-		Args:  cobra.MaximumNArgs(1),
+		Use:   "stop [uid]...",
+		Short: "Stop one or more running VMs",
+		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) > 0 {
-				uid = args[0]
+			targets := append([]string(nil), args...)
+			if uid != "" && uid != "true" {
+				targets = append([]string{uid}, targets...)
 			}
-			resp, err := dialVM(socketPath, "shutdown", map[string]any{"uid": uid})
-			if err != nil {
-				return err
+			if len(targets) == 0 {
+				return fmt.Errorf("at least one uid is required")
 			}
-			if !resp.OK {
-				if resp.Error != "" {
-					return fmt.Errorf("%s", resp.Error)
+			for _, target := range targets {
+				if target == "" {
+					continue
 				}
-				return fmt.Errorf("control request failed")
+				resp, err := dialVM(socketPath, "shutdown", map[string]any{"uid": target})
+				if err != nil {
+					return err
+				}
+				if !resp.OK {
+					if resp.Error != "" {
+						return fmt.Errorf("%s", resp.Error)
+					}
+					return fmt.Errorf("control request failed")
+				}
+				fmt.Printf("uid=%s\n", resp.UID)
 			}
-			fmt.Printf("uid=%s\n", resp.UID)
 			return nil
 		},
 	}

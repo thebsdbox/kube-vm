@@ -49,6 +49,30 @@ func TestResolveVMUID(t *testing.T) {
 	}
 }
 
+func TestStopAcceptsMultipleUIDs(t *testing.T) {
+	oldDial := controlDial
+	t.Cleanup(func() { controlDial = oldDial })
+	calls := make([]string, 0, 2)
+	controlDial = func(_ string, action string, payload map[string]any) (control.Response, error) {
+		if action != "shutdown" {
+			t.Fatalf("action = %q, want shutdown", action)
+		}
+		uid, _ := payload["uid"].(string)
+		calls = append(calls, uid)
+		return control.Response{OK: true, UID: uid}, nil
+	}
+	cmd := newRootCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"stop", "vm-a", "vm-b"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(calls, ","); got != "vm-a,vm-b" {
+		t.Fatalf("shutdown UIDs = %q, want %q", got, "vm-a,vm-b")
+	}
+}
+
 func TestVMPrefixCommands(t *testing.T) {
 	oldDial := controlDial
 	t.Cleanup(func() { controlDial = oldDial })

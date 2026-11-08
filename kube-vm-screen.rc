@@ -7,4 +7,4 @@ screen 0 sudo "${KUBE_VM_DEMO_VM}" --config "${KUBE_VM_DEMO_CONFIG}" --server --
 split
 focus down
 resize 60%
-screen 1 sudo "${KUBE_VM_DEMO_BUILDER}" serve --config "${KUBE_VM_DEMO_CONFIG}"
+screen 1 sudo "${KUBE_VM_DEMO_BUILDER}" serve --config "${KUBE_VM_DEMO_CONFIG}" --remove-stale-socket

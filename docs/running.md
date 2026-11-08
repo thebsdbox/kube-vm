@@ -162,6 +162,13 @@ Commands:
 - `provision-disk` (offline; no daemon required)
 - `template list|save|promote|start|delete` (daemon required)
 
+To launch several copies of a saved template at once, use `--count` with an optional `--detach` flag. The command names each instance with a numeric suffix, such as `nginx-0` through `nginx-9` when the template name is `nginx`:
+
+```sh
+./bin/kubevmctl template start nginx --count 10 --detach
+./bin/kubevmctl template start nginx --count 3 --uid app
+```
+
 ### Guest Unix sockets over vsock
 
 With an initrd built from `kube-vm-init` that includes the vsock proxy and a
