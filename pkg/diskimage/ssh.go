@@ -16,14 +16,14 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// SSHAccess opts a single boot into installing the VM's public SSH key.
+// SSHAccess opts a boot into installing the VM's public SSH key.
 // The account is always resolved from the guest's /etc/passwd, never the host.
 type SSHAccess struct {
 	User string `json:"user,omitempty"`
 	Home string `json:"home,omitempty"`
 }
 
-// ParseSSHAccess validates a one-shot SSH request without echoing its contents.
+// ParseSSHAccess validates SSH access settings without echoing their contents.
 // A nil value means that SSH provisioning was not requested.
 func ParseSSHAccess(value any) (*SSHAccess, error) {
 	if value == nil {

@@ -25,6 +25,7 @@ import (
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
+	"kube-vm/pkg/diskimage"
 	"kube-vm/pkg/identity"
 	"kube-vm/virtio"
 	"kube-vm/vmconfig"
@@ -235,8 +236,13 @@ func saveTemplate(socketPath, name string, payload map[string]any) (map[string]a
 	if _, ok := payload["provision"]; ok {
 		return nil, fmt.Errorf("provisioning contents are one-shot and cannot be saved in templates")
 	}
-	if _, ok := payload["ssh_access"]; ok {
-		return nil, fmt.Errorf("SSH provisioning is one-shot and cannot be saved in templates")
+	if value, ok := payload["ssh_access"]; ok {
+		if value == nil {
+			return nil, fmt.Errorf("ssh_access must be an object")
+		}
+		if _, err := diskimage.ParseSSHAccess(value); err != nil {
+			return nil, err
+		}
 	}
 	if err := validateAutoCOWPayload(payload); err != nil {
 		return nil, err

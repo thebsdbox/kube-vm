@@ -1585,7 +1585,7 @@ func (s *vmServer) loadSavedConfigs() []map[string]any {
 		}
 		item["source"] = source
 		if payload, ok := item["payload"].(map[string]any); ok {
-			item["payload"] = withoutProvision(payload)
+			delete(payload, "provision")
 		}
 	}
 	return items
@@ -1724,8 +1724,13 @@ func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error)
 	if _, exists := payload["provision"]; exists {
 		return nil, errors.New("provisioning entries cannot be saved")
 	}
-	if _, exists := payload["ssh_access"]; exists {
-		return nil, errors.New("SSH provisioning cannot be saved")
+	if value, exists := payload["ssh_access"]; exists {
+		if value == nil {
+			return nil, errors.New("ssh_access must be an object")
+		}
+		if _, err := diskimage.ParseSSHAccess(value); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := vmconfig.AutoCOWEnabled(payload); err != nil {
 		return nil, err

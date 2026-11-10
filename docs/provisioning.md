@@ -74,8 +74,11 @@ This does not create guest accounts, install/start an SSH server, unlock
 accounts, or change SSH server policy; prepare those in the base image.
 Use a fresh CoW overlay and a normal boot, not a snapshot restore. Unsafe
 symlinks, hard-linked authorization files, conflicting file entries, and
-unsupported ext4 metadata are rejected. The SSH opt-in is one-shot and is not
-saved in templates or recent configurations. VM-managed keys are not restored
+unsupported ext4 metadata are rejected. Saved configurations, templates, and
+recent configurations retain the SSH opt-in and guest username/home settings,
+but never generated keys. Loading or starting one restores those settings, and
+each launch provisions its own VM's public key. Configurations without an SSH
+opt-in remain disabled. VM-managed keys are not restored
 from checkpoints; retain an explicit identity for later use if needed.
 
 ## Reusable workspace automations

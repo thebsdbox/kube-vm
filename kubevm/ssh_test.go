@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -133,6 +135,58 @@ func TestSSHProvisioningMetadataAndOneShotConfig(t *testing.T) {
 		t.Fatal("SSH provisioning was retained in defaults")
 	}
 	if _, err := s.saveConfig(map[string]any{"name": "saved", "payload": map[string]any{"ssh_access": nil}}); err == nil {
-		t.Fatal("SSH provisioning accepted in saved config")
+		t.Fatal("null SSH access accepted in saved config")
+	}
+}
+
+func TestSavedConfigSSHAccessPersists(t *testing.T) {
+	for _, access := range []map[string]any{
+		{"user": "ubuntu"},
+		{"home": "/home/ubuntu"},
+		{"user": "ubuntu", "home": "/home/ubuntu"},
+	} {
+		t.Run(fmt.Sprint(access), func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "configs.json")
+			server := &vmServer{configsPath: configPath}
+			saved, err := server.SaveConfig(map[string]any{
+				"name": "SSH guest", "payload": map[string]any{
+					"base_disk": "ubuntu.ext4", "ssh_access": access,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reloaded := &vmServer{configsPath: configPath}
+			configs := reloaded.Configs()
+			if len(configs) != 1 || !reflect.DeepEqual(configs[0]["payload"].(map[string]any)["ssh_access"], access) {
+				t.Fatalf("SSH access lost after reload: %#v", configs)
+			}
+			if _, err := reloaded.PromoteConfig(saved["id"].(string)); err != nil {
+				t.Fatal(err)
+			}
+			configs = (&vmServer{configsPath: configPath}).Configs()
+			if len(configs) != 1 || configs[0]["source"] != "template" || !reflect.DeepEqual(configs[0]["payload"].(map[string]any)["ssh_access"], access) {
+				t.Fatalf("SSH access lost after promotion: %#v", configs)
+			}
+		})
+	}
+}
+
+func TestSavedConfigRejectsInvalidSSHAccess(t *testing.T) {
+	for _, access := range []any{
+		nil, true, "ubuntu", map[string]any{},
+		map[string]any{"user": "../invalid"},
+		map[string]any{"home": "relative"},
+		map[string]any{"user": "ubuntu", "private_key": "must not be saved"},
+	} {
+		server := &vmServer{configsPath: filepath.Join(t.TempDir(), "configs.json")}
+		if _, err := server.SaveConfig(map[string]any{
+			"name": "invalid", "payload": map[string]any{"ssh_access": access},
+		}); err == nil {
+			t.Fatalf("accepted invalid SSH access: %#v", access)
+		}
+		if len(server.Configs()) != 0 {
+			t.Fatal("invalid configuration was persisted")
+		}
 	}
 }

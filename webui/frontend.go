@@ -487,7 +487,7 @@ const frontendHTML = `<!doctype html>
 							<div class="field"><label for="ssh-access-user">Guest username (and/or home required when enabled)</label><input id="ssh-access-user" placeholder="root" autocomplete="off" /></div>
 							<div class="field"><label for="ssh-access-home">Guest home path</label><input id="ssh-access-home" placeholder="/root" autocomplete="off" /></div>
 						</div>
-						<p class="section-note">Opt in for this start only, using a catalog base disk, an automatic CoW image or both fresh manual CoW fields, never a checkpoint. The guest's /etc/passwd resolves the user, home, and UID/GID. The daemon generates a per-VM key pair; only the public key enters the disk, preserving existing authorized_keys. The guest's .ssh directory uses 0700 and authorized_keys uses 0600 with guest ownership. An SSH server must already exist in the guest. Connect with <code>kubevmctl ssh UID</code>, matching this VM's Machine ID to the private key held by the daemon. These settings are not saved in configurations or history.</p>
+						<p class="section-note">Opt in using a catalog base disk, an automatic CoW image or both fresh manual CoW fields, never a checkpoint. The guest's /etc/passwd resolves the user, home, and UID/GID. The daemon generates a per-VM key pair; only the public key enters the disk, preserving existing authorized_keys. The guest's .ssh directory uses 0700 and authorized_keys uses 0600 with guest ownership. An SSH server must already exist in the guest. Connect with <code>kubevmctl ssh UID</code>, matching this VM's Machine ID to the private key held by the daemon. Configurations, templates and history retain the opt-in and guest account settings, never generated keys. Each launch provisions its own VM key.</p>
 					</fieldset>
 					<fieldset id="provision-fields" style="margin-top:20px;">
 						<legend>Guest files and directories (optional)</legend>
@@ -888,7 +888,7 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function normalizeConfigPayload(cfg) {
-			// Only reusable boot settings belong here, never one-shot provisioning or SSH access.
+			// Only reusable settings belong here, never uploaded files or generated SSH keys.
 			const extracted = normalizeBlockFields(cfg.block, cfg.cow_base, cfg.cow_overlay);
 			const nics = configNICs(cfg);
 			const first = nics[0] || {tap: '', nat: false, vhost: false};
@@ -908,6 +908,10 @@ const frontendHTML = `<!doctype html>
 				serial_console: !!cfg.serial_console,
 				base_disk: String(cfg.base_disk || '').trim(),
 				auto_cow: cfg.auto_cow === true,
+				...(cfg.ssh_access ? {ssh_access: {
+					...(cfg.ssh_access.user ? {user: String(cfg.ssh_access.user).trim()} : {}),
+					...(cfg.ssh_access.home ? {home: String(cfg.ssh_access.home).trim()} : {})
+				}} : {}),
 				nics: nics,
 				tap: first.tap,
 				nat: first.nat,
@@ -1168,6 +1172,8 @@ const frontendHTML = `<!doctype html>
 			if (config.auto_cow && !(config.base_disk || config.cow_base || blockValueToList(config.block).length)) {
 				throw new Error('Automatic CoW requires a base disk, CoW base or local block image.');
 			}
+			const sshAccess = collectSSHAccess(config);
+			if (sshAccess) config.ssh_access = sshAccess;
 			return config;
 		}
 
@@ -1184,6 +1190,11 @@ const frontendHTML = `<!doctype html>
 			if (autoCOWInput) autoCOWInput.checked = cfg.auto_cow === true;
 			clearProvisionRows();
 			clearSSHAccess();
+			if (cfg.ssh_access) {
+				document.getElementById('ssh-access-enabled').checked = true;
+				document.getElementById('ssh-access-user').value = cfg.ssh_access.user || '';
+				document.getElementById('ssh-access-home').value = cfg.ssh_access.home || '';
+			}
 			const fields = ['uid', 'mem', 'cpu', 'activity_timeout', 'activity_disk_timeout', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
 			for (const key of fields) {
 				const el = startFormEl.elements.namedItem(key);
@@ -3245,8 +3256,7 @@ const frontendHTML = `<!doctype html>
 				payload.activity_timeout = runConfig.activity_timeout;
 				payload.activity_disk_timeout = runConfig.activity_disk_timeout;
 				payload.wake_on_network = runConfig.wake_on_network;
-				const sshAccess = collectSSHAccess(runConfig);
-				if (sshAccess) payload.ssh_access = sshAccess;
+				if (runConfig.ssh_access) payload.ssh_access = runConfig.ssh_access;
 				const provision = await collectProvisionEntries(runConfig);
 				if (provision.length) payload.provision = provision;
         const body = await api('/api/v1/vms/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });

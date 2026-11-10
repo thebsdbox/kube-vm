@@ -118,6 +118,7 @@ function guestVSockPortFromCmdline() { return ''; }
 function revealPanel() {}
 function clearProvisionRows() {}
 function clearSSHAccess() {}
+function collectSSHAccess() { return null; }
 function syncAutoTAPNames() {}
 function addNICRow() {}
 const fields = new Map([
