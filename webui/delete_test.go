@@ -12,10 +12,10 @@ import (
 func TestDeleteVMEndpoint(t *testing.T) {
 	for _, tc := range []struct {
 		name, method, query, token string
-		available                bool
-		err                      error
-		status                   int
-		wantCall                 bool
+		available                  bool
+		err                        error
+		status                     int
+		wantCall                   bool
 	}{
 		{name: "success", method: "DELETE", query: "?uid=guest", token: "secret", available: true, status: http.StatusOK, wantCall: true},
 		{name: "conflict", method: "DELETE", query: "?uid=guest", token: "secret", available: true, err: errors.New("VM is not stopped"), status: http.StatusConflict, wantCall: true},

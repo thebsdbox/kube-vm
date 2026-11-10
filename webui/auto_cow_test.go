@@ -185,7 +185,7 @@ func TestAutoCOWFrontendContract(t *testing.T) {
 		want             []string
 	}{
 		{
-			name: "collect strict boolean and allow automatic overlay",
+			name:  "collect strict boolean and allow automatic overlay",
 			start: "function collectFormConfig(", end: "function applyFormConfig(",
 			want: []string{
 				"auto_cow: startFormEl.elements.namedItem('auto_cow')?.checked === true",
@@ -194,32 +194,32 @@ func TestAutoCOWFrontendContract(t *testing.T) {
 			},
 		},
 		{
-			name: "reusable configuration preserves boolean and base",
+			name:  "reusable configuration preserves boolean and base",
 			start: "function normalizeConfigPayload(", end: "function normalizeBlockFields(",
 			want: []string{"auto_cow: cfg.auto_cow === true", "cow_base: extracted.cow_base", "cow_overlay: extracted.cow_overlay", "block: extracted.block"},
 		},
 		{
-			name: "save global configuration with normalized payload",
+			name:  "save global configuration with normalized payload",
 			start: "async function saveConfigToServer(", end: "async function promoteConfigOnServer(",
 			want: []string{"payload: normalizeConfigPayload(cfg)", "JSON.stringify("},
 		},
 		{
-			name: "save recent configuration with normalized payload",
+			name:  "save recent configuration with normalized payload",
 			start: "function saveRecentConfigs(", end: "function guestVSockPortFromCmdline(",
 			want: []string{"payload: normalizeConfigPayload(item.payload || {})", "localStorage.setItem("},
 		},
 		{
-			name: "reload checkbox including resetting absent option",
+			name:  "reload checkbox including resetting absent option",
 			start: "function applyFormConfig(", end: "function configSummary(",
 			want: []string{"const autoCOWInput = startFormEl.elements.namedItem('auto_cow')", "if (autoCOWInput) autoCOWInput.checked = cfg.auto_cow === true"},
 		},
 		{
-			name: "load and restart saved configuration through the form",
+			name:  "load and restart saved configuration through the form",
 			start: "function renderConfigRows(", end: "function setSavedConfigsVisible(",
 			want: []string{"const cfg = normalizeConfigPayload(rec.item.payload || {})", "applyFormConfig(cfg)", "startFormEl.requestSubmit()"},
 		},
 		{
-			name: "send strict boolean instead of native checkbox string",
+			name:  "send strict boolean instead of native checkbox string",
 			start: "startFormEl.addEventListener('submit'", end: "const refreshBtn =",
 			want: []string{"const runConfig = collectFormConfig()", "payload.auto_cow = runConfig.auto_cow", "body: JSON.stringify(payload)"},
 		},
