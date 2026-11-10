@@ -444,6 +444,7 @@ const frontendHTML = `<!doctype html>
 						<div class="field"><label for="start-kernel">Kernel image</label><input id="start-kernel" name="kernel" value="bzImage" /></div>
 						<div class="field"><label for="start-initrd">Initial RAM disk</label><input id="start-initrd" name="initrd" value="initramfs.cpio.gz" /></div>
 			<div class="field base-disk-field"><label for="base-disk">Base disk</label><select name="base_disk" id="base-disk" aria-describedby="base-disk-status"><option value="">none</option></select><div class="status" id="base-disk-status" role="status" aria-live="polite"></div></div>
+						<div class="field"><label for="start-auto-cow">Automatically configure CoW disks</label><input id="start-auto-cow" name="auto_cow" type="checkbox" style="width:auto;" aria-describedby="start-auto-cow-note" /><small id="start-auto-cow-note" class="section-note">Keep custom base images unchanged and generate per-VM overlay paths. Use a CoW base or writable local Block device below; leave the overlay blank. Catalog Base disks already use automatic CoW.</small></div>
 						<div class="field"><label for="start-vsock">Guest vsock proxy port (optional)</label><input id="start-vsock" name="vsock" type="number" min="1" max="4294967295" step="1" placeholder="1024" /><small class="section-note">Forward to guest Unix sockets; requires a compatible kube-vm-init.</small></div>
           </div>
 					<fieldset style="margin-top:20px;">
@@ -472,7 +473,7 @@ const frontendHTML = `<!doctype html>
 				<input id="start-serial-console" name="serial_console" type="checkbox" style="width:auto;" />
 				<label for="start-serial-console" style="margin:0;">Serial console (ttyS0)</label>
 			</div>
-            <div class="status">If both CoW fields are set, kube-vm will attach a writable copy-on-write disk backed by the base image and overlay file.</div>
+			<div class="status">With automatic CoW enabled, enter only the CoW base; kube-vm chooses the overlay path. Set both CoW fields for a manual overlay. Read-only, remote, memory and already configured CoW blocks are left unchanged.</div>
             <div style="margin-top:10px"><label>Block devices (comma or newline separated)</label><textarea name="block"></textarea></div>
 					<div style="margin-top:10px; display:flex; align-items:center; gap:8px;">
 						<input id="start-connect" type="checkbox" checked style="width:auto;" />
@@ -486,7 +487,7 @@ const frontendHTML = `<!doctype html>
 							<div class="field"><label for="ssh-access-user">Guest username (and/or home required when enabled)</label><input id="ssh-access-user" placeholder="root" autocomplete="off" /></div>
 							<div class="field"><label for="ssh-access-home">Guest home path</label><input id="ssh-access-home" placeholder="/root" autocomplete="off" /></div>
 						</div>
-						<p class="section-note">Opt in for this start only, using a base disk or both fresh CoW fields, never a checkpoint. The guest's /etc/passwd resolves the user, home, and UID/GID. The daemon generates a per-VM key pair; only the public key enters the disk, preserving existing authorized_keys. The guest's .ssh directory uses 0700 and authorized_keys uses 0600 with guest ownership. An SSH server must already exist in the guest. Connect with <code>kubevmctl ssh UID</code>, matching this VM's Machine ID to the private key held by the daemon. These settings are not saved in configurations or history.</p>
+						<p class="section-note">Opt in for this start only, using a catalog base disk, an automatic CoW image or both fresh manual CoW fields, never a checkpoint. The guest's /etc/passwd resolves the user, home, and UID/GID. The daemon generates a per-VM key pair; only the public key enters the disk, preserving existing authorized_keys. The guest's .ssh directory uses 0700 and authorized_keys uses 0600 with guest ownership. An SSH server must already exist in the guest. Connect with <code>kubevmctl ssh UID</code>, matching this VM's Machine ID to the private key held by the daemon. These settings are not saved in configurations or history.</p>
 					</fieldset>
 					<fieldset id="provision-fields" style="margin-top:20px;">
 						<legend>Guest files and directories (optional)</legend>
@@ -906,6 +907,7 @@ const frontendHTML = `<!doctype html>
 				iso: String(cfg.iso || '').trim(),
 				serial_console: !!cfg.serial_console,
 				base_disk: String(cfg.base_disk || '').trim(),
+				auto_cow: cfg.auto_cow === true,
 				nics: nics,
 				tap: first.tap,
 				nat: first.nat,
@@ -989,8 +991,8 @@ const frontendHTML = `<!doctype html>
 			const user = document.getElementById('ssh-access-user').value.trim();
 			const home = document.getElementById('ssh-access-home').value.trim();
 			if (!user && !home) throw new Error('Automatic SSH access requires a guest username and/or home path.');
-			if (config.snapshot || !(config.base_disk || (config.cow_base && config.cow_overlay))) {
-				throw new Error('Automatic SSH access requires a base disk or both fresh CoW fields, and cannot resume a checkpoint.');
+			if (config.snapshot || !(config.base_disk || (config.cow_base && (config.cow_overlay || config.auto_cow)) || (config.auto_cow && blockValueToList(config.block).length))) {
+				throw new Error('Automatic SSH access requires a base disk, an automatic CoW image or both fresh manual CoW fields, and cannot resume a checkpoint.');
 			}
 			return {...(user ? {user} : {}), ...(home ? {home} : {})};
 		}
@@ -1040,8 +1042,8 @@ const frontendHTML = `<!doctype html>
 		async function collectProvisionEntries(config) {
 			const rows = Array.from(document.getElementById('provision-rows').children);
 			if (rows.length > 128) throw new Error('At most 128 provisioning entries are allowed.');
-			if (rows.length && (config.snapshot || !(config.base_disk || (config.cow_base && config.cow_overlay)))) {
-				throw new Error('Guest provisioning requires a base disk or both CoW fields, and cannot resume a checkpoint.');
+			if (rows.length && (config.snapshot || !(config.base_disk || (config.cow_base && (config.cow_overlay || config.auto_cow)) || (config.auto_cow && blockValueToList(config.block).length)))) {
+				throw new Error('Guest provisioning requires a base disk, an automatic CoW image or both manual CoW fields, and cannot resume a checkpoint.');
 			}
 			let total = 0;
 			const seen = new Set();
@@ -1135,7 +1137,7 @@ const frontendHTML = `<!doctype html>
 					...(useSwitch ? {switch: true} : {}),
 					...(tap && tapInput.dataset.autoTap === 'true' ? {auto_tap: true} : {})};
 			}).filter(nic => nic.tap || nic.nat || nic.vhost);
-			return normalizeConfigPayload({
+			const config = normalizeConfigPayload({
 				uid: fd.get('uid'),
 				mem: fd.get('mem'),
 				memory_balancing: memoryBalancing,
@@ -1150,6 +1152,7 @@ const frontendHTML = `<!doctype html>
 				iso: fd.get('iso'),
 				serial_console: !!(serialConsoleEl && serialConsoleEl.checked),
 				base_disk: fd.get('base_disk'),
+				auto_cow: startFormEl.elements.namedItem('auto_cow')?.checked === true,
 				nics: nics,
 				vsock: vsock,
 				'vsock-cid': vsockCID,
@@ -1161,6 +1164,11 @@ const frontendHTML = `<!doctype html>
 				cmdline: fd.get('cmdline'),
 				block: fd.get('block')
 			});
+			if (config.auto_cow && config.snapshot) throw new Error('Automatic CoW cannot be combined with a checkpoint.');
+			if (config.auto_cow && !(config.base_disk || config.cow_base || blockValueToList(config.block).length)) {
+				throw new Error('Automatic CoW requires a base disk, CoW base or local block image.');
+			}
+			return config;
 		}
 
 		function applyFormConfig(cfg) {
@@ -1172,6 +1180,8 @@ const frontendHTML = `<!doctype html>
 			const minimumInput = startFormEl.elements.namedItem('memory_min');
 			if (balancingInput) balancingInput.checked = cfg.memory_balancing === true;
 			if (minimumInput) minimumInput.value = cfg.memory_min === undefined ? '' : String(cfg.memory_min);
+			const autoCOWInput = startFormEl.elements.namedItem('auto_cow');
+			if (autoCOWInput) autoCOWInput.checked = cfg.auto_cow === true;
 			clearProvisionRows();
 			clearSSHAccess();
 			const fields = ['uid', 'mem', 'cpu', 'activity_timeout', 'activity_disk_timeout', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
@@ -1202,12 +1212,13 @@ const frontendHTML = `<!doctype html>
 			const baseDisk = cfg.base_disk ? ', base ' + String(cfg.base_disk).replace(/^.*\/base-disks\//, '') : '';
 			const serialMode = cfg.serial_console ? ', ttyS0' : '';
 			const blockIO = cfg.io_uring_block ? ', io_uring depth ' + (cfg.io_uring_queue_depth || 32) : '';
+			const automaticCOW = cfg.auto_cow ? ', automatic CoW' : '';
 			const balancing = cfg.memory_balancing ? ', balanced (min ' + (cfg.memory_min === undefined ? 'half' : cfg.memory_min + ' MiB') + ')' : '';
 			const vsock = cfg.vsock ? ', vsock port ' + cfg.vsock : '';
-			const storage = cfg.cow_base && cfg.cow_overlay
-				? ', cow ' + cfg.cow_base + ' -> ' + cfg.cow_overlay
+			const storage = cfg.cow_base && (cfg.cow_overlay || cfg.auto_cow)
+				? ', cow ' + cfg.cow_base + ' -> ' + (cfg.cow_overlay || 'automatic per-VM overlay')
 				: (cfg.block ? ', block ' + String(cfg.block).split(/\n|,/).filter(Boolean).length : '');
-			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + serialMode + blockIO + vsock + balancing;
+			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + automaticCOW + serialMode + blockIO + vsock + balancing;
 		}
 
 		function newConfigID() {
@@ -1842,6 +1853,14 @@ const frontendHTML = `<!doctype html>
       await refresh();
     }
 
+		async function deleteVM(uid) {
+			if (!window.confirm('Permanently delete stopped VM ' + uid + ' and its managed CoW overlays? Guest changes in those overlays will be lost. Base images, external disks, snapshots and templates are preserved.')) return;
+			statusEl.textContent = 'deleting ' + uid + '...';
+			await api('/api/v1/vms/delete?uid=' + encodeURIComponent(uid), { method: 'DELETE' });
+			await refresh();
+			statusEl.textContent = 'deleted ' + uid;
+		}
+
     async function pauseVM(uid, toDisk = false, wakeOnNetwork = false) {
       statusEl.textContent = 'pausing ' + uid + '...';
       await api('/api/v1/vms/pause?uid=' + encodeURIComponent(uid), {
@@ -2246,7 +2265,7 @@ const frontendHTML = `<!doctype html>
 			function button(parent, label, name, callback, className) {
 				const node = uiElement('button', className || 'ghost', label);
 				node.type = 'button';
-				node.disabled = vm.state === 'stopped' && !['statistics', 'network', 'refresh'].includes(name);
+				node.disabled = name === 'delete' ? vm.state !== 'stopped' : vm.state === 'stopped' && !['statistics', 'network', 'refresh'].includes(name);
 				node.setAttribute('data-vm', vm.uid);
 				node.setAttribute('data-action', name);
 				node.setAttribute('aria-label', label + ' · ' + vm.uid);
@@ -2273,6 +2292,7 @@ const frontendHTML = `<!doctype html>
 				});
 			}
 			button(actions, 'Statistics', 'statistics', () => openVMStatistics(vm.uid));
+			if (vm.state === 'stopped') button(actions, 'Delete VM', 'delete', () => deleteVM(vm.uid), 'danger');
 			card.appendChild(actions);
 			const more = detail ? card : uiElement('details', 'vm-more');
 			if (!detail) {
@@ -3218,6 +3238,7 @@ const frontendHTML = `<!doctype html>
         }
 				if (runConfig.vsock && !payload.vsock) payload.vsock = runConfig.vsock;
 				payload.io_uring_block = runConfig.io_uring_block;
+				payload.auto_cow = runConfig.auto_cow;
 				payload.memory_balancing = runConfig.memory_balancing;
 				if (runConfig.memory_min !== undefined) payload.memory_min = runConfig.memory_min;
 				payload.io_uring_queue_depth = runConfig.io_uring_queue_depth;

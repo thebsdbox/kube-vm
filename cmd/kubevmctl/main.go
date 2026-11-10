@@ -70,6 +70,7 @@ var (
 	macAddress            string
 	switchEnabled         bool
 	baseDisk              string
+	autoCOW               bool
 	natMode               bool
 	vhostNet              bool
 	activityTimeout       string
@@ -126,6 +127,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(builderclient.NewImageCommand(func() string { return builderSocket }))
 	rootCmd.AddCommand(newProvisionDiskCmd())
 	rootCmd.AddCommand(newStopCmd())
+	rootCmd.AddCommand(newDeleteCmd())
 	rootCmd.AddCommand(newSaveCmd())
 	rootCmd.AddCommand(newRestoreCmd())
 	rootCmd.AddCommand(newSnapshotCmd())
@@ -235,6 +237,9 @@ func saveTemplate(socketPath, name string, payload map[string]any) (map[string]a
 	if _, ok := payload["ssh_access"]; ok {
 		return nil, fmt.Errorf("SSH provisioning is one-shot and cannot be saved in templates")
 	}
+	if err := validateAutoCOWPayload(payload); err != nil {
+		return nil, err
+	}
 
 	templates, err := loadSavedTemplates(socketPath)
 	if err != nil {
@@ -290,6 +295,48 @@ func validateMACFlag() error {
 	return nil
 }
 
+// validateAutoCOWPayload checks only the CLI contract; storage conversion and
+// automatic per-VM overlay paths are the daemon's responsibility.
+func validateAutoCOWPayload(payload map[string]any) error {
+	value, present := payload["auto_cow"]
+	enabled, valid := value.(bool)
+	if present && !valid {
+		return fmt.Errorf("auto_cow must be a boolean")
+	}
+	if !enabled {
+		return nil
+	}
+	snapshot, _ := payload["snapshot"].(string)
+	if strings.TrimSpace(snapshot) != "" {
+		return fmt.Errorf("--auto-cow cannot be combined with --snapshot")
+	}
+	base, _ := payload["base_disk"].(string)
+	customBase, _ := payload["cow_base"].(string)
+	if strings.TrimSpace(base) != "" || strings.TrimSpace(customBase) != "" {
+		return nil
+	}
+	// Template payloads decoded from JSON use []any rather than []string.
+	var blocks []string
+	switch value := payload["block"].(type) {
+	case []string:
+		blocks = value
+	case []any:
+		for _, item := range value {
+			if block, ok := item.(string); ok {
+				blocks = append(blocks, block)
+			}
+		}
+	case string:
+		blocks = []string{value}
+	}
+	for _, block := range blocks {
+		if strings.TrimSpace(block) != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("--auto-cow requires --base-disk or a block input (--block or --cow-block)")
+}
+
 func templatePayloadFromFlags() (map[string]any, error) {
 	if _, err := control.ParseActivityOptions(activityPayload()); err != nil {
 		return nil, err
@@ -303,6 +350,7 @@ func templatePayloadFromFlags() (map[string]any, error) {
 		"kernel":                kernel,
 		"initrd":                initrd,
 		"block":                 blockSpecs,
+		"auto_cow":              autoCOW,
 		"iso":                   iso,
 		"cmdline":               cmdline,
 		"serial_console":        serialConsole,
@@ -327,6 +375,9 @@ func templatePayloadFromFlags() (map[string]any, error) {
 	}
 	if uid != "" {
 		payload["uid"] = uid
+	}
+	if err := validateAutoCOWPayload(payload); err != nil {
+		return nil, err
 	}
 	return payload, nil
 }
@@ -458,6 +509,7 @@ func newTemplateSaveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&macAddress, "mac", "", "optional guest virtio-net MAC address (requires --tap or --nat)")
 	cmd.Flags().BoolVar(&switchEnabled, "switch", false, "register the TAP and guest MAC with kube-vm-switch before running the VM")
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
+	cmd.Flags().BoolVar(&autoCOW, "auto-cow", false, "use copy-on-write for writable local --block images with automatic per-VM overlay paths")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
 	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock proxy port (0 disables unless ginit.vsock_port is set in --cmdline)")
@@ -540,6 +592,9 @@ func newTemplateStartCmd() *cobra.Command {
 				copyPayload[k] = v
 			}
 			payload = copyPayload
+			if err := validateAutoCOWPayload(payload); err != nil {
+				return err
+			}
 			if err := addMemoryPayload(cmd, payload); err != nil {
 				return err
 			}
@@ -838,44 +893,15 @@ func newStartCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			blockSpecs, err := vmconfig.MergeBlockSpecs([]string(blkdev), []string(cowblk))
+			payload, err := templatePayloadFromFlags()
 			if err != nil {
 				return err
 			}
-			payload := map[string]any{
-				"firmware":              firmware,
-				"kernel":                kernel,
-				"initrd":                initrd,
-				"block":                 blockSpecs,
-				"iso":                   iso,
-				"cmdline":               cmdline,
-				"serial_console":        serialConsole,
-				"mem":                   memSize,
-				"cpu":                   numCPU,
-				"tap":                   tapName,
-				"mac":                   macAddress,
-				"switch":                switchEnabled,
-				"nat":                   natMode,
-				"vhost":                 vhostNet,
-				"vsock":                 vsockPort,
-				"vsock-cid":             vsockCID,
-				"io_uring_block":        ioUring,
-				"io_uring_queue_depth":  ioUringQueueDepth,
-				"activity_timeout":      activityTimeout,
-				"activity_disk_timeout": activityDiskTimeout,
-				"wake_on_network":       activityWakeOnNetwork,
-			}
+			blockSpecs := payload["block"].([]string)
+			payload["io_uring_block"] = ioUring
+			payload["io_uring_queue_depth"] = ioUringQueueDepth
 			if err := addMemoryPayload(cmd, payload); err != nil {
 				return err
-			}
-			if strings.TrimSpace(baseDisk) != "" {
-				payload["base_disk"] = baseDisk
-			}
-			if snapshot != "" {
-				payload["snapshot"] = snapshot
-			}
-			if uid != "" {
-				payload["uid"] = uid
 			}
 			entries, err := provisioning.entries(snapshot, baseDisk, blockSpecs)
 			if err != nil {
@@ -928,6 +954,7 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&macAddress, "mac", "", "optional guest virtio-net MAC address (requires --tap or --nat)")
 	cmd.Flags().BoolVar(&switchEnabled, "switch", false, "register the TAP and guest MAC with kube-vm-switch before running the VM")
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
+	cmd.Flags().BoolVar(&autoCOW, "auto-cow", false, "use copy-on-write for writable local --block images with automatic per-VM overlay paths")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
 	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock proxy port (also inferred from ginit.vsock_port in --cmdline)")

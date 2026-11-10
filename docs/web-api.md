@@ -32,7 +32,7 @@ Web features:
 - start/stop VM
 - **Workspace → Automation** edits and stores ordered template-based node groups, executes SSH provisioning, captures outputs for later groups, imports/exports JSON, and monitors/cancels runs. See [Reusable workspace automations](provisioning.md#reusable-workspace-automations).
 - list VM state
-- configure a copy-on-write base image and overlay file from the Start VM form
+- check **Automatically configure CoW disks** to generate per-VM overlays for custom base/local block images, or configure a base and overlay manually in the Start VM form; catalog Base disks already use automatic CoW
 - daemon stats
 - per-VM host metrics (`host_cpu_pct`, `host_cpu_sec`, `host_mem_bytes`)
 - **Manage → Switch** displays live kube-vm-switch registrations as a full-width HTML/CSS 3D switch with a dark metal chassis, green front panel, status lights, and side vents. The view stays 360px tall with a compact port-details table underneath. Its 32 ports are grouped into four banks of eight; additional banks scroll inside the front panel rather than enlarging the chassis. Connected ports glow green, while cleanup-pending ports appear amber. Hover, keyboard-focus, or tap a port to see the VM UID/name, guest MAC, TAP interface, and cleanup status. Connect an existing running/paused VM's TAP NIC or disconnect a VM without stopping it. A configured switch socket and web token are required; NAT NICs cannot be connected. Configured guest MACs are filled automatically; for a guest-selected MAC, enter the actual address used inside the guest, never the host TAP MAC. Registration does not change the guest MAC. Unmatched registrations remain visible but cannot be modified through this daemon. Logical port numbers are display positions, not physical port IDs. The view refreshes every five seconds while open, and manual connections are tracked for removal on VM shutdown.
@@ -99,6 +99,12 @@ never in the CLI process.
 
 - `GET /api/v1/vms`
 - `POST /api/v1/vms/start`
+
+  Set boolean `auto_cow: true` with `base_disk`, a local `block` image list, or
+  `cow_base` without `cow_overlay` to have the daemon choose overlay paths.
+  Read-only and explicitly configured CoW blocks are preserved. The option is
+  reusable in saved configurations and cannot be combined with snapshots.
+  See [Automatic per-VM CoW disks](storage.md#automatic-per-vm-cow-disks).
   - Optional `"activity_timeout":"5m"` automatically pauses continuously idle
     VMs; `"0"` (the default) disables automatic pause. See [Idle state and
     automatic pause](lifecycle.md#idle-state-and-automatic-pause).
@@ -106,6 +112,13 @@ never in the CLI process.
     `{"nics":[{"tap":"tap0","mac":"02:00:00:00:00:01","switch":true}]}`.
     Requires a configured switch socket and VM web token.
 - `POST /api/v1/vms/stop?uid=<uid>`
+- `DELETE /api/v1/vms/delete?uid=<uid>` permanently deletes a fully stopped VM
+  and its referenced managed CoW overlays. The web UI provides a confirmed
+  **Delete VM** action on stopped VMs. Uses the same API authentication as
+  stop/start. Requires an exact UID; missing UID returns 400, an unsupported
+  service returns 501, and lifecycle/storage conflicts return 409. Base images,
+  external overlays, raw disks, snapshots, configurations and unrecognized
+  files are preserved. Cleanup failures retain the VM entry for retry.
 - `POST /api/v1/vms/activity-timeout` accepts
   `{"uid":"guest","activity_timeout":"5m","activity_disk_timeout":"15m","wake_on_network":true}` to replace the live idle policy, or
   `"activity_timeout":"0"` to disable it. `GET /api/v1/vms` includes each VM's

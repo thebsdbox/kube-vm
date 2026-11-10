@@ -101,13 +101,19 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 		payload["wake_on_network"] = values[0] == "true"
 	}
 	copyFormValue(payload, r, "base_disk")
+	if values, present := r.Form["auto_cow"]; present {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false" && values[0] != "on") {
+			return "", nil, fmt.Errorf("auto_cow must be a boolean")
+		}
+		payload["auto_cow"] = values[0] != "false"
+	}
 
 	blocks := splitBlockSpecs(strings.TrimSpace(r.FormValue("block")))
-	if err := appendCOWBlockSpec(&blocks, strings.TrimSpace(r.FormValue("cow_base")), strings.TrimSpace(r.FormValue("cow_overlay"))); err != nil {
-		return "", nil, err
-	}
 	if len(blocks) > 0 {
 		payload["block"] = blocks
+	}
+	if err := appendCOWBlockPayload(payload, strings.TrimSpace(r.FormValue("cow_base")), strings.TrimSpace(r.FormValue("cow_overlay"))); err != nil {
+		return "", nil, err
 	}
 	if values, ok := r.Form["provision"]; ok {
 		if len(values) != 1 {
@@ -148,9 +154,21 @@ func copyFormValue(payload map[string]any, r *http.Request, key string) {
 }
 
 func appendCOWBlockPayload(payload map[string]any, cowBase, cowOverlay string) error {
-	blocks := coerceStringSlice(payload["block"])
-	if err := appendCOWBlockSpec(&blocks, cowBase, cowOverlay); err != nil {
+	// Retain the custom base during validation even for HTML form requests.
+	if cowBase != "" {
+		payload["cow_base"] = cowBase
+	}
+	autoCOW, err := vmconfig.AutoCOWEnabled(payload)
+	if err != nil {
 		return err
+	}
+	blocks := coerceStringSlice(payload["block"])
+	if autoCOW && cowBase != "" && cowOverlay == "" {
+		blocks = append(blocks, cowBase)
+	} else {
+		if err := appendCOWBlockSpec(&blocks, cowBase, cowOverlay); err != nil {
+			return err
+		}
 	}
 	if len(blocks) > 0 {
 		payload["block"] = blocks

@@ -11,6 +11,8 @@ a Unix-socket daemon, a CLI and an optional browser UI.
   checkpoints, and restore on compatible hosts.
 - **Virtio devices:** console, raw or copy-on-write block storage, TAP/NAT
   networking, and optional guest Unix-socket forwarding over vsock.
+- **Automatic CoW disks:** opt in with `kubevmctl start --auto-cow` or the web
+  launch checkbox to keep custom base images unchanged without choosing overlay paths.
 - **Image workflow:** build ext4 root disks from Docker images with a separate
   privileged builder; optionally sign and download artifacts.
 - **Control and visibility:** use `kube-vmctl` or the authenticated web UI for

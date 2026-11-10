@@ -243,6 +243,7 @@ func Run(ctx context.Context, opts Options) error {
 				SaveConfig:          server.saveConfig,
 				PromoteConfig:       server.PromoteConfig,
 				DeleteConfig:        server.deleteConfig,
+				Delete:              server.Delete,
 				ConsoleSocket:       server.consoleSocket,
 				GuestIP: func(uid string) (string, error) {
 					vm, err := server.Examine(uid)
@@ -601,6 +602,20 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 			return "", err
 		}
 	}
+	autoCOW, err := vmconfig.AutoCOWEnabled(payload)
+	if err != nil {
+		return "", err
+	}
+	cleanupAutoCOW := func() {}
+	if autoCOW {
+		var blocks []string
+		blocks, cleanupAutoCOW, err = vmconfig.PrepareAutoCOW(uid, asStringSlice(payload, "block"), provisioned)
+		if err != nil {
+			return "", err
+		}
+		payload["block"] = blocks
+		cleanupOverlay = cleanupAutoCOW
+	}
 	if provisioned {
 		provision := s.provisionDisk
 		if provision == nil {
@@ -617,11 +632,14 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 				return err
 			}
 		}
-		cleanupOverlay, err = prepareProvisioningStorage(uid, payload, entries, provision, true)
+		var cleanupProvision func()
+		cleanupProvision, err = prepareProvisioningStorage(uid, payload, entries, provision, true)
 		if err != nil {
-			// No overlay ownership was transferred on failure.
-			cleanupOverlay = func() {}
 			return "", err
+		}
+		cleanupOverlay = func() {
+			cleanupProvision()
+			cleanupAutoCOW()
 		}
 		entries = nil
 	} else if asString(payload, "snapshot", "") == "" {
@@ -714,7 +732,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		VSOCKSocket:       vmconfig.VSockSocketPath(s.socketPath, uid),
 		ConsoleIn:         consoleSession,
 		ConsoleOut:        consoleSession,
-	}, provisioned, vmconfig.Build)
+	}, provisioned || autoCOW, vmconfig.Build)
 	defer func() {
 		if !started {
 			closeDisks()
@@ -1594,6 +1612,10 @@ func (s *vmServer) listBaseDisks() ([]string, error) {
 // HTTP form launches already encode these fields; catalog/socket launches must
 // apply the same conversion so GUI-created templates retain their CoW disks.
 func normalizeCOWPayload(payload map[string]any) error {
+	autoCOW, err := vmconfig.AutoCOWEnabled(payload)
+	if err != nil {
+		return err
+	}
 	fields := make(map[string]string, 2)
 	for _, key := range []string{"cow_base", "cow_overlay"} {
 		if value, present := payload[key]; present {
@@ -1605,7 +1627,9 @@ func normalizeCOWPayload(payload map[string]any) error {
 		}
 	}
 	base, overlay := fields["cow_base"], fields["cow_overlay"]
-	if base != "" || overlay != "" {
+	if autoCOW && base != "" && overlay == "" {
+		payload["block"] = append(asStringSlice(payload, "block"), base)
+	} else if base != "" || overlay != "" {
 		spec, err := vmconfig.EncodeCOWBlockSpec(base, overlay)
 		if err != nil {
 			return err
@@ -1644,7 +1668,11 @@ func normalizeBaseDiskPayload(uid string, payload map[string]any) error {
 		if candidate == "" {
 			continue
 		}
-		baseCandidate := strings.TrimSuffix(candidate, ":ro")
+		baseCandidate, readOnly := strings.CutSuffix(candidate, ":ro")
+		if readOnly {
+			filtered = append(filtered, block)
+			continue
+		}
 		if resolved, err := vmconfig.ResolveBaseDisk(baseCandidate); err == nil && resolved != "" {
 			spec, err := vmconfig.EncodeBaseDiskCOWSpec(resolved, uid)
 			if err != nil {
@@ -1683,6 +1711,9 @@ func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error)
 	}
 	if _, exists := payload["ssh_access"]; exists {
 		return nil, errors.New("SSH provisioning cannot be saved")
+	}
+	if _, err := vmconfig.AutoCOWEnabled(payload); err != nil {
+		return nil, err
 	}
 	if _, err := control.ParseActivityOptions(payload); err != nil {
 		return nil, err

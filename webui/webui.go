@@ -19,6 +19,7 @@ import (
 	"kube-vm/control"
 	"kube-vm/pkg/automation"
 	"kube-vm/switchclient"
+	"kube-vm/vmconfig"
 )
 
 // Service provides the VM operations used by the web UI.
@@ -31,6 +32,7 @@ type Service struct {
 	SetSwitchPort       func(ctx context.Context, uid string, nicIndex int, connected bool, guestMAC string) error
 	Start               func(uid string, payload map[string]any) (string, error)
 	Stop                func(uid string) error
+	Delete              func(uid string) error
 	Pause               func(uid string) error
 	PauseWithOptions    func(uid string, options control.PauseOptions) error
 	Resume              func(uid string) error
@@ -315,6 +317,10 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 				return
 			}
 			if payload, ok := item["payload"].(map[string]any); ok {
+				if _, err := vmconfig.AutoCOWEnabled(payload); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
 				if _, _, err := control.ParseMemoryOptions(payload); err != nil {
 					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 					return
@@ -419,6 +425,28 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 		fmt.Fprintf(os.Stderr, "kube-vm: webui: start accepted remote=%s uid=%q started=%q\n", r.RemoteAddr, uid, started)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": started})
+	}))
+
+	mux.HandleFunc("/api/v1/vms/delete", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			w.Header().Set("Allow", "DELETE")
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			return
+		}
+		uid := strings.TrimSpace(r.URL.Query().Get("uid"))
+		if uid == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "uid is required"})
+			return
+		}
+		if svc.Delete == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "VM deletion is not available"})
+			return
+		}
+		if err := svc.Delete(uid); err != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": uid})
 	}))
 
 	mux.HandleFunc("/api/v1/vms/stop", api(func(w http.ResponseWriter, r *http.Request) {

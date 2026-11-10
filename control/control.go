@@ -403,6 +403,19 @@ func handleRequest(req Request, handler Handler) Response {
 		}
 		return Response{OK: true, UID: uid, State: handler.Status(uid), Message: "vm state restored"}
 
+	case "delete":
+		if uid == "" {
+			return Response{Error: "delete action requires a uid"}
+		}
+		h, ok := handler.(interface{ Delete(string) error })
+		if !ok {
+			return Response{Error: "VM deletion is not supported by this daemon; upgrade kube-vm"}
+		}
+		if err := h.Delete(uid); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{OK: true, UID: uid, Message: "stopped VM deleted"}
+
 	case "shutdown":
 		if err := handler.Shutdown(uid); err != nil {
 			return Response{OK: false, Error: err.Error()}
