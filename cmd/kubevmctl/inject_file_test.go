@@ -133,7 +133,7 @@ func TestInjectFileFailsBeforeTransfer(t *testing.T) {
 				if action != "protect-memory" {
 					t.Fatalf("unexpected action %s", action)
 				}
-				return control.Response{OK: reason != "protection", Error: "swap is enabled"}, nil
+				return control.Response{OK: reason != "protection", Error: "memory protection failed"}, nil
 			}
 			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: vmconfig.VSockSocketPath(socketPath, uid)})
 			if err != nil {

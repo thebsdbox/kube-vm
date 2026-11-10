@@ -245,18 +245,21 @@ mount; existing readers and covered mounts may retain old data until shutdown.
 Mounts and contents disappear when the VM is shut down, and must be injected
 again on a new boot.
 
-**Memory persistence restrictions:** injection refuses active host or guest swap
-and piped guest core-dump handlers, which can ignore a zero core-size limit.
-Before sending any payload, the CLI asks the daemon to permanently disallow RAM
-spill and snapshots for this VM, including automatic idle disk pause. This guard
-remains even if injection later fails. Resume paused VMs before injection.
-In-memory pause/resume and network wake remain available. Injection disables core
-dumping for the CLI and the entire daemon process; guest vsock startup also
-disables service core dumps and gives the OS entrypoint a zero core-size limit.
-Do not enable swap, hibernation, kernel crash dumps, or piped guest core-dump
-handlers during the VM's lifetime. This protects the injection/storage path, not
-against privileged host/guest administrators, memory forensics, or guest
-applications deliberately copying tokens to disk or logs.
+**Memory persistence restrictions:** host swap may remain enabled: before
+sending any payload, the daemon locks all configured VM RAM against host swap
+and the CLI locks its source buffer. This requires enough host memory-lock
+allowance and physical memory for the VM's full configured RAM. Injection still
+refuses guest swap and piped guest core-dump handlers, which can ignore a zero
+core-size limit. The daemon also permanently disallows RAM spill and snapshots
+for this VM, including automatic idle disk pause; this guard remains even if
+injection later fails. Resume paused VMs before injection. In-memory pause/resume
+and network wake remain available. Injection disables core dumping for the CLI
+and the entire daemon process; guest vsock startup also disables service core
+dumps and gives the OS entrypoint a zero core-size limit. Do not enable guest
+swap, hibernation, kernel crash dumps, or piped guest core-dump handlers during
+the VM's lifetime. This protects the injection/storage path, not against
+privileged host/guest administrators, memory forensics, or guest applications
+deliberately copying tokens to disk or logs.
 
 ### Vsock pause behavior
 

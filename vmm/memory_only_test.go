@@ -3,8 +3,6 @@
 package vmm
 
 import (
-	"os"
-	"strings"
 	"testing"
 )
 
@@ -39,18 +37,7 @@ func TestSensitiveMemoryBlocksPersistence(t *testing.T) {
 
 func TestProtectMemory(t *testing.T) {
 	m := ramTestVM(t)
-	swaps, err := os.ReadFile("/proc/swaps")
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = m.ProtectMemory()
-	if len(strings.Fields(string(swaps))) != 5 {
-		if err == nil || m.memoryOnly {
-			t.Fatal("protection accepted host swap")
-		}
-		return
-	}
-	if err != nil || !m.memoryOnly {
+	if err := m.ProtectMemory(); err != nil || !m.memoryOnly {
 		t.Fatalf("protection=%v err=%v", m.memoryOnly, err)
 	}
 	if err := m.ProtectMemory(); err != nil {

@@ -27,7 +27,8 @@ func newInjectFileCmd() *cobra.Command {
 		Use:   "inject-file <guest-path>",
 		Short: "Bind mount a read-only, memory-only file in a running VM",
 		Long: "Inject up to 1 MiB over vsock without writing the contents to the guest disk.\n" +
-			"Requires swap disabled on host and guest. Permanently disables disk-backed\n" +
+			"Requires guest swap disabled and enough host memory-lock allowance to pin the VM RAM.\n" +
+			"Host swap may remain enabled. Permanently disables disk-backed\n" +
 			"pause and snapshots for this VM, including if a later injection step fails.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -74,11 +75,20 @@ func newInjectFileCmd() *cobra.Command {
 				defer f.Close()
 				input = f
 			}
-			data, err := io.ReadAll(io.LimitReader(input, maxInjectedFile+1))
-			defer clear(data)
-			if err != nil {
+			sourceBuffer := make([]byte, maxInjectedFile+1)
+			if err := unix.Mlock(sourceBuffer); err != nil {
+				_ = unix.Munlock(sourceBuffer)
+				return fmt.Errorf("lock source buffer against host swap: %w", err)
+			}
+			defer func() {
+				clear(sourceBuffer)
+				_ = unix.Munlock(sourceBuffer)
+			}()
+			n, err := io.ReadFull(input, sourceBuffer)
+			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 				return fmt.Errorf("read source: %w", err)
 			}
+			data := sourceBuffer[:n]
 			if len(data) > maxInjectedFile {
 				return fmt.Errorf("source exceeds 1 MiB")
 			}

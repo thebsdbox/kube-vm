@@ -8,13 +8,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"strings"
 
 	"golang.org/x/sys/unix"
 )
 
-// ProtectMemory permanently prevents this VM's RAM from being persisted.
-// Call before sending any sensitive bytes to the vsock bridge.
+// ProtectMemory locks guest RAM against host swap and prevents kube-vm from
+// persisting it. Call before sending any sensitive bytes to the vsock bridge.
 func (m *VM) ProtectMemory() error {
 	if m == nil {
 		return ErrVMClosed
@@ -27,17 +26,16 @@ func (m *VM) ProtectMemory() error {
 	if m.ramFile != nil || m.IsPaused() {
 		return fmt.Errorf("resume the VM before injecting sensitive files")
 	}
-	swaps, err := os.ReadFile("/proc/swaps")
-	if err != nil {
-		return fmt.Errorf("check host swap: %w", err)
-	}
-	if len(strings.Fields(string(swaps))) != 5 {
-		return fmt.Errorf("disable host swap before injecting sensitive files")
+	if err := unix.Mlock(m.mem); err != nil {
+		_ = unix.Munlock(m.mem)
+		return fmt.Errorf("lock guest RAM against host swap: %w", err)
 	}
 	if err := unix.Madvise(m.mem, unix.MADV_DONTDUMP); err != nil {
+		_ = unix.Munlock(m.mem)
 		return fmt.Errorf("exclude guest RAM from core dumps: %w", err)
 	}
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		_ = unix.Munlock(m.mem)
 		return fmt.Errorf("disable daemon core dumps: %w", err)
 	}
 	m.memoryOnly = true
