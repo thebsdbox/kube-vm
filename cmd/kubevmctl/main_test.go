@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -449,9 +450,81 @@ func TestBuildDiskCmdDefaultsMatchMakeTarget(t *testing.T) {
 
 func TestShellQuoteArgs(t *testing.T) {
 	got := shellQuoteArgs([]string{"echo", "hello world", "it's", "safe"})
-	want := "echo 'hello world' 'it\"'\"'s' safe"
+	want := "echo 'hello world' 'it'\"'\"'s' safe"
 	if got != want {
 		t.Fatalf("shellQuoteArgs = %q, want %q", got, want)
+	}
+}
+
+func TestSSHRemoteCommand(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "single shell expression",
+			args: []string{`GH_TOKEN=$(cat token.conf) copilot`},
+			want: `GH_TOKEN=$(cat token.conf) copilot`,
+		},
+		{
+			name: "single executable",
+			args: []string{"uname"},
+			want: "uname",
+		},
+		{
+			name: "literal arguments",
+			args: []string{"echo", "hello world", "it's", "$(cat token.conf)", ""},
+			want: `echo 'hello world' 'it'"'"'s' '$(cat token.conf)' ''`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sshRemoteCommand(tt.args); got != tt.want {
+				t.Fatalf("sshRemoteCommand = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSSHRemoteCommandShellExecution(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "token.conf"), []byte("test-token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "remote assignment and command substitution",
+			args: []string{`GH_TOKEN=$(cat token.conf) sh -c 'printf "%s" "$GH_TOKEN"'`},
+			want: "test-token",
+		},
+		{
+			name: "remote pipeline",
+			args: []string{`printf '%s' hello | tr a-z A-Z`},
+			want: "HELLO",
+		},
+		{
+			name: "literal arguments stay literal",
+			args: []string{"printf", "<%s>", "hello world", "it's", "$(cat token.conf)", "; exit 1", ""},
+			want: "<hello world><it's><$(cat token.conf)><; exit 1><>",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.Command("sh", "-c", sshRemoteCommand(tt.args))
+			cmd.Dir = dir
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("remote shell failed: %v: %s", err, output)
+			}
+			if string(output) != tt.want {
+				t.Fatalf("remote output = %q, want %q", output, tt.want)
+			}
+		})
 	}
 }
 

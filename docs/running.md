@@ -353,6 +353,9 @@ Examples:
 # Run a remote command against a guest
 ./bin/kube-vmctl ssh 10.0.2.15 -- uname -a
 
+# Pass one quoted shell expression for remote expansion and environment assignments
+./bin/kube-vmctl ssh -l ubuntu abc123 -- 'GH_TOKEN=$(cat token.conf) copilot'
+
 # Pipe a local script into the guest shell
 ./bin/kube-vmctl ssh abc123 -- sh -s < setup.sh
 
@@ -368,6 +371,13 @@ KUBEVM_SSH_IGNORE_HOST_KEY=1 KUBEVM_SSH_PASSWORD=secret ./bin/kube-vmctl ssh -l 
 # Stop VM
 ./bin/kube-vmctl shutdown -uid abc123
 ```
+
+For SSH remote commands, a single argument after `--` is interpreted as a shell
+expression on the guest. Quote it locally to keep substitutions remote; in the
+example above, `token.conf` is read on the guest. Multiple arguments are
+individually shell-quoted, preserving spaces and shell metacharacters literally.
+For an executable path containing spaces, use an explicitly quoted shell
+expression or pass it through `sh -c`.
 
 Existing-VM commands (`stop`, `delete`, `pause`, `resume`, `status`, `examine`, `console`,
 `ssh`, `save`, and `restore`) accept a full UID or a unique leading prefix,

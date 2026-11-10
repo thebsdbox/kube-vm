@@ -1050,6 +1050,7 @@ func newSSHCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:                   "ssh <uid-or-ip> [-- remote-command ...]",
 		Short:                 "Open an SSH session to a VM by UID or IP address",
+		Long:                  "Open an SSH session to a VM by UID or IP address. A single remote-command argument is interpreted by the remote shell; multiple arguments are passed literally.",
 		Args:                  cobra.MinimumNArgs(1),
 		DisableFlagsInUseLine: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1315,7 +1316,7 @@ func runSSHCommand(invocation sshInvocation) error {
 		return session.Wait()
 	}
 
-	return session.Run(shellQuoteArgs(invocation.Command))
+	return session.Run(sshRemoteCommand(invocation.Command))
 }
 
 func resolveSSHUser(explicit string) (string, error) {
@@ -1464,6 +1465,13 @@ func forwardSSHWindowChanges(session *ssh.Session, fd int) func() {
 	}
 }
 
+func sshRemoteCommand(args []string) string {
+	if len(args) == 1 {
+		return args[0]
+	}
+	return shellQuoteArgs(args)
+}
+
 func shellQuoteArgs(args []string) string {
 	quoted := make([]string, 0, len(args))
 	for _, arg := range args {
@@ -1481,7 +1489,7 @@ func shellQuote(arg string) string {
 	}) == -1 {
 		return arg
 	}
-	return "'" + strings.ReplaceAll(arg, "'", `"'"'"`) + "'"
+	return "'" + strings.ReplaceAll(arg, "'", `'"'"'`) + "'"
 }
 
 func attachConsole(socketPath, uid string) error {
