@@ -245,7 +245,8 @@ mount; existing readers and covered mounts may retain old data until shutdown.
 Mounts and contents disappear when the VM is shut down, and must be injected
 again on a new boot.
 
-**Memory persistence restrictions:** injection refuses active host or guest swap.
+**Memory persistence restrictions:** injection refuses active host or guest swap
+and piped guest core-dump handlers, which can ignore a zero core-size limit.
 Before sending any payload, the CLI asks the daemon to permanently disallow RAM
 spill and snapshots for this VM, including automatic idle disk pause. This guard
 remains even if injection later fails. Resume paused VMs before injection.
