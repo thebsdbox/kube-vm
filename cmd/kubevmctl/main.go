@@ -631,7 +631,9 @@ func newTemplateStartCmd() *cobra.Command {
 					}
 					return fmt.Errorf("control request failed")
 				}
-				fmt.Printf("uid=%s\n", resp.UID)
+				if _, err := fmt.Fprintln(cmd.OutOrStdout(), resp.UID); err != nil {
+					return err
+				}
 				if !detach && count == 1 {
 					return attachConsole(socketPath, resp.UID)
 				}
@@ -928,7 +930,9 @@ func newStartCmd() *cobra.Command {
 				}
 				return fmt.Errorf("control request failed")
 			}
-			fmt.Printf("uid=%s\n", resp.UID)
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), resp.UID); err != nil {
+				return err
+			}
 			if !detach {
 				return attachConsole(socketPath, resp.UID)
 			}

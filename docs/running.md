@@ -176,6 +176,19 @@ Commands:
 - `provision-disk` (offline; no daemon required)
 - `template list|save|promote|start|delete` (daemon required)
 
+`start` (including `run`) and `template start` print only the started VM's UID,
+without a prefix. Use `--detach` in scripts to return without attaching the
+guest console, so stdout can be captured directly:
+
+```sh
+export VM_UID="$(./bin/kubevmctl start --detach --kernel ./bzImage)"
+export TEMPLATE_VM_UID="$(./bin/kubevmctl template start nginx --detach)"
+```
+
+With `template start --count`, each successfully started VM's UID is printed on
+its own line. Without `--detach`, console attachment is unchanged and guest
+console output also appears on stdout.
+
 To launch several copies of a saved template at once, use `--count` with an optional `--detach` flag. The command names each instance with a numeric suffix, such as `nginx-0` through `nginx-9` when the template name is `nginx`:
 
 ```sh
