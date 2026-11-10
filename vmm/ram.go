@@ -12,9 +12,42 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// ProtectMemory locks guest RAM against host swap and prevents kube-vm from
+// persisting it. Call before sending any sensitive bytes to the vsock bridge.
+func (m *VM) ProtectMemory() error {
+	if m == nil {
+		return ErrVMClosed
+	}
+	m.snapshotMu.Lock()
+	defer m.snapshotMu.Unlock()
+	if isShutdown(m.doneC) {
+		return ErrVMClosed
+	}
+	if m.ramFile != nil || m.IsPaused() {
+		return fmt.Errorf("resume the VM before injecting sensitive files")
+	}
+	if err := unix.Mlock(m.mem); err != nil {
+		_ = unix.Munlock(m.mem)
+		return fmt.Errorf("lock guest RAM against host swap: %w", err)
+	}
+	if err := unix.Madvise(m.mem, unix.MADV_DONTDUMP); err != nil {
+		_ = unix.Munlock(m.mem)
+		return fmt.Errorf("exclude guest RAM from core dumps: %w", err)
+	}
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		_ = unix.Munlock(m.mem)
+		return fmt.Errorf("disable daemon core dumps: %w", err)
+	}
+	m.memoryOnly = true
+	return nil
+}
+
 // All RAM lifecycle methods require snapshotMu. The anonymous mapping remains
 // installed in KVM and virtqueues; only its physical pages are discarded.
 func (m *VM) spillRAM() error {
+	if m.memoryOnly {
+		return fmt.Errorf("disk-backed pause is disabled after sensitive file injection")
+	}
 	if m.ramFile != nil || len(m.mem) == 0 {
 		return nil
 	}
@@ -69,6 +102,9 @@ func (m *VM) readPausedRAM(dst []byte) error {
 }
 
 func (m *VM) snapshotRAM() ([]byte, error) {
+	if m.memoryOnly {
+		return nil, fmt.Errorf("snapshots are disabled after sensitive file injection")
+	}
 	if m.ramFile == nil {
 		return append([]byte(nil), m.mem...), nil
 	}

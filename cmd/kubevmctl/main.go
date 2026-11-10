@@ -121,6 +121,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newActivityTimeoutCmd())
 	rootCmd.AddCommand(newConsoleCmd())
 	rootCmd.AddCommand(newVSockCmd())
+	rootCmd.AddCommand(newInjectFileCmd())
 	rootCmd.AddCommand(newSSHCmd())
 	rootCmd.AddCommand(newSSHKeyCmd())
 	rootCmd.AddCommand(newBuildDiskCmd())

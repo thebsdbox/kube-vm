@@ -91,26 +91,8 @@ func forwardVSock(local net.Conn, backend, guestPath string) error {
 	if _, err := remote.Write(append(length[:], guestPath...)); err != nil {
 		return fmt.Errorf("send guest socket path: %w", err)
 	}
-	var status [1]byte
-	if _, err := io.ReadFull(remote, status[:]); err != nil {
+	if err := readVSockStatus(remote); err != nil {
 		return fmt.Errorf("guest socket handshake for %s (check that guest init listens on ginit.vsock_port and virtio-vsock is available): %w", guestPath, err)
-	}
-	if status[0] != 0 {
-		if status[0] != 1 {
-			return fmt.Errorf("unexpected guest socket status %d", status[0])
-		}
-		var message []byte
-		for len(message) < 4096 {
-			var b [1]byte
-			if _, err := io.ReadFull(remote, b[:]); err != nil {
-				return fmt.Errorf("read guest socket error: %w", err)
-			}
-			if b[0] == '\n' {
-				return fmt.Errorf("guest socket: %s", message)
-			}
-			message = append(message, b[0])
-		}
-		return errors.New("guest socket error exceeds 4096 bytes")
 	}
 	if err := remote.SetDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("clear guest socket handshake deadline: %w", err)
@@ -130,4 +112,29 @@ func forwardVSock(local net.Conn, backend, guestPath string) error {
 		return outErr
 	}
 	return inErr
+}
+
+func readVSockStatus(remote io.Reader) error {
+	var status [1]byte
+	if _, err := io.ReadFull(remote, status[:]); err != nil {
+		return err
+	}
+	if status[0] != 0 {
+		if status[0] != 1 {
+			return fmt.Errorf("unexpected guest socket status %d", status[0])
+		}
+		var message []byte
+		for len(message) < 4096 {
+			var b [1]byte
+			if _, err := io.ReadFull(remote, b[:]); err != nil {
+				return fmt.Errorf("read guest socket error: %w", err)
+			}
+			if b[0] == '\n' {
+				return fmt.Errorf("guest socket: %s", message)
+			}
+			message = append(message, b[0])
+		}
+		return errors.New("guest socket error exceeds 4096 bytes")
+	}
+	return nil
 }

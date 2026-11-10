@@ -139,6 +139,9 @@ func (s *VMSnapshot) ValidateHost() error {
 }
 
 func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
+	if m.memoryOnly {
+		return nil, errors.New("snapshots are disabled after sensitive file injection")
+	}
 	if isShutdown(m.doneC) {
 		return nil, ErrVMClosed
 	}

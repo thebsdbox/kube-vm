@@ -26,6 +26,11 @@ allowing device I/O and CPUs to run.
 The memory file is temporary, not a restartable checkpoint; the daemon must stay
 running. Use **save** for checkpoints that survive daemon shutdown.
 
+After [`inject-file`](running.md#inject-memory-only-files-over-vsock), RAM spill
+and snapshots are permanently blocked for that VM so injected tokens cannot enter
+these files. This includes automatic idle disk pause; its failure is reported
+normally. In-memory pause and resume still work.
+
 Opted-in memory balancing stops making adjustments while a VM is paused.
 Checkpoints preserve its balloon target, acknowledged size, and surrendered
 pages. Restore releases those pages again before the guest runs and waits for

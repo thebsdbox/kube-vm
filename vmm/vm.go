@@ -117,6 +117,7 @@ type VM struct {
 
 	snapshotConfig SnapshotConfig
 	snapshotMu     sync.Mutex
+	memoryOnly     bool     // snapshotMu protects the irreversible secret-injection guard
 	ramFile        *os.File // snapshotMu protects spilled RAM and its held I/O gate
 	ramRelease     func()
 	wakeEnabled    bool
