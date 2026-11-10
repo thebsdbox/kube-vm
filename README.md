@@ -15,6 +15,9 @@ a Unix-socket daemon, a CLI and an optional browser UI.
   privileged builder; optionally sign and download artifacts.
 - **Control and visibility:** use `kube-vmctl` or the authenticated web UI for
   launches, consoles, configurations, metrics and storage statistics.
+- **Offline disk forensics:** compare CoW overlays with their original bases
+  using `kube-vmctl disk inspect`, including file changes, hashes, metadata and
+  retained block-write history; export reports as JSON.
 - **OpenShell integration (experimental):** a standalone
   [OpenShell compute driver](openshell-driver-kube-vm/README.md) uses kube-vm
   with the native OpenShell supervisor and guest sandbox runtime.

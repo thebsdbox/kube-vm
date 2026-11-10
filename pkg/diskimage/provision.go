@@ -151,6 +151,11 @@ func validateEntry(entry Entry) error {
 // go-diskfs does not replay the journal. Restrict provisioning to clean images
 // with the conventional ext4 features used by the repository's image builder.
 func checkExt4(base io.ReaderAt) (ext4Layout, error) {
+	return checkExt4Layout(base, true)
+}
+
+// Inspection may read dirty filesystems but never replays their journal.
+func checkExt4Layout(base io.ReaderAt, requireClean bool) (ext4Layout, error) {
 	var layout ext4Layout
 	sb := make([]byte, 1024)
 	if _, err := base.ReadAt(sb, 1024); err != nil {
@@ -159,7 +164,7 @@ func checkExt4(base io.ReaderAt) (ext4Layout, error) {
 	if binary.LittleEndian.Uint16(sb[56:]) != 0xef53 {
 		return layout, fmt.Errorf("base must contain a raw ext4 filesystem, without a partition table")
 	}
-	if binary.LittleEndian.Uint16(sb[58:]) != 1 {
+	if requireClean && binary.LittleEndian.Uint16(sb[58:]) != 1 {
 		return layout, fmt.Errorf("ext4 base is not clean; unmount and check it before provisioning")
 	}
 	compat := binary.LittleEndian.Uint32(sb[92:])
@@ -168,8 +173,12 @@ func checkExt4(base io.ReaderAt) (ext4Layout, error) {
 	const supportedCompat = 0x4 | 0x8 | 0x10 | 0x20 | 0x200
 	const supportedIncompat = 0x2 | 0x40 | 0x80 | 0x200 | 0x2000
 	const supportedROCompat = 0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x40 | 0x400
+	allowedIncompat := uint32(supportedIncompat)
+	if !requireClean {
+		allowedIncompat |= 0x4 // needs journal recovery; read without replay
+	}
 	if incompat&0x40 == 0 || compat & ^uint32(supportedCompat) != 0 ||
-		incompat & ^uint32(supportedIncompat) != 0 || roCompat & ^uint32(supportedROCompat) != 0 {
+		incompat & ^allowedIncompat != 0 || roCompat & ^uint32(supportedROCompat) != 0 {
 		return layout, fmt.Errorf("unsupported ext4 features (compat=%#x incompat=%#x ro_compat=%#x); journal recovery and nonstandard features are not supported", compat, incompat, roCompat)
 	}
 	logBlockSize := binary.LittleEndian.Uint32(sb[24:])
