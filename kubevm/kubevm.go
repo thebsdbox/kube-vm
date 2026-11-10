@@ -873,6 +873,21 @@ func (s *vmServer) Pause(uid string) error {
 	return s.PauseWithOptions(uid, control.PauseOptions{})
 }
 
+func (s *vmServer) ProtectMemory(uid string) error {
+	s.mu.Lock()
+	vm := s.vms[uid]
+	s.mu.Unlock()
+	if vm == nil {
+		return errors.New("vm: instance is not running")
+	}
+	vm.mu.Lock()
+	defer vm.mu.Unlock()
+	if vm.vm == nil || vm.shuttingDown {
+		return errors.New("vm: instance is not running")
+	}
+	return vm.vm.ProtectMemory()
+}
+
 func (s *vmServer) PauseWithOptions(uid string, options control.PauseOptions) error {
 	s.mu.Lock()
 	vm, ok := s.vms[uid]

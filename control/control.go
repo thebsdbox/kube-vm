@@ -326,6 +326,16 @@ func handleRequest(req Request, handler Handler) Response {
 		}
 		return Response{OK: true, UID: uid, State: handler.Status(uid), Message: "connected to vm instance"}
 
+	case "protect-memory":
+		h, ok := handler.(interface{ ProtectMemory(string) error })
+		if !ok {
+			return Response{Error: "memory protection is not supported by this daemon; upgrade kube-vm"}
+		}
+		if err := h.ProtectMemory(uid); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{OK: true, UID: uid}
+
 	case "pause":
 		opts, err := ParsePauseOptions(req.Payload)
 		if err != nil {

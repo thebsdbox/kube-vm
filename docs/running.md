@@ -215,6 +215,50 @@ port values fail at launch.
 vsock device. A running VM without the device must be restarted with vsock
 enabled; changing the kernel command-line option cannot hot-plug hardware.
 The host and guest must use compatible builds of kube-vm and kube-vm-init.
+
+### Inject memory-only files over vsock
+
+With the same vsock launch configuration and an initrd containing memory-file
+support, send a file without provisioning or modifying a disk image:
+
+```sh
+./bin/kubevmctl inject-file --uid app --source - \
+  --guest-uid 1000 --guest-gid 1000 /home/ubuntu/token.conf < /secure/token
+```
+
+`--source -` reads stdin; a host file path is also accepted. Prefer piping a token
+provider's output to stdin when the source must never exist on host storage.
+Do not pass secret values in command arguments. The maximum payload is 1 MiB,
+including empty and binary files. The destination's parent directory must already
+exist; symlink components, symlink destinations and non-regular files are rejected.
+Ownership defaults to guest root, and `--mode` defaults to `0400`; only read-only
+modes such as `0440` are allowed. Inject after the guest OS has mounted the
+destination's filesystem.
+
+The guest receives into a sealed memfd, then copies into a private tmpfs file
+and bind-mounts it read-only with `nosuid,nodev,noexec`. Linux cannot bind-mount a
+memfd directly. The temporary source mount is removed after binding; the bound
+file pins its RAM pages. A newly created disk mount point is empty; an existing
+file is covered without truncating its original contents. No injected contents
+are written to the base image or CoW overlay. Re-injection covers the previous
+mount; existing readers and covered mounts may retain old data until shutdown.
+Mounts and contents disappear when the VM is shut down, and must be injected
+again on a new boot.
+
+**Memory persistence restrictions:** injection refuses active host or guest swap.
+Before sending any payload, the CLI asks the daemon to permanently disallow RAM
+spill and snapshots for this VM, including automatic idle disk pause. This guard
+remains even if injection later fails. Resume paused VMs before injection.
+In-memory pause/resume and network wake remain available. Injection disables core
+dumping for the CLI and the entire daemon process; guest vsock startup also
+disables service core dumps and gives the OS entrypoint a zero core-size limit.
+Do not enable swap, hibernation, kernel crash dumps, or piped guest core-dump
+handlers during the VM's lifetime. This protects the injection/storage path, not
+against privileged host/guest administrators, memory forensics, or guest
+applications deliberately copying tokens to disk or logs.
+
+### Vsock pause behavior
+
 Live vsock devices support disk-backed pause, preserving their host-side streams
 and buffering data until guest RAM is restored. Peers can time out during a
 long pause. VSock traffic alone does not wake the VM; use manual resume or
