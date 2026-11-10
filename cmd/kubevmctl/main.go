@@ -99,9 +99,6 @@ func newRootCmd() *cobra.Command {
 	rootCmd.PersistentFlags().StringVarP(&socketPath, "socket", "s", defaultSocketPath(), "path to the kube-vm control socket")
 	rootCmd.PersistentFlags().StringVar(&configPath, "config", sharedconfig.DefaultPath, "protected shared JSON configuration")
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		if uid == "true" && cmd.Name() != "list" {
-			uid = ""
-		}
 		cfg, err := sharedconfig.Load(configPath, cmd.Flags().Changed("config"), true)
 		if err != nil {
 			return err
@@ -112,7 +109,6 @@ func newRootCmd() *cobra.Command {
 	}
 	rootCmd.PersistentFlags().StringVar(&builderSocket, "builder-socket", protocol.DefaultSocket, "path to the separate kube-vm-builder socket")
 	rootCmd.PersistentFlags().StringVarP(&uid, "uid", "u", "", "VM UID or unique prefix to target (start uses the literal UID)")
-	rootCmd.PersistentFlags().Lookup("uid").NoOptDefVal = "true"
 
 	rootCmd.AddCommand(newListCmd())
 	rootCmd.AddCommand(newExamineCmd())
@@ -133,6 +129,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newSaveCmd())
 	rootCmd.AddCommand(newRestoreCmd())
 	rootCmd.AddCommand(newSnapshotCmd())
+	rootCmd.AddCommand(newDiskCmd())
 	rootCmd.AddCommand(newBaseDiskCmd())
 	rootCmd.AddCommand(newTemplateCmd())
 
@@ -626,6 +623,7 @@ func templateSummary(payload any) string {
 }
 
 func newListCmd() *cobra.Command {
+	var uidOnly bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List VMs and their current state",
@@ -641,7 +639,7 @@ func newListCmd() *cobra.Command {
 				}
 				return fmt.Errorf("control request failed")
 			}
-			if cmd.Flag("uid") != nil && cmd.Flag("uid").Changed && uid == "true" {
+			if uidOnly {
 				if len(resp.VMs) == 0 {
 					return nil
 				}
@@ -682,6 +680,10 @@ func newListCmd() *cobra.Command {
 			return err
 		},
 	}
+	// Only list treats --uid/-u as a switch. The inherited targeting flag
+	// requires a value so Cobra consumes `--uid VM` rather than leaving VM
+	// as a positional argument (especially on nested commands).
+	cmd.Flags().BoolVarP(&uidOnly, "uid", "u", false, "print only VM UIDs")
 	return cmd
 }
 
@@ -1108,7 +1110,7 @@ func newStopCmd() *cobra.Command {
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			targets := append([]string(nil), args...)
-			if uid != "" && uid != "true" {
+			if uid != "" {
 				targets = append([]string{uid}, targets...)
 			}
 			if len(targets) == 0 {

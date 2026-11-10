@@ -95,6 +95,31 @@ func TestListUIDFlagPrintsOnlyUIDs(t *testing.T) {
 	}
 }
 
+func TestListUIDSwitchDoesNotRequireTarget(t *testing.T) {
+	oldDial := controlDial
+	t.Cleanup(func() { controlDial = oldDial })
+	controlDial = func(_ string, action string, _ map[string]any) (control.Response, error) {
+		if action != "list" {
+			t.Fatalf("unexpected action %q", action)
+		}
+		return control.Response{OK: true, VMs: []control.VMSummary{{UID: "93zf3s"}}}, nil
+	}
+	for _, flag := range []string{"--uid", "-u"} {
+		cmd := newRootCmd()
+		cmd.PersistentPreRunE = nil
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs([]string{"list", flag})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != "93zf3s\n" {
+			t.Fatalf("%s output = %q", flag, out.String())
+		}
+	}
+}
+
 func TestStatsCommandShowsSummaryAndGraphs(t *testing.T) {
 	oldDial := controlDial
 	t.Cleanup(func() { controlDial = oldDial })
