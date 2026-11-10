@@ -34,6 +34,19 @@ Useful direct flags:
 - `-nat` auto-create TAP with host NAT (Linux only, mutually exclusive with `-tap`)
 - `-vhost-net` request vhost-net acceleration for TAP networking (currently rejected; requires `-tap` and cannot be combined with `-nat`)
 
+### Automatic copy-on-write disks (managed CLI)
+
+```sh
+./bin/kubevmctl start vm1 --detach --kernel ./bzImage \
+  --block /images/root.img --auto-cow
+```
+
+The daemon keeps the base unchanged and chooses a per-VM overlay path. The web
+launch form exposes the same option as **Automatically configure CoW disks**.
+Catalog `--base-disk` already supplies automatic overlays. See
+[Automatic per-VM CoW disks](storage.md#automatic-per-vm-cow-disks) for paths,
+reuse, templates and provisioning constraints.
+
 ### Automatic memory balancing
 
 ```sh
@@ -159,6 +172,7 @@ Commands:
 - `start` / `run`
 - `connect` / `attach`
 - `shutdown` / `stop` / `quit`
+- `delete` / `remove` / `rm` (stopped VMs and managed overlays)
 - `provision-disk` (offline; no daemon required)
 - `template list|save|promote|start|delete` (daemon required)
 
@@ -307,7 +321,7 @@ KUBEVM_SSH_IGNORE_HOST_KEY=1 KUBEVM_SSH_PASSWORD=secret ./bin/kube-vmctl ssh -l 
 ./bin/kube-vmctl shutdown -uid abc123
 ```
 
-Existing-VM commands (`stop`, `pause`, `resume`, `status`, `examine`, `console`,
+Existing-VM commands (`stop`, `delete`, `pause`, `resume`, `status`, `examine`, `console`,
 `ssh`, `save`, and `restore`) accept a full UID or a unique leading prefix,
 either positionally or through `--uid` where supported. For example,
 `kube-vmctl stop f` targets the only VM whose UID begins with `f`. If several
@@ -316,10 +330,37 @@ characters are supplied. An exact UID always wins over longer prefix matches.
 New UIDs supplied to `start` or template launch commands are used literally.
 
 The CLI (`list`, `status`, and `examine`) and webUI report `running`, `paused`,
-or `stopped`. Stopped VMs remain visible until the daemon exits, including after
+or `stopped`. Stopped VMs remain visible until deleted or the daemon exits, including after
 guest shutdown, with their last configuration and uptime. Starting a new VM
 with the same UID replaces the stopped entry once cleanup completes; supply
 the desired start options or a saved configuration as usual.
+
+### Delete stopped VMs
+
+Use `kubevmctl delete vm-a vm-b vm-c` to delete a list of stopped VMs
+sequentially. `remove` and `rm` are aliases, and `--uid` can supply a target
+alongside positional UIDs. Exact UIDs and unique prefixes work; duplicates
+are attempted only once. Prefixes are resolved before any deletion so earlier
+removals cannot turn an ambiguous prefix into a destructive match.
+
+Every resolved target is attempted in order, even after an individual failure.
+Successful deletions print `deleted uid=<uid>`; any failed or unresolved target
+produces an overall nonzero exit status with its UID and error. The CLI does
+not prompt: deletion permanently discards changes in managed overlays.
+
+Running, idle, paused, starting and still-stopping VMs cannot be deleted. Stop
+them first and wait for cleanup to finish. Deletion forgets the daemon entry,
+removes its referenced CoW overlay files directly inside the configured
+`<vm-storage>/<uid>/` directory, and removes that directory if it is empty.
+It preserves base images, external overlays, raw disks, snapshots, templates
+and unrecognized files. Shared overlay references and unsafe symlinks cause
+deletion to fail without forgetting the VM; failed cleanup can be retried.
+Deletion may also need retrying while another VM is starting, until its disk
+references are registered. See [Storage cleanup](storage.md#deleting-stopped-vms).
+
+In the web UI, stopped VM cards and instance views show **Delete VM**. Confirm
+the permanent deletion to remove the VM and its managed overlays; the list and
+instance navigation refresh afterward.
 
 ## VM IDs and Console Sockets
 

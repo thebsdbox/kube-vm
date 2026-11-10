@@ -91,6 +91,67 @@ Copy-on-write block specs are also supported through the canonical `cow:` form:
 
 This keeps the base image unchanged and redirects guest writes into the overlay file.
 
+### Automatic per-VM CoW disks
+
+Use `--auto-cow` on `kube-vmctl start` (or `run`) to protect writable local
+block images with automatically managed overlays. No overlay path is required:
+
+```sh
+./bin/kube-vmctl start vm1 --kernel ./bzImage --block /images/root.img --auto-cow --detach
+./bin/kube-vmctl start vm2 --kernel ./bzImage --base-disk ubuntu.img --auto-cow --detach
+./bin/kube-vmctl template save ubuntu --block /images/root.img --auto-cow
+./bin/kube-vmctl template start ubuntu --count 3 --detach
+```
+
+In **Create a virtual machine**, check **Automatically configure CoW disks**.
+Choose a catalog **Base disk**, or enter a custom **CoW base** under Advanced
+and leave **CoW overlay** blank. Writable local **Block devices** are also
+converted; multiple images receive separate overlays. The option is saved and
+restored with reusable configurations and recent launches.
+
+The daemon resolves local paths and creates overlays in its configured VM
+storage directory (by default `/var/lib/kube-vm/vms/<uid>/`). Automatically wrapped
+custom blocks use names containing their block index and a hash of the absolute
+base **path**, not its contents. This avoids basename collisions and keeps
+different VMs isolated. New custom overlay files use `0600`, and newly created
+VM directories use `0700`. Reusing the same UID, block index and base path reuses
+that overlay and retains its changes; it does not reset the VM disk. Treat the
+base image as immutable while any overlay refers to it.
+
+Read-only (`:ro`), memory, HTTP and explicitly configured CoW blocks are left
+unchanged. Existing `--cow-block BASE=OVERLAY` and the two manual web CoW fields
+continue to work. Catalog `--base-disk` already supplies automatic CoW even
+without the new option; its existing path and reuse behavior are unchanged.
+The option cannot be combined with checkpoint restore and requires a base or
+block input. Provisioning/SSH access still requires a fresh overlay and a
+supported raw ext4 base; provisioning several writable CoW disks remains
+ambiguous unless an explicit catalog base is selected.
+
+For the API, send boolean `auto_cow: true` with `base_disk`, a local `block`
+list, or `cow_base` without `cow_overlay`. Paths and allocation happen in the
+daemon, not in the browser or CLI. Failed custom-image launches remove newly
+allocated overlays after closing their disk handles, without deleting an
+overlay that existed before the request. Existing base-disk lifecycle behavior
+is preserved. Guest data and older CoW records are not encrypted.
+
+### Deleting stopped VMs
+
+`kubevmctl delete <uid> [uid ...]` (aliases `remove`, `rm`) and the web UI's
+**Delete VM** button tidy up fully stopped VMs. Managed CoW overlays referenced
+by that VM directly under its configured VM storage directory are deleted,
+then the directory is removed if empty. This includes catalog base-disk and
+automatic custom-image overlays. Overlay guest changes and their retained
+forensic history are permanently lost; inspect or back them up first.
+
+Cleanup is deliberately not recursive. It preserves base images, raw disks,
+overlays outside the VM directory, snapshots, reusable configurations and
+unrecognized files, including old overlays no longer referenced by the VM.
+A manually supplied overlay inside the VM's managed directory is treated as
+managed storage. Overlays referenced by another registered VM, even a stopped
+one, or aliased to an image cannot be deleted. Symlink directories/overlays
+are rejected, not followed. An absent overlay is harmless on retry; other
+cleanup failures keep the daemon entry so the operation can be retried.
+
 ### Offline CoW forensic inspection
 
 `kube-vmctl disk inspect` compares a stable kube-vm overlay with its **exact
