@@ -185,8 +185,8 @@ func decryptForTest(m *Manager, data []byte, require bool) ([]byte, error) {
 func TestStreamRoundTrip(t *testing.T) {
 	m, _ := testKeyManager(t, true)
 	for _, tc := range []struct {
-		name string
-		size int
+		name  string
+		size  int
 		split int
 	}{
 		{"empty", 0, 0},
@@ -247,16 +247,16 @@ func TestStreamRejectsTamperingAndTruncation(t *testing.T) {
 	copy(reordered[headerSize:], valid[headerSize+recordSize:headerSize+2*recordSize])
 	copy(reordered[headerSize+recordSize:], valid[headerSize:headerSize+recordSize])
 	cases := map[string][]byte{
-		"magic": mutate(0),
-		"key-id": mutate(len(magic)),
-		"salt": mutate(headerSize - 1),
-		"length": mutate(headerSize + 3),
-		"ciphertext": mutate(headerSize + 4),
-		"tag": mutate(headerSize + recordSize - 1),
-		"final-tag": mutate(len(valid) - 1),
-		"missing-final": bytes.Clone(valid[:len(valid)-20]),
-		"trailing-data": append(bytes.Clone(valid), 0x00),
-		"reordered": reordered,
+		"magic":            mutate(0),
+		"key-id":           mutate(len(magic)),
+		"salt":             mutate(headerSize - 1),
+		"length":           mutate(headerSize + 3),
+		"ciphertext":       mutate(headerSize + 4),
+		"tag":              mutate(headerSize + recordSize - 1),
+		"final-tag":        mutate(len(valid) - 1),
+		"missing-final":    bytes.Clone(valid[:len(valid)-20]),
+		"trailing-data":    append(bytes.Clone(valid), 0x00),
+		"reordered":        reordered,
 		"duplicate-record": append(append(bytes.Clone(valid[:headerSize+recordSize]), valid[headerSize:headerSize+recordSize]...), valid[headerSize+recordSize:]...),
 	}
 	for name, data := range cases {

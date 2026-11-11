@@ -14,7 +14,7 @@ func TestPersistenceAPIEncryptionOptions(t *testing.T) {
 	for _, action := range []string{"pause", "save", "restore"} {
 		for _, tc := range []struct {
 			query, body, contentType string
-			want                    bool
+			want                     bool
 		}{
 			{"", "", "", false},
 			{"", `{"no_encryption":false}`, "application/json", false},
@@ -89,8 +89,8 @@ func TestPersistenceAPIRejectsInvalidEncryptionOptions(t *testing.T) {
 			t.Run(action+"/"+tc.query+tc.body[:min(len(tc.body), 65)], func(t *testing.T) {
 				fail := func() { t.Error("invalid request reached callback") }
 				svc := Service{
-					PauseWithOptions: func(string, control.PauseOptions) error { fail(); return nil },
-					SaveWithOptions: func(string, string, control.SnapshotOptions) error { fail(); return nil },
+					PauseWithOptions:   func(string, control.PauseOptions) error { fail(); return nil },
+					SaveWithOptions:    func(string, string, control.SnapshotOptions) error { fail(); return nil },
 					RestoreWithOptions: func(string, string, control.SnapshotOptions) error { fail(); return nil },
 				}
 				req := httptest.NewRequest("POST", "/api/v1/vms/"+action+"?uid=vm&path=checkpoint&to_disk=true"+tc.query, strings.NewReader(tc.body))

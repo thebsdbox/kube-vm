@@ -28,8 +28,8 @@ import (
 
 type BootstrapOptions struct {
 	ConfigPath, DataDir, RuntimeDir string
-	MemoryKeyDir                   string
-	Reset, Force                   bool
+	MemoryKeyDir                    string
+	Reset, Force                    bool
 }
 
 // privateDirectory walks with O_NOFOLLOW and pins the resulting directory.

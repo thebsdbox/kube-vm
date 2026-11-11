@@ -169,7 +169,7 @@ func TestKeyManageValidationAndStatusContainsNoSecrets(t *testing.T) {
 	if err := json.Unmarshal(fields["keys"], &keys); err != nil || len(keys) != 1 || len(keys[0]) != 1 || keys[0]["id"] == nil {
 		t.Fatalf("status key entry contains more than an ID: %s", statusJSON)
 	}
-	for _, name := range []string{"active", s.Active+".key"} {
+	for _, name := range []string{"active", s.Active + ".key"} {
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
 			t.Fatalf("insecure generated file %s: info=%v err=%v", name, info, err)

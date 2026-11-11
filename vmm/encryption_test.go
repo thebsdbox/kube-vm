@@ -305,8 +305,8 @@ func TestEncryptedSnapshotReadWithoutKVM(t *testing.T) {
 			state := VMSnapshot{
 				Magic: snapshotMagic, Version: SnapshotVersion,
 				ProtectedMemory: protected,
-				Config: SnapshotConfig{UID: "encrypted-test", MemSize: 4096, NumCPU: 1},
-				Mem: bytes.Repeat([]byte("snapshot-secret!"), 256),
+				Config:          SnapshotConfig{UID: "encrypted-test", MemSize: 4096, NumCPU: 1},
+				Mem:             bytes.Repeat([]byte("snapshot-secret!"), 256),
 			}
 			var data bytes.Buffer
 			writer, err := manager.Writer(&data)
@@ -621,7 +621,7 @@ func TestSnapshotRestoreOptionsAndInspectionWithoutKVM(t *testing.T) {
 					state := &VMSnapshot{
 						Magic: snapshotMagic, Version: SnapshotVersion, ProtectedMemory: protected,
 						Config: SnapshotConfig{UID: "options-test", MemSize: 4096, NumCPU: 1},
-						Mem: bytes.Repeat([]byte{0x19}, 4096), CPU: []VMSnapshotCPU{{}},
+						Mem:    bytes.Repeat([]byte{0x19}, 4096), CPU: []VMSnapshotCPU{{}},
 					}
 					data := snapshotOptionsFixture(t, manager, state, compressed, encrypted)
 					path := filepath.Join(t.TempDir(), "options.snap")
