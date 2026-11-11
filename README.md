@@ -9,6 +9,16 @@ a Unix-socket daemon, a CLI and an optional browser UI.
 - **Fast, direct boot:** choose a kernel, initrd, CPU, memory and boot arguments.
 - **VM lifecycle:** start, attach, pause in memory or on disk, save full
   checkpoints, and restore on compatible hosts.
+- **Memory encryption at rest:** `--memory-key-dir` defaults to
+  `/var/lib/kube-vm/keys` for daemon-wide, fail-closed encryption of RAM spills
+  and complete checkpoint state streams;
+  manage retained keys with `kubevmctl memory-key` or **Manage → Memory encryption**.
+  Explicit operation-only `--no-encryption` and separate web action checkboxes
+  permit plaintext disk pause/save or plaintext snapshot input for ordinary VMs,
+  never protected secret-injected VMs; automatic idle spills remain encrypted
+  under the default policy, and restored VMs retain their future-write policy.
+  Sibling guest disk images are **not encrypted**. See
+  [policy, key backups, and limitations](docs/lifecycle.md#memory-encryption-at-rest).
 - **Virtio devices:** console, raw or copy-on-write block storage, TAP/NAT
   networking, and optional guest Unix-socket forwarding over vsock.
 - **Automatic CoW disks:** opt in with `kubevmctl start --auto-cow` or the web

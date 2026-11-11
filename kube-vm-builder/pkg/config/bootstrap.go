@@ -28,6 +28,7 @@ import (
 
 type BootstrapOptions struct {
 	ConfigPath, DataDir, RuntimeDir string
+	MemoryKeyDir                    string
 	Reset, Force                    bool
 }
 
@@ -160,6 +161,12 @@ func Bootstrap(o BootstrapOptions) (err error) {
 	var old Config
 	if o.Reset {
 		old, err = Load(o.ConfigPath, true, false)
+		if err != nil && o.MemoryKeyDir == "" {
+			return errors.New("reset cannot determine the existing memory encryption policy; recovery requires explicit --memory-key-dir PATH")
+		}
+		if old.KubeVM.MemoryKeyDir != nil && o.MemoryKeyDir != "" && o.MemoryKeyDir != *old.KubeVM.MemoryKeyDir {
+			return errors.New("reset cannot change the configured memory key directory; keys are never moved")
+		}
 		if err != nil || old.Layout == nil {
 			if o.DataDir == "" || o.RuntimeDir == "" {
 				return errors.New("reset requires a managed configuration, or explicit --data-dir and --runtime-dir for recovery")
@@ -351,6 +358,14 @@ func Bootstrap(o BootstrapOptions) (err error) {
 		Layout:  &Layout{DataDir: o.DataDir, RuntimeDir: o.RuntimeDir},
 		KubeVM:  VM{Server: &enabled, Socket: ptr(filepath.Join(o.RuntimeDir, filepath.Base(protocol.DefaultControlSocket))), WebHost: ptr("127.0.0.1"), WebPort: &port, WebToken: &vmToken, TLSCert: &certPath, TLSKey: &keyPath, VMDir: ptr(filepath.Join(o.DataDir, "vms")), SnapshotDir: ptr(filepath.Join(o.DataDir, "snapshots")), ImageDir: &imageDir},
 		Builder: Builder{Enabled: &enabled, Socket: ptr(filepath.Join(builderRuntime, filepath.Base(protocol.DefaultBuilderSocket))), HTTP: ptr("127.0.0.1:9091"), Token: &builderToken, WorkDir: ptr(filepath.Join(o.DataDir, "builder")), SigningKey: &privatePath, MaxSize: ptr("64G"), TLSCert: &certPath, TLSKey: &keyPath},
+	}
+	// Reset must not silently disable an existing memory encryption policy or
+	// replace its keys. Bootstrap never deletes the operator-owned key directory.
+	if o.Reset {
+		cfg.KubeVM.MemoryKeyDir = old.KubeVM.MemoryKeyDir
+	}
+	if o.MemoryKeyDir != "" {
+		cfg.KubeVM.MemoryKeyDir = &o.MemoryKeyDir
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

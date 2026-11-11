@@ -157,6 +157,55 @@ control socket path.
 
 ## kube-vmctl
 
+### Memory-encryption keys
+
+Enable the daemon-wide policy with
+`kube-vm --server --memory-key-dir /var/lib/kube-vm/keys` (the default; private `0700`
+directory), then manage keys over the protected control socket:
+
+```sh
+./bin/kubevmctl memory-key list
+./bin/kubevmctl memory-key generate
+./bin/kubevmctl memory-key import /secure/offline-key.raw
+./bin/kubevmctl memory-key activate KEY_ID
+```
+
+Import accepts an exactly 32-byte raw key file, not base64 text. Generate/import
+autoactivate only the first key; activate a later fingerprint ID explicitly for
+future writes. Retain all old keys for existing encrypted spills/checkpoints.
+Back up the complete directory offline, separately encrypted and separate from
+snapshots; there is no remote export/delete/disable action. The UI offers the
+same operations under **Manage → Memory encryption**, with a mandatory web token
+and HTTPS for imports, even on loopback.
+
+The policy covers manual and automatic idle disk pauses and complete compressed
+checkpoint state streams by default; no active key means writes fail closed,
+not automatic plaintext fallback. For ordinary VMs, explicitly use
+`pause --to-disk --no-encryption` or `save --no-encryption` for one plaintext
+write. `restore --no-encryption`, `start --snapshot PATH --no-encryption`, and
+standalone `kube-vm --snapshot PATH --no-encryption` select plaintext input only:
+encrypted input is rejected, never decrypted without authentication. This is
+operation-only, not a future-write or automatic-idle-spill opt-out.
+Secret-injected/protected VMs reject plaintext; live VSock/vhost-net checkpoints
+remain unsupported. The UI offers separate checked **Encrypt memory writes**
+and **Encrypted snapshot input** controls for existing-VM actions, with plaintext
+confirmations and no browser-storage persistence.
+For new VMs, advanced **Resume from checkpoint** also offers an unchecked
+**Plaintext checkpoint input (this launch only)** checkbox. It requires a nonempty
+checkpoint path and confirmation (cancel sends no request). Only checking it sends
+`no_encryption: true`; encrypted input is rejected and future writes still default
+to encryption. The choice is never stored in templates, history, or localStorage;
+successful start or applying a saved configuration clears it. Canceling or failure
+retains it for retry.
+See [plaintext operations](lifecycle.md#explicit-operation-only-plaintext-opt-out).
+**Sibling guest disk images are not encrypted**, and old plaintext
+files/backups are unchanged. Symmetric encryption needs no certificates and is
+independent of TLS. It protects at rest against disk theft, not compromised
+daemon/root. Transient serialization buffers are not guaranteed mlocked;
+disable or encrypt host swap. See [scope and recovery](lifecycle.md#memory-encryption-at-rest).
+
+### Daemon commands
+
 `kube-vmctl` controls the daemon over the Unix socket.
 
 General:
@@ -263,9 +312,12 @@ sending any payload, the daemon locks all configured VM RAM against host swap
 and the CLI locks its source buffer. This requires enough host memory-lock
 allowance and physical memory for the VM's full configured RAM. Injection still
 refuses guest swap and piped guest core-dump handlers, which can ignore a zero
-core-size limit. The daemon also permanently disallows RAM spill and snapshots
-for this VM, including automatic idle disk pause; this guard remains even if
-injection later fails. Resume paused VMs before injection. In-memory pause/resume
+core-size limit. RAM spill for this VM, including automatic idle
+disk pause, requires active memory encryption; otherwise existing persistence
+blocks remain, even if injection later fails. Restoring protected memory preserves
+the RAM `mlock` guards. Transient serialization buffers are not guaranteed mlocked,
+so disabling or encrypting host swap is recommended even with encryption active.
+Resume paused VMs before injection. In-memory pause/resume
 and network wake remain available. Injection disables core dumping for the CLI
 and the entire daemon process; guest vsock startup also disables service core
 dumps and gives the OS entrypoint a zero core-size limit. Do not enable guest
@@ -273,6 +325,11 @@ swap, hibernation, kernel crash dumps, or piped guest core-dump handlers during
 the VM's lifetime. This protects the injection/storage path, not against
 privileged host/guest administrators, memory forensics, or guest applications
 deliberately copying tokens to disk or logs.
+
+Encryption does not change the existing prohibition on full checkpoints with
+live VSock devices, including the bridge used for injection. The key directory
+contains raw keys: protect it separately from the ciphertext, preferably on a
+separately unlocked encrypted volume. Theft of both defeats at-rest encryption.
 
 ### Vsock pause behavior
 

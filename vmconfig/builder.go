@@ -25,6 +25,7 @@ type Options struct {
 	// locates sibling storage assets (an empty path means the working directory).
 	SnapshotPath string
 	Snapshot     *vmm.VMSnapshot
+	NoEncryption bool // plaintext checkpoint input, not a future persistence policy
 	// RestoreTapName overrides only a saved TAP backend, never the network mode.
 	RestoreTapName    string
 	FirmwarePath      string
@@ -74,6 +75,9 @@ func ValidateIOUringOptions(enabled bool, depth int) error {
 
 // Build creates a vmm.Config and optional network metadata from a normalized options set.
 func Build(opts Options) (vmm.Config, vmnet.Config, error) {
+	if opts.NoEncryption && opts.Snapshot == nil && opts.SnapshotPath == "" {
+		return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: no_encryption requires a snapshot restore")
+	}
 	if err := ValidateMemoryBalancingOptions(opts.MemoryBalancing, opts.MemoryMinMiB, opts.MemMiB); err != nil {
 		return vmm.Config{}, vmnet.Config{}, err
 	}
@@ -97,13 +101,16 @@ func Build(opts Options) (vmm.Config, vmnet.Config, error) {
 	state := opts.Snapshot
 	if state == nil && opts.SnapshotPath != "" {
 		var err error
-		state, err = vmm.ReadSnapshot(opts.SnapshotPath)
+		state, err = vmm.ReadSnapshotWithOptions(opts.SnapshotPath, vmm.SnapshotOptions{NoEncryption: opts.NoEncryption})
 		if err != nil {
 			return vmm.Config{}, vmnet.Config{}, err
 		}
 	}
 	if state == nil {
 		return build(opts, nil)
+	}
+	if opts.NoEncryption && state.ProtectedMemory {
+		return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: protected memory cannot be restored from a plaintext snapshot")
 	}
 	if err := ValidateSnapshotAssets(opts.SnapshotPath, state); err != nil {
 		return vmm.Config{}, vmnet.Config{}, err

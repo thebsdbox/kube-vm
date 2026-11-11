@@ -39,6 +39,20 @@ func TestConfigurationLibraryHeaderMatchesCollapsiblePanels(t *testing.T) {
 	}
 }
 
+func TestStartPlaintextCheckpointMarkup(t *testing.T) {
+	input := regexp.MustCompile(`<input\b[^>]*\bid="start-no-encryption"[^>]*>`).FindString(frontendHTML)
+	if input == "" || !strings.Contains(input, `type="checkbox"`) {
+		t.Fatal("missing new-VM plaintext checkpoint checkbox")
+	}
+	if regexp.MustCompile(`\s(?:name|checked)\b`).MatchString(input) {
+		t.Fatalf("plaintext opt-out must default unchecked and have no FormData name: %s", input)
+	}
+	advanced := strings.Index(frontendHTML, `id="advanced-start-fields"`)
+	if advanced < 0 || strings.Index(frontendHTML, input) < advanced {
+		t.Fatal("plaintext checkpoint opt-out must be in advanced launch fields")
+	}
+}
+
 func TestProvisionAndSSHAccessFrontend(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -301,6 +315,70 @@ const sshHome = document.getElementById('ssh-access-home');
 	assert.equal(startPending, false);
 	assert.equal(document.getElementById('provision-fields').disabled, false);
 	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
+
+	// New-VM plaintext input is explicit, confirmed, and never reusable configuration.
+	failRemember = false; failRefresh = false; startConnectEl.checked = false;
+	const plaintext = document.getElementById('start-no-encryption');
+	let confirmations = 0, allowPlaintext = false;
+	const window = globalThis.window = {confirm(message) {
+		confirmations++;
+		assert.match(message, /plaintext checkpoint/);
+		assert.match(message, /unencrypted.*secrets/);
+		assert.match(message, /Future memory writes remain encrypted/);
+		return allowPlaintext;
+	}};
+	assert.equal(plaintext.checked, false);
+	config.snapshot = '/checkpoint';
+	config.no_encryption = 'on'; // Even stale/injected FormData cannot authorize plaintext.
+	await submit();
+	assert.equal(confirmations, 0);
+	assert.equal('no_encryption' in JSON.parse(requests.at(-1).options.body), false);
+	plaintext.checked = true;
+	for (const snapshot of ['', '   ']) {
+		config.snapshot = snapshot;
+		const count = requests.length;
+		await submit();
+		assert.equal(requests.length, count);
+		assert.match(statusEl.textContent, /requires a checkpoint path/);
+		assert.equal(confirmations, 0);
+		assert.equal(plaintext.checked, true);
+	}
+	config.snapshot = '/checkpoint';
+	const beforeCancel = requests.length;
+	await submit();
+	assert.equal(requests.length, beforeCancel);
+	assert.equal(confirmations, 1);
+	assert.equal(statusEl.textContent, 'start canceled');
+	assert.equal(plaintext.checked, true);
+	assert.equal(startPending, false);
+	assert.equal(document.getElementById('provision-fields').disabled, false);
+	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
+	allowPlaintext = true; failAPI = true;
+	await submit();
+	assert.equal(JSON.parse(requests.at(-1).options.body).no_encryption, true);
+	assert.equal(plaintext.checked, true); // Failed starts retain the explicit choice.
+	failAPI = false;
+	await submit();
+	assert.equal(confirmations, 3);
+	assert.equal(JSON.parse(requests.at(-1).options.body).no_encryption, true);
+	assert.equal(plaintext.checked, false);
+	assert.equal('no_encryption' in remembered.at(-1), false);
+	assert.equal(stored.get('recent').includes('no_encryption'), false);
+	await submit();
+	assert.equal(confirmations, 3);
+	assert.equal('no_encryption' in JSON.parse(requests.at(-1).options.body), false);
+	for (const value of [true, false, 'true', 'on']) {
+		const unsafe = {...config, no_encryption: value};
+		assert.equal('no_encryption' in normalizeConfigPayload(unsafe), false);
+		saveRecentConfigs([{payload: unsafe}]);
+		assert.equal(stored.get('recent').includes('no_encryption'), false);
+		await saveConfigToServer(unsafe, 'encrypted-default', '');
+		assert.equal('no_encryption' in JSON.parse(requests.at(-1).options.body).payload, false);
+		plaintext.checked = true;
+		applyFormConfig(unsafe);
+		assert.equal(plaintext.checked, false);
+	}
+	delete config.no_encryption;
 })().catch(err => { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command(node, "-")
@@ -813,6 +891,10 @@ func TestPauseFrontendPayload(t *testing.T) {
 const assert = require('node:assert/strict');
 const statusEl = {};
 const requests = [];
+const warnings = [];
+let approved = true;
+const window = {confirm(message) { warnings.push(message); return approved; }};
+function clearMemoryEncryptionChoices() {}
 async function api(url, options) { requests.push({url, options}); }
 async function refresh() {}
 ` + frontendHTML[start:end] + `
@@ -821,7 +903,9 @@ async function refresh() {}
 		[[], {to_disk: false, wake_on_network: false}],
 		[[true, false], {to_disk: true, wake_on_network: false}],
 		[[false, true], {to_disk: false, wake_on_network: true}],
-		[[true, true], {to_disk: true, wake_on_network: true}]
+		[[true, true], {to_disk: true, wake_on_network: true}],
+		[[false, true, true], {to_disk: false, wake_on_network: true}],
+		[[true, true, true], {to_disk: true, wake_on_network: true, no_encryption: true}]
 	]) {
 		await pauseVM('vm &?', ...args);
 		const request = requests.pop();
@@ -830,12 +914,102 @@ async function refresh() {}
 		assert.equal(request.options.headers['Content-Type'], 'application/json');
 		assert.deepEqual(JSON.parse(request.options.body), expected);
 	}
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0], /WITHOUT encryption/);
+	approved = false;
+	await pauseVM('vm', true, false, true);
+	assert.equal(requests.length, 0);
 })().catch(err => { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(script)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("pause frontend: %v\n%s", err, output)
+	}
+}
+
+func TestMemoryEncryptionActionFrontend(t *testing.T) {
+	section := func(start, end string) string {
+		t.Helper()
+		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
+		if a < 0 || b <= a {
+			t.Fatalf("missing script section %q", start)
+		}
+		return frontendHTML[a:b]
+	}
+	choices := section("const plaintextMemoryWriteVMs =", "function uiElement(")
+	if strings.Contains(choices, "localStorage") || strings.Contains(choices, "sessionStorage") {
+		t.Fatal("plaintext choices must never persist in browser storage")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	script := `
+const assert = require('node:assert/strict');
+const statusEl = {}, consoleStatus = {}, consoleUID = {value: 'vm &?'};
+let consoleSessionID = 'session', closes = 0, refreshes = 0, fail = false;
+let path = '/snap shots/a?b', approved = true;
+const warnings = [], requests = [];
+const window = {prompt: () => path, confirm(message) { warnings.push(message); return approved; }};
+async function api(url, options) { requests.push({url, options}); if (fail) throw new Error('encryption key unavailable'); }
+async function refresh() { refreshes++; }
+async function closeConsole() { closes++; }
+` + choices + section("async function pauseVM(", "let switchPorts =") + `
+const uid = 'vm &?';
+function optOut() { plaintextMemoryWriteVMs.add(uid); plaintextSnapshotInputVMs.add(uid); }
+function assertCleared() { assert.equal(plaintextMemoryWriteVMs.has(uid), false); assert.equal(plaintextSnapshotInputVMs.has(uid), false); }
+(async () => {
+	for (const action of [saveVM, restoreVM]) {
+		const name = action === saveVM ? 'save' : 'restore';
+		const before = warnings.length;
+		await action(uid);
+		let request = requests.pop();
+		assert.equal(request.url, '/api/v1/vms/' + name + '?uid=vm%20%26%3F&path=%2Fsnap%20shots%2Fa%3Fb');
+		assert.deepEqual(request.options, {method: 'POST'});
+		assert.equal(warnings.length - before, name === 'restore' ? 1 : 0);
+		optOut();
+		await action(uid, true);
+		request = requests.pop();
+		assert.equal(request.options.method, 'POST');
+		assert.equal(request.options.headers['Content-Type'], 'application/json');
+		assert.deepEqual(JSON.parse(request.options.body), {no_encryption: true});
+		assertCleared();
+		if (name === 'save') assert.match(warnings.at(-1), /WITHOUT encryption/);
+		else {
+			assert.match(warnings.at(-1), /Replace .* current VM will stop/);
+			assert.match(warnings.at(-1), /PLAINTEXT snapshot input only/);
+			assert.match(warnings.at(-1), /Encrypted input is rejected/);
+			assert.match(warnings.at(-1), /Future memory writes keep/);
+		}
+		approved = false; optOut();
+		const count = refreshes, warningCount = warnings.length;
+		await action(uid, true);
+		assert.equal(requests.length, 0); assert.equal(refreshes, count);
+		assert.equal(plaintextMemoryWriteVMs.has(uid), true);
+		path = null;
+		await action(uid, true);
+		assert.equal(requests.length, 0); assert.equal(warnings.length, warningCount + 1);
+		path = '/snap shots/a?b'; approved = true; fail = true;
+		await assert.rejects(action(uid, true), /key unavailable/);
+		requests.pop();
+		assert.equal(plaintextSnapshotInputVMs.has(uid), true); // Failed requests retain retry choices.
+		fail = false;
+	}
+	assert.equal(closes, 2);
+	assert.match(consoleStatus.textContent, /reconnect/);
+	optOut(); await pauseVM(uid, true, false, true); requests.pop(); assertCleared();
+	optOut(); await resumeVM(uid); assertCleared();
+	assert.deepEqual(requests.pop().options, {method: 'POST'});
+	optOut(); fail = true;
+	await assert.rejects(resumeVM(uid), /key unavailable/);
+	assert.equal(plaintextMemoryWriteVMs.has(uid), true);
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(script)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("memory encryption actions frontend: %v\n%s", err, output)
 	}
 }
 
@@ -971,8 +1145,8 @@ async function api(url, options) { activityCalls.push([url, JSON.parse(options.b
 async function refresh() { activityRefreshes++; }
 async function pauseVM(...args) { pauseCalls.push(args); }
 async function resumeVM(uid) { lifecycleCalls.push(['resume', uid]); }
-async function saveVM(uid) { lifecycleCalls.push(['save', uid]); }
-async function restoreVM(uid) { lifecycleCalls.push(['restore', uid]); }
+async function saveVM(...args) { lifecycleCalls.push(['save', ...args]); }
+async function restoreVM(...args) { lifecycleCalls.push(['restore', ...args]); }
 async function stopVM(uid) { lifecycleCalls.push(['stop', uid]); }
 function setStatsHistoryVisible(value) { historyVisible = value; }
 function renderStatsHistory() {}
@@ -1021,6 +1195,13 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 		}
 		const detail = createVMCard({...vm, state}, true);
 		assert.equal(detail.className, 'instance-details');
+		const controls = detail.querySelectorAll('[data-vm]').filter(el => ['encrypt-memory-writes', 'encrypted-snapshot-input'].includes(el.getAttribute('data-action')));
+		assert.equal(controls.length, 2);
+		for (const control of controls) {
+			assert.equal(control.type, 'checkbox');
+			assert.equal(control.checked, true);
+			assert.equal(control.disabled, state === 'stopped');
+		}
 		assert.equal(detail.children.some(child => child.tagName === 'DETAILS'), false);
 		const detailButtons = detail.querySelectorAll('button');
 		assert.equal(detailButtons.find(button => button.getAttribute('data-action') === 'resume').disabled, state !== 'paused');
@@ -1046,20 +1227,52 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	await clickPause('pause');
 	assert.deepEqual(pauseCalls.pop(), [vm.uid, false, false]);
 	await clickPause('pause-to-disk');
-	assert.deepEqual(pauseCalls.pop(), [vm.uid, true, false]);
+	assert.deepEqual(pauseCalls.pop(), [vm.uid, true, false, false]);
 	findWake().checked = true; findWake().events.change();
 	showRows([vm]);
 	assert.equal(findWake().checked, true);
 	await clickPause('pause');
 	assert.deepEqual(pauseCalls.pop(), [vm.uid, false, true]);
 	await clickPause('pause-to-disk');
-	assert.deepEqual(pauseCalls.pop(), [vm.uid, true, true]);
+	assert.deepEqual(pauseCalls.pop(), [vm.uid, true, true, false]);
+	const encryptionControl = action => rows.querySelectorAll('[data-vm]').find(el => el.getAttribute('data-action') === action);
+	const setEncryption = (action, checked) => { const el = encryptionControl(action); el.checked = checked; el.events.change(); };
+	assert.equal(encryptionControl('encrypt-memory-writes').checked, true);
+	assert.equal(encryptionControl('encrypted-snapshot-input').checked, true);
+	setEncryption('encrypt-memory-writes', false);
+	showRows([vm]); // Polling preserves temporary choices, without browser storage.
+	assert.equal(encryptionControl('encrypt-memory-writes').checked, false);
+	assert.equal(encryptionControl('encrypted-snapshot-input').checked, true);
+	await clickPause('pause');
+	assert.deepEqual(pauseCalls.pop(), [vm.uid, false, true]);
+	await clickPause('pause-to-disk');
+	assert.deepEqual(pauseCalls.pop(), [vm.uid, true, true, true]);
+	await clickPause('save');
+	assert.deepEqual(lifecycleCalls.pop(), ['save', vm.uid, true]);
+	await clickPause('restore');
+	assert.deepEqual(lifecycleCalls.pop(), ['restore', vm.uid, false]);
+	setEncryption('encrypt-memory-writes', true);
+	setEncryption('encrypted-snapshot-input', false);
+	showRows([vm]);
+	await clickPause('save');
+	assert.deepEqual(lifecycleCalls.pop(), ['save', vm.uid, false]);
+	await clickPause('restore');
+	assert.deepEqual(lifecycleCalls.pop(), ['restore', vm.uid, true]);
+	assert.equal(createVMCard({...vm, uid: 'other'}, true).querySelectorAll('[data-vm]').find(el => el.getAttribute('data-action') === 'encrypted-snapshot-input').checked, true);
+	clearMemoryEncryptionChoices(vm.uid);
+	showRows([vm]);
+	assert.equal(encryptionControl('encrypt-memory-writes').checked, true);
+	assert.equal(encryptionControl('encrypted-snapshot-input').checked, true);
+	setEncryption('encrypt-memory-writes', false);
+	setEncryption('encrypted-snapshot-input', false);
 	findWake().checked = false; findWake().events.change();
 	showRows([vm]);
 	assert.equal(findWake().checked, false);
 	findWake().checked = true; findWake().events.change();
 	showRows([]); showRows([vm]);
 	assert.equal(findWake().checked, false);
+	assert.equal(encryptionControl('encrypt-memory-writes').checked, true);
+	assert.equal(encryptionControl('encrypted-snapshot-input').checked, true);
 	await buttons[0].events.click();
 	assert.equal(consoleUID.value, vm.uid); assert.equal(consoleCalls, 1);
 	const more = rows.children[0].children.find(child => child.tagName === 'DETAILS');
@@ -1162,11 +1375,14 @@ function text(el) { return [el.textContent, ...el.children.map(text)].join('\n')
 	await clickPause('pause');
 	assert.deepEqual(pauseCalls.pop(), ['paused-machine', false, true]);
 	await clickPause('pause-to-disk');
-	assert.deepEqual(pauseCalls.pop(), ['paused-machine', true, true]);
+	assert.deepEqual(pauseCalls.pop(), ['paused-machine', true, true, false]);
 	for (const action of ['resume', 'save', 'restore', 'stop']) {
 		await directActions.children.find(button => button.getAttribute('data-action') === action).events.click();
 	}
-	assert.deepEqual(lifecycleCalls, ['resume', 'save', 'restore', 'stop'].map(action => [action, 'paused-machine']));
+	assert.deepEqual(lifecycleCalls, [
+		['resume', 'paused-machine'], ['save', 'paused-machine', false],
+		['restore', 'paused-machine', false], ['stop', 'paused-machine']
+	]);
 	showRows([vm, {...vm, uid: 'paused-machine', state: 'running'}]);
 	assert.equal(tree.children.length, 2);
 	assert.equal(instanceLinks()[1].children[1].textContent, 'running');

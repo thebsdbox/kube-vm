@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"kube-vm/control"
 	"kube-vm/pkg/diskimage"
 	"kube-vm/vmconfig"
 )
@@ -60,6 +61,9 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 		if _, err := diskimage.ParseSSHAccess(payload["ssh_access"]); err != nil {
 			return "", nil, err
 		}
+		if _, err := control.ParseSnapshotOptions(payload); err != nil {
+			return "", nil, err
+		}
 		return uid, payload, nil
 	}
 
@@ -77,6 +81,12 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 	copyFormValue(payload, r, "nat")
 	copyFormValue(payload, r, "vhost")
 	copyFormValue(payload, r, "snapshot")
+	if values, present := r.Form["no_encryption"]; present {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+			return "", nil, fmt.Errorf("no_encryption must be true or false and specified once")
+		}
+		payload["no_encryption"] = values[0] == "true"
+	}
 	copyFormValue(payload, r, "mem")
 	if values, present := r.Form["memory_balancing"]; present {
 		if len(values) != 1 || (values[0] != "true" && values[0] != "false" && values[0] != "on") {

@@ -27,6 +27,7 @@ import (
 	"kube-vm/control"
 	"kube-vm/pkg/diskimage"
 	"kube-vm/pkg/identity"
+	"kube-vm/pkg/memorycrypt"
 	"kube-vm/virtio"
 	"kube-vm/vmconfig"
 	"kube-vm/vmm"
@@ -116,6 +117,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newExamineCmd())
 	rootCmd.AddCommand(newStatusCmd())
 	rootCmd.AddCommand(newStatsCmd())
+	rootCmd.AddCommand(newMemoryKeyCmd())
 	rootCmd.AddCommand(newStartCmd())
 	rootCmd.AddCommand(newPauseCmd())
 	rootCmd.AddCommand(newResumeCmd())
@@ -150,11 +152,17 @@ func newSnapshotCmd() *cobra.Command {
 }
 
 func newSnapshotInspectCmd() *cobra.Command {
+	var memoryKeyDir string
 	cmd := &cobra.Command{
 		Use:   "inspect <path>",
 		Short: "Print snapshot metadata",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if memoryKeyDir != "" {
+				if err := memorycrypt.Default.Configure(memoryKeyDir); err != nil {
+					return err
+				}
+			}
 			info, err := os.Stat(args[0])
 			if err != nil {
 				return err
@@ -167,6 +175,7 @@ func newSnapshotInspectCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&memoryKeyDir, "memory-key-dir", "", "private key directory for offline inspection of encrypted checkpoints")
 	return cmd
 }
 
@@ -598,6 +607,9 @@ func newTemplateStartCmd() *cobra.Command {
 			for k, v := range payload {
 				copyPayload[k] = v
 			}
+			// Never replay an operation-scoped plaintext authorization from an
+			// older or externally edited saved template.
+			delete(copyPayload, "no_encryption")
 			payload = copyPayload
 			if err := validateAutoCOWPayload(payload); err != nil {
 				return err
@@ -867,6 +879,7 @@ func newStatusCmd() *cobra.Command {
 func newStartCmd() *cobra.Command {
 	var provisioning startProvisionFlags
 	var sshAccess startSSHFlags
+	var noEncryption bool
 	var ioUring bool
 	var ioUringQueueDepth int
 	cmd := &cobra.Command{
@@ -875,6 +888,9 @@ func newStartCmd() *cobra.Command {
 		Short:   "Start a VM",
 		Args:    cobra.MaximumNArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
+			if noEncryption && strings.TrimSpace(snapshot) == "" {
+				return fmt.Errorf("--no-encryption requires --snapshot")
+			}
 			if err := addMemoryPayload(cmd, map[string]any{"mem": memSize}); err != nil {
 				return err
 			}
@@ -907,6 +923,9 @@ func newStartCmd() *cobra.Command {
 				return err
 			}
 			blockSpecs := payload["block"].([]string)
+			if noEncryption {
+				payload["no_encryption"] = true
+			}
 			payload["io_uring_block"] = ioUring
 			payload["io_uring_queue_depth"] = ioUringQueueDepth
 			if err := addMemoryPayload(cmd, payload); err != nil {
@@ -974,22 +993,30 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
 	provisioning.register(cmd)
 	sshAccess.register(cmd)
+	cmd.Flags().BoolVar(&noEncryption, "no-encryption", false, "select plaintext --snapshot input; encrypted input still requires authentication; future encryption remains enabled")
 	return cmd
 }
 
 func newPauseCmd() *cobra.Command {
-	var toDisk, wakeOnNetwork bool
+	var toDisk, wakeOnNetwork, noEncryption bool
 	cmd := &cobra.Command{
 		Use:   "pause [uid]",
 		Short: "Pause a running VM, retaining RAM unless --to-disk is set",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if noEncryption && !toDisk {
+				return fmt.Errorf("--no-encryption requires --to-disk")
+			}
 			if len(args) > 0 {
 				uid = args[0]
 			}
-			resp, err := dialVM(socketPath, "pause", map[string]any{
+			payload := map[string]any{
 				"uid": uid, "to_disk": toDisk, "wake_on_network": wakeOnNetwork,
-			})
+			}
+			if noEncryption {
+				payload["no_encryption"] = true
+			}
+			resp, err := dialVM(socketPath, "pause", payload)
 			if err != nil {
 				return err
 			}
@@ -1005,6 +1032,7 @@ func newPauseCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&toDisk, "to-disk", false, "spill paused RAM to a private disk file and release resident pages")
 	cmd.Flags().BoolVar(&wakeOnNetwork, "wake-on-network", false, "automatically resume on incoming network traffic")
+	cmd.Flags().BoolVar(&noEncryption, "no-encryption", false, "write paused RAM as plaintext (requires --to-disk)")
 	return cmd
 }
 
@@ -1178,6 +1206,7 @@ func newStopCmd() *cobra.Command {
 }
 
 func newSaveCmd() *cobra.Command {
+	var noEncryption bool
 	cmd := &cobra.Command{
 		Use:   "save [uid] --path <path>",
 		Short: "Save VM state to a snapshot",
@@ -1190,7 +1219,11 @@ func newSaveCmd() *cobra.Command {
 			if err != nil || path == "" {
 				return fmt.Errorf("save requires --path")
 			}
-			resp, err := dialVM(socketPath, "save", map[string]any{"uid": uid, "path": path})
+			payload := map[string]any{"uid": uid, "path": path}
+			if noEncryption {
+				payload["no_encryption"] = true
+			}
+			resp, err := dialVM(socketPath, "save", payload)
 			if err != nil {
 				return err
 			}
@@ -1205,10 +1238,12 @@ func newSaveCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("path", "", "snapshot path for save/restore operations")
+	cmd.Flags().BoolVar(&noEncryption, "no-encryption", false, "write a plaintext snapshot instead of encrypted output")
 	return cmd
 }
 
 func newRestoreCmd() *cobra.Command {
+	var noEncryption bool
 	cmd := &cobra.Command{
 		Use:   "restore [uid] --path <path>",
 		Short: "Restore VM state from a snapshot",
@@ -1221,7 +1256,11 @@ func newRestoreCmd() *cobra.Command {
 			if err != nil || path == "" {
 				return fmt.Errorf("restore requires --path")
 			}
-			resp, err := dialVM(socketPath, "restore", map[string]any{"uid": uid, "path": path})
+			payload := map[string]any{"uid": uid, "path": path}
+			if noEncryption {
+				payload["no_encryption"] = true
+			}
+			resp, err := dialVM(socketPath, "restore", payload)
 			if err != nil {
 				return err
 			}
@@ -1236,6 +1275,7 @@ func newRestoreCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("path", "", "snapshot path for save/restore operations")
+	cmd.Flags().BoolVar(&noEncryption, "no-encryption", false, "select plaintext snapshot input; encrypted input still requires authentication; future encryption remains enabled")
 	return cmd
 }
 

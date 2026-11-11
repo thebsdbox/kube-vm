@@ -14,9 +14,16 @@ import (
 	"time"
 
 	"kube-vm/control"
+	"kube-vm/pkg/memorycrypt"
 	"kube-vm/virtio"
 	"kube-vm/vmm"
 )
+
+func TestDefaultMemoryKeyDirectory(t *testing.T) {
+	if got := DefaultOptions().MemoryKeyDir; got != "/var/lib/kube-vm/keys" {
+		t.Fatalf("default memory key directory = %q, want /var/lib/kube-vm/keys", got)
+	}
+}
 
 func writeLegacyCheckpoint(t *testing.T) string {
 	t.Helper()
@@ -39,6 +46,95 @@ func TestRestoreInvalidCheckpointPreservesExistingVM(t *testing.T) {
 	}
 	if s.vms["existing"] != vm || vm.vm == nil || vm.shuttingDown {
 		t.Fatal("invalid checkpoint changed or stopped the existing VM")
+	}
+}
+
+func TestRestoreWrongEncryptionFormatPreservesExistingVM(t *testing.T) {
+	// The default key manager is daemon-wide; do not parallelize this test.
+	previous := memorycrypt.Default
+	manager := &memorycrypt.Manager{}
+	memorycrypt.Default = manager
+	t.Cleanup(func() { memorycrypt.Default = previous })
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Configure(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+	if _, err := manager.Manage("generate", nil); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := os.ReadFile(writeLegacyCheckpoint(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var encrypted bytes.Buffer
+	w, err := manager.Writer(&encrypted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	valid := bytes.Clone(encrypted.Bytes())
+	tampered := bytes.Clone(valid)
+	tampered[len(tampered)-1] ^= 1
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		optOut  bool
+		wantErr string
+	}{
+		{"plaintext-default", plain, false, "encrypted memory file required"},
+		{"encrypted-plaintext-flag", valid, true, "requires a plaintext"},
+		{"tampered-plaintext-flag", tampered, true, "requires a plaintext"},
+		{"tampered-default", tampered, false, "authentication failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "restore.snap")
+			if err := os.WriteFile(path, tc.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			existingVM := &vmm.VM{}
+			controller := &vmController{uid: "existing", vm: existingVM}
+			s := &vmServer{ctx: context.Background(), vms: map[string]*vmController{"existing": controller}}
+			var err error
+			if tc.optOut {
+				err = s.RestoreWithOptions("existing", path, control.SnapshotOptions{NoEncryption: true})
+			} else {
+				err = s.Restore("existing", path)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("restore did not reject input before host/KVM validation: %v", err)
+			}
+			if s.vms["existing"] != controller || controller.vm != existingVM || controller.shuttingDown || existingVM.IsPaused() {
+				t.Fatal("rejected restore replaced, stopped, or paused existing VM")
+			}
+		})
+	}
+}
+
+func TestStartNoEncryptionRequiresStrictBooleanAndSnapshot(t *testing.T) {
+	for _, value := range []any{"true", "false", "", 0, 1, 1.0, nil, []bool{true}, map[string]any{}} {
+		for _, snapshot := range []string{"", "/missing/checkpoint.snap"} {
+			s := &vmServer{ctx: context.Background(), vms: map[string]*vmController{}}
+			uid, err := s.Start("invalid", map[string]any{"no_encryption": value, "snapshot": snapshot})
+			if err == nil || !strings.Contains(err.Error(), "no_encryption must be a boolean") || uid != "" {
+				t.Fatalf("no_encryption=%#v snapshot=%q: uid=%q err=%v", value, snapshot, uid, err)
+			}
+			if len(s.vms) != 0 {
+				t.Fatal("invalid start registered a VM")
+			}
+		}
+	}
+	s := &vmServer{ctx: context.Background()}
+	if uid, err := s.Start("invalid", map[string]any{"no_encryption": true}); err == nil || !strings.Contains(err.Error(), "requires a snapshot restore") || uid != "" {
+		t.Fatalf("plaintext option accepted without snapshot: uid=%q err=%v", uid, err)
 	}
 }
 

@@ -75,6 +75,7 @@ func TestLoadStrictAndOptional(t *testing.T) {
 	for _, data := range []string{
 		`null`, `[]`, ``, `{"builder":{"unknown":"secret-value"}}`,
 		`{"kube_vm":{"web_port":"secret-value"}}`, `{} {}`, `{} trailing`,
+		`{"kube_vm":{"memory_key_dir":false}}`,
 		strings.Repeat(" ", MaxBytes+1),
 	} {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
@@ -94,6 +95,62 @@ func TestLoadStrictAndOptional(t *testing.T) {
 	}
 	if cfg.KubeVM.Server == nil || *cfg.KubeVM.Server || cfg.KubeVM.WebPort == nil || *cfg.KubeVM.WebPort != 0 || cfg.KubeVM.WebToken == nil || *cfg.KubeVM.WebToken != "" || cfg.Builder.HTTP == nil {
 		t.Fatal("lost explicit zero fields")
+	}
+}
+
+func TestMemoryKeyDirectoryConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name, data, want string
+		present          bool
+	}{
+		{"absent", `{}`, "", false},
+		{"null", `{"kube_vm":{"memory_key_dir":null}}`, "", false},
+		{"empty", `{"kube_vm":{"memory_key_dir":""}}`, "", true},
+		{"custom", `{"kube_vm":{"memory_key_dir":"/srv/private/memory-keys"}}`, "/srv/private/memory-keys", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(privateDir(t), "config.json")
+			if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path, true, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pointer := cfg.KubeVM.MemoryKeyDir
+			if (pointer != nil) != tc.present || pointer != nil && *pointer != tc.want {
+				t.Fatal("memory key directory presence/value lost")
+			}
+			data, err := json.Marshal(cfg.KubeVM)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, present := fields["memory_key_dir"]; present != tc.present {
+				t.Fatal("memory_key_dir omitempty semantics changed")
+			}
+			for _, values := range []map[string]any{cfg.KubeVM.Flags(), cfg.VMFlags()} {
+				if value, ok := values["memory-key-dir"].(*string); !ok || value != pointer {
+					t.Fatal("memory key directory flag mapping lost")
+				}
+				for _, explicit := range []bool{false, true} {
+					got := make(map[string]string)
+					if err := Apply(func(name string) bool { return explicit && name == "memory-key-dir" }, func(name, value string) error {
+						got[name] = value
+						return nil
+					}, values); err != nil {
+						t.Fatal(err)
+					}
+					value, applied := got["memory-key-dir"]
+					if applied != (tc.present && !explicit) || applied && value != tc.want {
+						t.Fatalf("memory key directory precedence: %v", got)
+					}
+				}
+			}
+		})
 	}
 }
 

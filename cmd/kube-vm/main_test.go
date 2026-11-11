@@ -103,7 +103,8 @@ func TestConfigSubcommandsAndTLSStorageFlags(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	path := filepath.Join(dir, "etc", "config.json")
-	args := []string{"init", "--config", path, "--data-dir", filepath.Join(dir, "data"), "--runtime-dir", filepath.Join(dir, "run")}
+	keyDir := filepath.Join(dir, "custom-memory-keys")
+	args := []string{"init", "--config", path, "--data-dir", filepath.Join(dir, "data"), "--runtime-dir", filepath.Join(dir, "run"), "--memory-key-dir", keyDir}
 	var out bytes.Buffer
 	if err := runConfig(args, &out); err != nil {
 		t.Fatal(err)
@@ -114,6 +115,9 @@ func TestConfigSubcommandsAndTLSStorageFlags(t *testing.T) {
 	}
 	if bytes.Contains(out.Bytes(), []byte(*cfg.KubeVM.WebToken)) || bytes.Contains(out.Bytes(), []byte(*cfg.Builder.Token)) {
 		t.Fatal("credentials logged")
+	}
+	if cfg.KubeVM.MemoryKeyDir == nil || *cfg.KubeVM.MemoryKeyDir != keyDir {
+		t.Fatal("init did not bind --memory-key-dir")
 	}
 	for _, explicit := range []bool{false, true} {
 		opts := kubevm.DefaultOptions()
@@ -129,9 +133,10 @@ func TestConfigSubcommandsAndTLSStorageFlags(t *testing.T) {
 		flags.StringVar(&opts.VMDir, "vm-dir", "", "")
 		flags.StringVar(&opts.ImageDir, "image-dir", "", "")
 		flags.StringVar(&opts.SnapshotDir, "snapshot-dir", "", "")
+		flags.StringVar(&opts.MemoryKeyDir, "memory-key-dir", "", "")
 		args := []string{"--config", path}
 		if explicit {
-			args = append(args, "--tls-cert=", "--tls-key=", "--vm-dir=/override/vms", "--image-dir=/override/images", "--snapshot-dir=/override/snapshots")
+			args = append(args, "--tls-cert=", "--tls-key=", "--vm-dir=/override/vms", "--image-dir=/override/images", "--snapshot-dir=/override/snapshots", "--memory-key-dir=/override/keys")
 		}
 		if err := flags.Parse(args); err != nil {
 			t.Fatal(err)
@@ -140,10 +145,10 @@ func TestConfigSubcommandsAndTLSStorageFlags(t *testing.T) {
 			t.Fatal(err)
 		}
 		if explicit {
-			if opts.TLSCert != "" || opts.TLSKey != "" || opts.VMDir != "/override/vms" || opts.ImageDir != "/override/images" || opts.SnapshotDir != "/override/snapshots" {
+			if opts.TLSCert != "" || opts.TLSKey != "" || opts.VMDir != "/override/vms" || opts.ImageDir != "/override/images" || opts.SnapshotDir != "/override/snapshots" || opts.MemoryKeyDir != "/override/keys" {
 				t.Fatal("explicit flags lost")
 			}
-		} else if opts.TLSCert != *cfg.KubeVM.TLSCert || opts.TLSKey != *cfg.KubeVM.TLSKey || opts.VMDir != *cfg.KubeVM.VMDir || opts.ImageDir != *cfg.KubeVM.ImageDir || opts.SnapshotDir != *cfg.KubeVM.SnapshotDir {
+		} else if opts.TLSCert != *cfg.KubeVM.TLSCert || opts.TLSKey != *cfg.KubeVM.TLSKey || opts.VMDir != *cfg.KubeVM.VMDir || opts.ImageDir != *cfg.KubeVM.ImageDir || opts.SnapshotDir != *cfg.KubeVM.SnapshotDir || opts.MemoryKeyDir != keyDir {
 			t.Fatal("configuration paths lost")
 		}
 	}
@@ -151,6 +156,19 @@ func TestConfigSubcommandsAndTLSStorageFlags(t *testing.T) {
 		t.Fatal("reset missing confirmation accepted")
 	}
 	if err := runConfig([]string{"reset", "--config", path, "--force"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	resetConfig, err := sharedconfig.Load(path, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resetConfig.KubeVM.MemoryKeyDir == nil || *resetConfig.KubeVM.MemoryKeyDir != keyDir {
+		t.Fatal("reset lost memory key directory")
+	}
+	if err := runConfig([]string{"reset", "--config", path, "--force", "--memory-key-dir", keyDir + "-other"}, &out); err == nil {
+		t.Fatal("reset accepted memory key relocation")
+	}
+	if err := runConfig([]string{"reset", "--config", path, "--force", "--memory-key-dir", keyDir}, &out); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"init", "--help"}, {"reset", "--help"}, {"--help"}} {

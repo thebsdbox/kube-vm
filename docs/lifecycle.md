@@ -27,9 +27,11 @@ The memory file is temporary, not a restartable checkpoint; the daemon must stay
 running. Use **save** for checkpoints that survive daemon shutdown.
 
 After [`inject-file`](running.md#inject-memory-only-files-over-vsock), RAM spill
-and snapshots are permanently blocked for that VM so injected tokens cannot enter
-these files. This includes automatic idle disk pause; its failure is reported
-normally. In-memory pause and resume still work.
+requires active memory encryption; otherwise existing persistence blocks remain,
+including automatic idle disk pause. Its failure is reported normally. In-memory
+pause and resume still work. Protected-memory restores preserve the RAM `mlock`
+guards. Encryption does not add checkpoint support for live VSock devices:
+full checkpoints of the VSock VMs used for injection remain unsupported.
 
 Opted-in memory balancing stops making adjustments while a VM is paused.
 Checkpoints preserve its balloon target, acknowledged size, and surrendered
@@ -40,16 +42,30 @@ In the dashboard's **Details & actions**, **Pause** keeps RAM in memory and
 **Pause to disk** explicitly spills it. Enable **Wake on network activity**
 before pausing to opt in to automatic resume; it is off by default and can be
 used with either pause mode. `POST /api/v1/vms/pause?uid=<uid>` accepts a JSON
-body with boolean options `to_disk` and `wake_on_network`, both defaulting to
-`false`; query parameters and form fields also accept literal `true` or `false`.
+body with boolean options `to_disk`, `wake_on_network`, and `no_encryption`, all
+defaulting to `false`; query parameters and form fields also accept literal
+`true` or `false`. `no_encryption: true` requires `to_disk: true`.
 Repeating pause can enable additional options, but does not disable
 ones already enabled; resume first to reset them.
+
+**Encrypt memory writes** and **Encrypted snapshot input** are separate checked
+controls in each VM's details/actions and instance workspace. Uncheck the former
+for a plaintext **Pause to disk** or **Save snapshot**, or the latter for a
+plaintext **Restore snapshot** input. Each plaintext operation requires a warning
+confirmation. Regular **Pause** never sends `no_encryption`, regardless of the
+checkbox. Choices survive polling only in temporary per-VM browser memory, never
+localStorage or saved/recent configurations; they reset after a successful memory
+action or **Resume**, or when the VM is removed. Canceling or a failed request
+retains the choices for retry. The launch form does not offer a plaintext-input
+checkbox; use the CLI/API to start a new VM from plaintext explicitly.
 
 Memory files require space approximately equal to the VM's configured RAM. Set
 `TMPDIR` for the daemon to a directory on a disk-backed filesystem to move RAM
 to disk; a memory-backed temporary directory such as tmpfs does not provide the
 same host-memory savings. RAM can contain credentials and other sensitive data;
-the temporary files are private, but are not encrypted.
+the temporary files are private and encrypted by default under the
+[memory encryption](#memory-encryption-at-rest) policy. Explicit plaintext
+opt-outs leave sensitive RAM unencrypted on disk.
 Pause and resume wait for disk I/O to complete, so large VMs can take longer.
 If restoring RAM fails, the VM remains paused rather than running with incomplete
 memory; correct the storage problem and retry resume.
@@ -126,6 +142,94 @@ Live updates replace the policy; omitted disk timeout and network wake settings
 default to `0` and `true`. Changing the policy restarts the inactivity window,
 including the disk deadline for an automatically paused VM, without resuming it.
 
+## Memory encryption at rest
+
+The daemon defaults to `--memory-key-dir /var/lib/kube-vm/keys`, requiring encryption
+by default for RAM spills (manual pause and automatic idle disk pause) and
+checkpoint state writes. The directory must be private, mode `0700`. A
+configured directory without an active key fails closed: writes return an error
+rather than falling back to plaintext. An explicitly empty key-directory setting
+keeps ordinary persistence plaintext and sensitive-injection persistence blocked.
+
+### Explicit operation-only plaintext opt-out
+
+For ordinary, unprotected VMs, `--no-encryption` explicitly selects plaintext for
+one operation; it is **not** a per-VM policy or a way to disable encryption for
+future writes. Automatic idle RAM spills still follow the daemon encryption
+policy (encrypted by default), even after an explicit plaintext action.
+
+```sh
+# Plaintext output for one manual RAM spill or checkpoint save.
+./bin/kubevmctl pause --uid vm1 --to-disk --no-encryption
+./bin/kubevmctl save --uid vm1 --path /secure/vm1.plain.snap --no-encryption
+
+# Plaintext input only: replace an existing VM or start a new one.
+./bin/kubevmctl restore --uid vm1 --path /secure/vm1.plain.snap --no-encryption
+./bin/kubevmctl start --uid resumed --detach --snapshot /secure/vm1.plain.snap --no-encryption
+./bin/kube-vm --snapshot /secure/vm1.plain.snap --no-encryption
+```
+
+`pause --no-encryption` requires `--to-disk`; start/standalone
+`--no-encryption` requires `--snapshot`. On restore or snapshot start,
+`--no-encryption` selects **plaintext input only**: encrypted input is rejected,
+not decrypted without keys or authentication. It never bypasses decryption or
+authentication errors, and never changes the restored VM's future write policy.
+Legacy plaintext input remains subject to checkpoint-version compatibility.
+
+**Secret-injected/protected-memory VMs must reject plaintext persistence and
+plaintext restores**, even with the opt-out. Active encryption and existing
+`mlock` protections remain required. Live VSock/vhost-net checkpoints remain
+unsupported; encryption or opting out does not relax device restrictions.
+
+### Key management and encryption scope
+
+```sh
+./bin/kube-vm --server --memory-key-dir /var/lib/kube-vm/keys
+./bin/kubevmctl memory-key list
+./bin/kubevmctl memory-key generate
+./bin/kubevmctl memory-key import /secure/offline-key.raw
+./bin/kubevmctl memory-key activate KEY_ID
+```
+
+Generation and import activate only the first key. Explicitly activate a later
+key to rotate future writes; existing files still require their original key.
+Keep **all old keys**. Each key file contains exactly 32 raw bytes, is mode
+`0600`, and is named by its fingerprint ID with a `.key` suffix; an `active`
+marker records the selected key. The web UI's **Manage → Memory encryption**
+shows status and supports generate, raw-file import, and retained-key activation.
+The API always requires a web token; imports additionally require HTTPS even on
+loopback. There is no remote export, deletion, or disable operation.
+
+Encryption uses AES-256-GCM in bounded authenticated records, with a per-stream
+key derived by HMAC from the retained key and a random salt. An authenticated
+terminal record detects truncation. The **entire compressed checkpoint state
+stream**, including RAM, CPU state, and configuration, is encrypted. **Sibling
+guest disk images are NOT encrypted**, nor are ordinary guest disks/overlays;
+protect those separately. Select plaintext input explicitly with the operation
+opt-out when restoring legacy plaintext snapshots. Existing plaintext spills, snapshots,
+disk assets, and backups are not retroactively encrypted.
+
+Back up the **whole key directory**, including retained keys and the active
+marker, offline, separately encrypted and stored separately from snapshots.
+Transfer the necessary keys securely to a restore host and configure its key
+directory before restoring encrypted data. Losing a required key makes that
+data unrecoverable; activation is not a reason to remove older keys. Never put
+raw keys in command arguments, logs, or snapshot archives.
+
+No certificates are needed for symmetric memory encryption; the existing TLS
+certificate/key settings protect HTTP transport and are independent. Keys are
+raw plaintext files in the private key directory, not sealed to hardware or a
+password. Keep that directory on separately protected storage (for example a
+separately unlocked encrypted volume). Theft of both ciphertext and its keys
+defeats encryption; file permissions alone do not protect stolen disks. This is
+at-rest protection, **not** protection from a compromised daemon or host root.
+Protected-memory restores preserve `mlock` guards, but
+transient serialization buffers are not guaranteed mlocked. Disable host swap
+or use encrypted swap, and protect crash dumps and backups accordingly.
+
+For offline inspection, use `kubevmctl snapshot inspect PATH --memory-key-dir DIR`.
+Standalone restores likewise need `kube-vm --memory-key-dir DIR --snapshot PATH`.
+
 ## VM checkpoints: save, resume, and move hosts
 
 New **version 3** checkpoints save guest RAM, vCPU registers and extended state,
@@ -167,7 +271,9 @@ persistent guest changes and are **not automatically deleted**. VM details expos
 their disk paths. Re-saving an existing checkpoint publishes new uniquely named
 assets; old asset directories are retained for safety and can be removed manually
 when no checkpoint references them. Protect/transfer all artifacts as sensitive
-data: RAM and disks may contain credentials; encryption is not supplied.
+data: RAM and disks may contain credentials. Default memory encryption protects
+the state stream, **not** sibling disk images or restored disk copies. Encrypted
+checkpoints also require their retained key on the destination host.
 
 **Restore replaces the current VM**, including its disks, with the saved state.
 Current changes are not carried over; save them separately first. Existing
@@ -199,5 +305,7 @@ ordinary launch-form and CLI boot defaults.
   they omitted essential CPU, device-queue, and disk state. Create a new checkpoint
   with the updated VMM rather than attempting a partial restore.
 - Only restore trusted checkpoints. Disk hashes detect accidental corruption,
-  not authenticity; checkpoints are neither signed nor encrypted. In-memory state
-  of remote services is outside the VM and cannot be rolled back with the guest.
+  not authenticity. Memory encryption authenticates the protected state stream,
+  but does not encrypt sibling disks or establish a trusted publisher identity;
+  plaintext checkpoints have no cryptographic authentication. In-memory state of
+  remote services is outside the VM and cannot be rolled back with the guest.

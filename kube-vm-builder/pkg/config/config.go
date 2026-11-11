@@ -43,6 +43,7 @@ type VM struct {
 	VMDir        *string `json:"vm_dir"`
 	ImageDir     *string `json:"image_dir"`
 	SnapshotDir  *string `json:"snapshot_dir"`
+	MemoryKeyDir *string `json:"memory_key_dir,omitempty"`
 }
 
 type Builder struct {
@@ -210,7 +211,7 @@ func Apply(changed func(string) bool, set func(string, string) error, values map
 }
 
 func (v VM) Flags() map[string]any {
-	return map[string]any{"server": v.Server, "socket": v.Socket, "switch-socket": v.SwitchSocket, "web-host": v.WebHost, "web-port": v.WebPort, "web-token": v.WebToken, "tls-cert": v.TLSCert, "tls-key": v.TLSKey, "vm-dir": v.VMDir, "image-dir": v.ImageDir, "snapshot-dir": v.SnapshotDir}
+	return map[string]any{"server": v.Server, "socket": v.Socket, "switch-socket": v.SwitchSocket, "web-host": v.WebHost, "web-port": v.WebPort, "web-token": v.WebToken, "tls-cert": v.TLSCert, "tls-key": v.TLSKey, "vm-dir": v.VMDir, "image-dir": v.ImageDir, "snapshot-dir": v.SnapshotDir, "memory-key-dir": v.MemoryKeyDir}
 }
 
 func (b Builder) Flags() map[string]any {

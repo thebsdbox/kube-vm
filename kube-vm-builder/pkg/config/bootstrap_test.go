@@ -213,6 +213,91 @@ func TestBootstrapInitAndReset(t *testing.T) {
 	}
 }
 
+func memoryKeyFiles(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("a", 64)
+	files := make(map[string][]byte)
+	files[filepath.Join(dir, id+".key")] = bytes.Repeat([]byte{0xa5}, 32)
+	files[filepath.Join(dir, strings.Repeat("b", 64)+".key")] = bytes.Repeat([]byte{0x5a}, 32)
+	files[filepath.Join(dir, "active")] = []byte(id + "\n")
+	for path, data := range files {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return files
+}
+
+func TestBootstrapMemoryKeyDirectory(t *testing.T) {
+	for _, name := range []string{"disabled", "enable", "retain", "same", "relocate"} {
+		t.Run(name, func(t *testing.T) {
+			o := bootstrapOptions(t)
+			keyDir := filepath.Join(filepath.Dir(o.DataDir), "custom-memory-keys")
+			files := memoryKeyFiles(t, keyDir)
+			configured := name == "retain" || name == "same" || name == "relocate"
+			if configured {
+				o.MemoryKeyDir = keyDir
+			}
+			if err := Bootstrap(o); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(o.ConfigPath, true, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if configured {
+				if cfg.KubeVM.MemoryKeyDir == nil || *cfg.KubeVM.MemoryKeyDir != keyDir {
+					t.Fatal("init lost memory key directory")
+				}
+			} else if cfg.KubeVM.MemoryKeyDir != nil {
+				t.Fatal("init enabled encryption without an explicit choice")
+			}
+			before := readBytes(t, o.ConfigPath)
+			o.Reset, o.Force, o.MemoryKeyDir = true, true, ""
+			if name == "enable" || name == "same" {
+				o.MemoryKeyDir = keyDir
+			} else if name == "relocate" {
+				o.MemoryKeyDir = keyDir + "-other"
+			}
+			err = Bootstrap(o)
+			if name == "relocate" {
+				if err == nil || !strings.Contains(err.Error(), "cannot change") {
+					t.Fatalf("key relocation accepted: %v", err)
+				}
+				if !bytes.Equal(before, readBytes(t, o.ConfigPath)) {
+					t.Fatal("rejected relocation changed configuration")
+				}
+				if _, err := os.Stat(o.MemoryKeyDir); !os.IsNotExist(err) {
+					t.Fatal("rejected relocation created a key directory")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				after, err := Load(o.ConfigPath, true, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == "disabled" {
+					if after.KubeVM.MemoryKeyDir != nil {
+						t.Fatal("reset enabled encryption without an explicit choice")
+					}
+				} else if after.KubeVM.MemoryKeyDir == nil || *after.KubeVM.MemoryKeyDir != keyDir {
+					t.Fatal("reset lost memory key directory")
+				}
+			}
+			for path, data := range files {
+				if !bytes.Equal(data, readBytes(t, path)) {
+					t.Fatalf("reset changed memory key material or active marker: %s", path)
+				}
+			}
+		})
+	}
+}
+
 func TestBootstrapRejectsUnsafeLayouts(t *testing.T) {
 	for _, kind := range []string{"symlink", "permissions", "key-exists", "config-symlink", "config-permissions", "signing-symlink", "signing-mismatch", "signing-missing", "signing-permissions", "signing-path", "relocation", "corrupt"} {
 		t.Run(kind, func(t *testing.T) {
@@ -318,6 +403,9 @@ func TestBootstrapExplicitRecovery(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			o := bootstrapOptions(t)
+			keyDir := filepath.Join(filepath.Dir(o.DataDir), "custom-memory-keys")
+			files := memoryKeyFiles(t, keyDir)
+			o.MemoryKeyDir = keyDir
 			if err := Bootstrap(o); err != nil {
 				t.Fatal(err)
 			}
@@ -342,11 +430,39 @@ func TestBootstrapExplicitRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			o.Reset, o.Force = true, true
+			o.MemoryKeyDir = ""
+			if malformed {
+				err := Bootstrap(o)
+				if err == nil || !strings.Contains(err.Error(), "--memory-key-dir") || strings.Contains(err.Error(), "secret-credential") {
+					t.Fatalf("unsafe malformed recovery result: %v", err)
+				}
+				if !bytes.Equal(source, readBytes(t, o.ConfigPath)) {
+					t.Fatal("rejected recovery changed malformed configuration")
+				}
+				if backups, err := filepath.Glob(o.ConfigPath + ".backup-*"); err != nil || len(backups) != 0 {
+					t.Fatal("rejected recovery created a backup")
+				}
+				for path, data := range files {
+					if !bytes.Equal(data, readBytes(t, path)) {
+						t.Fatal("rejected recovery changed memory keys or active marker")
+					}
+				}
+				o.MemoryKeyDir = keyDir
+			}
 			if err := Bootstrap(o); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := Load(o.ConfigPath, true, false); err != nil {
+			after, err := Load(o.ConfigPath, true, false)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if after.KubeVM.MemoryKeyDir == nil || *after.KubeVM.MemoryKeyDir != keyDir {
+				t.Fatal("recovery lost memory encryption policy")
+			}
+			for path, data := range files {
+				if !bytes.Equal(data, readBytes(t, path)) {
+					t.Fatal("recovery changed memory keys or active marker")
+				}
 			}
 			if !bytes.Equal(key, readBytes(t, *cfg.Builder.SigningKey)) || string(readBytes(t, dataFile)) != "keep" {
 				t.Fatal("recovery replaced signing identity or data")

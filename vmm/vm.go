@@ -20,6 +20,7 @@ import (
 	"unsafe"
 
 	"kube-vm/kvm"
+	"kube-vm/pkg/memorycrypt"
 	"kube-vm/virtio"
 	"kube-vm/virtio/mmio"
 	"kube-vm/vmm/arch"
@@ -118,6 +119,8 @@ type VM struct {
 	snapshotConfig SnapshotConfig
 	snapshotMu     sync.Mutex
 	memoryOnly     bool     // snapshotMu protects the irreversible secret-injection guard
+	ramLocked      bool     // snapshotMu protects the guest mapping's mlock state
+	ramEncrypted   bool     // require authenticated format when reading this spill
 	ramFile        *os.File // snapshotMu protects spilled RAM and its held I/O gate
 	ramRelease     func()
 	wakeEnabled    bool
@@ -924,33 +927,63 @@ type VMSnapshotCPU struct {
 }
 
 type VMSnapshot struct {
-	Magic         string
-	Version       int
-	CreatedAt     time.Time
-	Config        SnapshotConfig
-	Mem           []byte
-	CPU           []VMSnapshotCPU
-	DeviceState   []mmio.DeviceState
-	Architecture  string
-	Hardware      *kvm.VMState
-	StorageDir    string
-	Storage       []mmio.StorageState
-	Serial        *SerialState
-	PCIConfigAddr uint32
+	Magic           string
+	Version         int
+	CreatedAt       time.Time
+	Config          SnapshotConfig
+	Mem             []byte
+	CPU             []VMSnapshotCPU
+	DeviceState     []mmio.DeviceState
+	Architecture    string
+	Hardware        *kvm.VMState
+	StorageDir      string
+	Storage         []mmio.StorageState
+	Serial          *SerialState
+	PCIConfigAddr   uint32
+	ProtectedMemory bool // retain sensitive-injection restrictions after restore
 }
 
 // ReadSnapshot decodes a snapshot file, transparently supporting both legacy
 // uncompressed snapshots and gzip-compressed snapshots.
 func ReadSnapshot(path string) (*VMSnapshot, error) {
+	return readSnapshot(path, nil)
+}
+
+// SnapshotOptions selects an operation-scoped plaintext exception. It never
+// changes future VM persistence policy or skips encrypted-file authentication.
+type SnapshotOptions struct {
+	NoEncryption bool
+}
+
+// ReadSnapshotWithOptions enforces the restore input policy. ReadSnapshot is
+// retained for format-independent inspection of legacy and encrypted files.
+func ReadSnapshotWithOptions(path string, options SnapshotOptions) (*VMSnapshot, error) {
+	return readSnapshot(path, &options)
+}
+
+func readSnapshot(path string, options *SnapshotOptions) (*VMSnapshot, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("read snapshot: %w", err)
 	}
 	defer f.Close()
 
-	state, err := decodeSnapshot(f)
+	var r io.Reader
+	if options == nil {
+		r, err = memorycrypt.Default.Reader(f, false)
+	} else {
+		r, err = memorycrypt.Default.RestoreReader(f, options.NoEncryption)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("decrypt snapshot: %w", err)
+	}
+	state, err := decodeSnapshot(r)
 	if err != nil {
 		return nil, fmt.Errorf("decode snapshot: %w", err)
+	}
+	if options != nil && !memorycrypt.IsEncryptedReader(r) && state.ProtectedMemory {
+		clear(state.Mem)
+		return nil, errors.New("protected memory cannot be restored from a plaintext snapshot")
 	}
 	return state, nil
 }
@@ -995,6 +1028,7 @@ func decodeSnapshot(r io.Reader) (*VMSnapshot, error) {
 type PauseOptions struct {
 	ToDisk        bool
 	WakeOnNetwork bool
+	NoEncryption  bool
 }
 
 // Pause stops CPUs, retaining RAM by default. Options can enable disk-backed RAM
@@ -1055,6 +1089,9 @@ func (m *VM) SetPausedNetworkWake(enabled bool) error {
 }
 
 func (m *VM) pauseWithOptions(opts PauseOptions) error {
+	if opts.NoEncryption && !opts.ToDisk {
+		return errors.New("no_encryption requires a disk-backed pause")
+	}
 	if isShutdown(m.doneC) {
 		return ErrVMClosed
 	}
@@ -1075,7 +1112,7 @@ func (m *VM) pauseWithOptions(opts PauseOptions) error {
 		return err
 	}
 	if opts.ToDisk {
-		return m.spillRAM()
+		return m.spillRAMWithOptions(opts.NoEncryption)
 	}
 	return nil
 }
@@ -1171,7 +1208,14 @@ func (m *VM) waitIfPaused() {
 	m.pauseMu.Unlock()
 }
 
-func (m *VM) SaveState(path string) error {
+func (m *VM) SaveState(path string, options ...SnapshotOptions) error {
+	if len(options) > 1 {
+		return errors.New("SaveState accepts at most one options value")
+	}
+	var opts SnapshotOptions
+	if len(options) == 1 {
+		opts = options[0]
+	}
 	if m == nil {
 		return ErrVMClosed
 	}
@@ -1180,19 +1224,29 @@ func (m *VM) SaveState(path string) error {
 	if isShutdown(m.doneC) {
 		return ErrVMClosed
 	}
-	return m.saveSnapshot(path)
+	return m.saveSnapshotWithOptions(path, opts)
 }
 
-func (m *VM) RestoreState(path string) error {
+func (m *VM) RestoreState(path string, options ...SnapshotOptions) error {
+	if len(options) > 1 {
+		return errors.New("RestoreState accepts at most one options value")
+	}
+	var opts SnapshotOptions
+	if len(options) == 1 {
+		opts = options[0]
+	}
 	if m == nil {
 		return ErrVMClosed
 	}
 	m.snapshotMu.Lock()
 	defer m.snapshotMu.Unlock()
+	if m.memoryOnly && (opts.NoEncryption || !memorycrypt.Default.Configured()) {
+		return errors.New("protected memory cannot be replaced from a plaintext snapshot")
+	}
 	if isShutdown(m.doneC) {
 		return ErrVMClosed
 	}
-	state, err := ReadSnapshot(path)
+	state, err := ReadSnapshotWithOptions(path, opts)
 	if err != nil {
 		return err
 	}

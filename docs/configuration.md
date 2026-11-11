@@ -4,6 +4,44 @@ Bootstrap protected credentials, configure paths and TLS, and connect the VM and
 
 [Guide index](../README.md) · [Install & build](install.md) · [Configure the services](configuration.md) · [Build & sign images](images.md) · [Run & control VMs](running.md) · [Provision guest files & SSH](provisioning.md) · [Pause & checkpoint](lifecycle.md) · [Storage & boot options](storage.md) · [Network VMs](networking.md) · [Web UI & API](web-api.md)
 
+## Memory-encryption key directory
+
+The daemon's `--memory-key-dir` defaults to `/var/lib/kube-vm/keys`, enabling a
+global, fail-closed default policy for RAM spills and checkpoint writes, including
+manual pause and automatic idle disk pause. The shared JSON equivalent is
+`"memory_key_dir": "/var/lib/kube-vm/keys"` under `kube_vm`; an absent
+field retains that default, and the daemon flag overrides it. An explicitly empty
+directory setting disables this policy; sensitive-injection persistence remains
+blocked without encryption.
+Use a private `0700` directory owned by the
+daemon user; raw 32-byte fingerprint-named `.key` files must be `0600`, with an
+`active` marker selecting the write key. No active key means protected writes
+fail, not plaintext fallback. An explicit operation-only `--no-encryption`
+(`no_encryption: true` in API JSON) permits plaintext manual disk pause/save for
+ordinary VMs; it is not persisted as VM configuration. Restore/start with a
+snapshot use it to select plaintext input only, rejecting encrypted input
+rather than bypassing authentication. Future writes and automatic idle spills
+retain the daemon policy. Secret-injected/protected VMs reject plaintext even
+with the opt-out. See [plaintext operations](lifecycle.md#explicit-operation-only-plaintext-opt-out).
+
+Use `kubevmctl memory-key list`, `generate`, `import PATH`, and `activate ID`, or
+**Manage → Memory encryption** in the UI. Generate/import autoactivate only the
+first key. Retain every older key and back up the entire directory offline,
+separately encrypted and separate from snapshots. No remote key export,
+deletion, or disable operation is provided. Web management requires a token;
+imports require HTTPS even on loopback.
+
+This is symmetric encryption, independent of image-signing keys and existing
+TLS certificate/key configuration; no certificate is needed to encrypt memory.
+The complete compressed checkpoint state stream is encrypted, but **sibling
+guest disk images are not encrypted**. Existing plaintext files/backups are
+unchanged. Keys are raw plaintext files: place their directory on separately
+protected storage, such as a separately unlocked encrypted volume. Theft of
+both ciphertext and keys defeats encryption, as does compromised daemon/root.
+Transient serialization buffers are not guaranteed mlocked: disable or encrypt
+host swap. See [memory encryption at rest](lifecycle.md#memory-encryption-at-rest)
+for rotation, recovery, and scope.
+
 ## Shared configuration and coordinated startup
 
 Memory balancing is **off by default**. Opt in per VM with
@@ -109,6 +147,11 @@ Existing private layout directories must already have mode `0700`. Setuid/setgid
 initialization is always rejected; normal `sudo` root execution is supported.
 `reset --force` retains a managed configuration's saved layout and refuses
 relocation or a changed signing-key path.
+Both `config init` and `config reset` accept `--memory-key-dir PATH` to save the
+memory-encryption policy. Initialization without this option leaves the field
+absent. Normal reset preserves the existing `kube_vm.memory_key_dir`; the option
+may enable encryption when the old field is absent, but cannot change an already
+configured path. Keys are never moved, replaced, or deleted by these commands.
 It atomically replaces configuration, renews tokens and TLS, and writes a `0600`
 `config.json.backup-*`. **VM disks, snapshots, images, builder artifacts and
 signing keys are never deleted or rotated.** Old TLS files and backups are kept
@@ -118,7 +161,14 @@ clients. Recovery of malformed/manual configuration additionally requires
 explicit `--data-dir` and `--runtime-dir`, a protected existing configuration,
 and the existing valid `0600` signing pair at the fixed `keys/image.key` and
 `keys/image.pub` paths. Recovery never guesses paths from corrupt JSON and
-never creates a replacement signing identity.
+never creates a replacement signing identity. Whenever the existing configuration
+cannot be loaded, recovery also requires an explicit, nonempty
+`--memory-key-dir PATH` identifying the original memory key directory: the old
+encryption policy cannot safely be inferred, and plaintext-disable recovery is
+not supported. Without that option, recovery fails without changing the source.
+A valid older/manual configuration without layout metadata retains its known
+memory key directory without requiring the option. Successful recovery backs up
+the exact original bytes, including malformed JSON, and never deletes memory keys.
 
 All three binaries accept `--config /etc/kube-vm/config.json` (also after
 `kube-vm start`, `run`, or `boot`). An absent default file preserves the old
@@ -140,6 +190,7 @@ least 32 characters; these are not usable credentials):
     "web_host": "127.0.0.1",
     "web_port": 9090,
     "image_dir": "/var/lib/kube-vm/base-disks",
+    "memory_key_dir": "/var/lib/kube-vm/keys",
     "web_token": "<random VM API token>"
   },
   "builder": {
