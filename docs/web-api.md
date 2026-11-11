@@ -37,6 +37,9 @@ Web features:
 - per-VM host metrics (`host_cpu_pct`, `host_cpu_sec`, `host_mem_bytes`)
 - **Manage → Switch** displays live kube-vm-switch registrations as a full-width HTML/CSS 3D switch with a dark metal chassis, green front panel, status lights, and side vents. The view stays 360px tall with a compact port-details table underneath. Its 32 ports are grouped into four banks of eight; additional banks scroll inside the front panel rather than enlarging the chassis. Connected ports glow green, while cleanup-pending ports appear amber. Hover, keyboard-focus, or tap a port to see the VM UID/name, guest MAC, TAP interface, and cleanup status. Connect an existing running/paused VM's TAP NIC or disconnect a VM without stopping it. A configured switch socket and web token are required; NAT NICs cannot be connected. Configured guest MACs are filled automatically; for a guest-selected MAC, enter the actual address used inside the guest, never the host TAP MAC. Registration does not change the guest MAC. Unmatched registrations remain visible but cannot be modified through this daemon. Logical port numbers are display positions, not physical port IDs. The view refreshes every five seconds while open, and manual connections are tracked for removal on VM shutdown.
 - Manual switch changes affect the live registration, not saved configurations or checkpoint launch metadata; those retain their recorded switch settings.
+- **Manage → Memory encryption** shows daemon-wide encryption status, refreshes on opening or on demand, generates keys, imports exactly 32-byte raw key files over HTTPS, and activates retained key fingerprints. A web token is mandatory. Key contents are never displayed or stored in browser storage. Generate/import activates only the first key; later keys require explicit activation. Retain all old keys for restore and back up the key directory offline, separately encrypted and separate from snapshots. There is no remote export/delete/disable. The default policy covers RAM spills and checkpoint state streams, **not sibling guest disk images**. See [scope and limitations](lifecycle.md#memory-encryption-at-rest).
+- Each VM's **Details & actions** and instance workspace has checked **Encrypt memory writes** (disk pause/save) and **Encrypted snapshot input** (restore) controls. Unchecking requires confirmation before the corresponding plaintext operation. Regular **Pause** ignores the write checkbox. Choices are temporary per-VM sets, not localStorage or saved/recent configuration: polling preserves them, successful memory actions or Resume and VM removal clear them. Canceling or failure retains them for retry. Restore's input choice does not disable future encryption.
+- The new-VM form's advanced **Resume from checkpoint** section offers an unchecked **Plaintext checkpoint input (this launch only)** option. It requires a nonempty checkpoint path and warning confirmation; canceling sends no start request. Only an explicit check sends `no_encryption: true`, selecting plaintext input and rejecting encrypted input without disabling future memory-write encryption. The opt-out is never saved in templates, history, or localStorage, and clears after a successful start or applying a saved configuration. Canceling or failure retains it for retry.
 - web console attach/input/close
 - browse an HTTP service on a running NAT VM via **Web port** (enter its TCP port); the isolated browser session expires after 15 minutes or on disconnect. The guest service must listen on its guest IP, not only localhost. Use HTTPS for the web UI when exposing it remotely. Dynamically constructed root-relative URLs and authentication cookies are not supported by the isolated proxy.
 
@@ -97,7 +100,79 @@ never in the CLI process.
 
 ### HTTP endpoints
 
+#### Memory-encryption keys
+
+`GET /api/v1/memory-keys` returns status and retained fingerprint IDs, never raw
+keys. `POST /api/v1/memory-keys` accepts one JSON operation:
+
+```json
+{"operation":"generate"}
+```
+```json
+{"operation":"activate","id":"<retained-key-fingerprint>"}
+```
+```json
+{"operation":"import","key":"<base64 encoding of exactly 32 raw bytes>"}
+```
+
+Both methods return the same envelope on success:
+
+```json
+{"ok":true,"memory_keys":{"configured":true,"enabled":true,"active":"<fingerprint>","keys":[{"id":"<fingerprint>"}]}}
+```
+
+`configured` reports whether a daemon key directory is configured; `enabled`
+reports active encryption, and `active` identifies the write key (empty if none).
+The default `--memory-key-dir /var/lib/kube-vm/keys` makes spills/checkpoint
+writes fail closed without an active key unless an ordinary VM operation
+explicitly requests plaintext via `no_encryption: true`. This is not a per-VM
+policy: future writes and automatic idle spills retain the daemon policy.
+Protected secret-injected VMs reject plaintext regardless. Generate/import activates only the first
+key; activation rotates future writes, not existing files. Old keys remain
+necessary for restore. No remote export, delete, or disable operation exists.
+
+**A configured web token and authenticated request are mandatory**, even for
+GET and even on loopback. Import additionally requires **HTTPS, including on
+loopback**; a token alone does not permit HTTP import. Use `Authorization:
+Bearer TOKEN` and `Content-Type: application/json` for POST. The symmetric keys
+are separate from existing TLS certificates; no certificate is needed for memory
+encryption itself. Never place raw keys in URLs, logs, or browser storage.
+
+The complete compressed checkpoint stream (RAM, CPU, configuration) is encrypted,
+but sibling guest disk images are **not**; legacy plaintext files/backups are
+not retroactively encrypted. Back up the entire key directory offline, separately
+encrypted and separate from snapshots. The live key directory contains raw
+plaintext keys; keep it on separately protected storage. Theft of both keys and
+ciphertext defeats encryption. This protects ciphertext at rest,
+not compromised daemon/root; transient serialization buffers are not guaranteed
+mlocked, so disable or encrypt host swap. Sensitive-injection persistence requires
+active encryption; otherwise existing blocks remain. Protected-memory restores
+preserve `mlock` guards. See [memory encryption](lifecycle.md#memory-encryption-at-rest).
+
+#### VM and other endpoints
+
 - `GET /api/v1/vms`
+- `POST /api/v1/vms/pause?uid=<uid>` accepts JSON
+  `{"to_disk":true,"wake_on_network":false}`. Add `"no_encryption":true`
+  only to request a plaintext disk spill; it requires `to_disk: true`.
+  Regular in-memory pause must not request plaintext.
+- `POST /api/v1/vms/resume?uid=<uid>` resumes RAM using its stored format;
+  there is no plaintext opt-out to bypass encrypted RAM authentication.
+- `POST /api/v1/vms/save?uid=<uid>&path=<path>` and
+  `POST /api/v1/vms/restore?uid=<uid>&path=<path>` retain their query UID/path.
+  For default encryption behavior send no opt-out. To explicitly select
+  plaintext, POST `Content-Type: application/json` with
+  `{"no_encryption":true}`. Save writes a plaintext checkpoint state stream;
+  restore selects **plaintext input only**, rejecting encrypted input rather
+  than bypassing keys, decryption or authentication. Restoring plaintext does
+  not change future VM writes or automatic idle spills.
+
+  `no_encryption` is a strict JSON boolean, default `false`: strings, numbers,
+  `null`, arrays and objects are rejected, as are duplicate fields or repeated
+  occurrences across JSON/query/form. Query/form values must be exactly
+  lowercase `true` or `false`. Protected/secret-injected VMs reject plaintext
+  writes and restores even when explicitly requested. Existing live
+  VSock/vhost-net checkpoint restrictions and memory-lock guards remain.
 - `POST /api/v1/vms/start`
 
   Set boolean `auto_cow: true` with `base_disk`, a local `block` image list, or
@@ -105,6 +180,15 @@ never in the CLI process.
   Read-only and explicitly configured CoW blocks are preserved. The option is
   reusable in saved configurations and cannot be combined with snapshots.
   See [Automatic per-VM CoW disks](storage.md#automatic-per-vm-cow-disks).
+  - With `snapshot`, strict boolean `"no_encryption":true` selects plaintext
+    input only; it is invalid without a snapshot. Encrypted input is rejected,
+    not read without authentication. This operation-only flag must not be
+    stored as reusable configuration or used to disable future encryption.
+    CLI equivalents are `kubevmctl start --snapshot PATH --no-encryption` and
+    standalone `kube-vm --snapshot PATH --no-encryption`; manual plaintext
+    outputs use `kubevmctl pause --to-disk --no-encryption` or
+    `kubevmctl save --no-encryption`, and plaintext replacement uses
+    `kubevmctl restore --no-encryption`.
   - Optional `"activity_timeout":"5m"` automatically pauses continuously idle
     VMs; `"0"` (the default) disables automatic pause. See [Idle state and
     automatic pause](lifecycle.md#idle-state-and-automatic-pause).

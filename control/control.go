@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"kube-vm/pkg/memorycrypt"
 	"kube-vm/virtio"
 )
 
@@ -75,12 +76,13 @@ type Handler interface {
 type PauseOptions struct {
 	ToDisk        bool `json:"to_disk"`
 	WakeOnNetwork bool `json:"wake_on_network"`
+	NoEncryption  bool `json:"no_encryption,omitempty"`
 }
 
 // ParsePauseOptions accepts only boolean option values; omitted options are false.
 func ParsePauseOptions(payload map[string]any) (PauseOptions, error) {
 	var opts PauseOptions
-	for key, target := range map[string]*bool{"to_disk": &opts.ToDisk, "wake_on_network": &opts.WakeOnNetwork} {
+	for key, target := range map[string]*bool{"to_disk": &opts.ToDisk, "wake_on_network": &opts.WakeOnNetwork, "no_encryption": &opts.NoEncryption} {
 		if value, present := payload[key]; present {
 			b, ok := value.(bool)
 			if !ok {
@@ -88,6 +90,9 @@ func ParsePauseOptions(payload map[string]any) (PauseOptions, error) {
 			}
 			*target = b
 		}
+	}
+	if opts.NoEncryption && !opts.ToDisk {
+		return PauseOptions{}, errors.New("no_encryption requires to_disk")
 	}
 	return opts, nil
 }
@@ -167,16 +172,17 @@ type Request struct {
 
 // Response is sent back over the control socket.
 type Response struct {
-	Stats   *StatsSnapshot   `json:"stats,omitempty"`
-	Configs []map[string]any `json:"configs,omitempty"`
-	Config  map[string]any   `json:"config,omitempty"`
-	OK      bool             `json:"ok"`
-	UID     string           `json:"uid,omitempty"`
-	State   string           `json:"state,omitempty"`
-	VMs     []VMSummary      `json:"vms,omitempty"`
-	VM      *VMDetails       `json:"vm,omitempty"`
-	Message string           `json:"message,omitempty"`
-	Error   string           `json:"error,omitempty"`
+	MemoryKeys *memorycrypt.Status `json:"memory_keys,omitempty"`
+	Stats      *StatsSnapshot      `json:"stats,omitempty"`
+	Configs    []map[string]any    `json:"configs,omitempty"`
+	Config     map[string]any      `json:"config,omitempty"`
+	OK         bool                `json:"ok"`
+	UID        string              `json:"uid,omitempty"`
+	State      string              `json:"state,omitempty"`
+	VMs        []VMSummary         `json:"vms,omitempty"`
+	VM         *VMDetails          `json:"vm,omitempty"`
+	Message    string              `json:"message,omitempty"`
+	Error      string              `json:"error,omitempty"`
 }
 
 // Dial sends a request to the server at socketPath and decodes the response.
@@ -252,7 +258,7 @@ func handleConn(conn net.Conn, handler Handler) {
 	}
 
 	resp := handleRequest(req, handler)
-	if !resp.OK && resp.Error != "" {
+	if !resp.OK && resp.Error != "" && !strings.EqualFold(req.Action, "memory-keys") {
 		fmt.Fprintf(os.Stderr, "kube-vm: control: action=%q uid=%q failed: %s\n", req.Action, uidFromPayload(req.Payload), resp.Error)
 	}
 	_ = sendResponse(conn, resp)
@@ -263,6 +269,18 @@ func handleRequest(req Request, handler Handler) Response {
 	uid := uidFromPayload(req.Payload)
 
 	switch action {
+	case "memory-keys":
+		operation, _ := req.Payload["operation"].(string)
+		switch operation {
+		case "status", "generate", "import", "activate":
+		default:
+			return Response{Error: "memory-keys operation must be status, generate, import, or activate"}
+		}
+		status, err := memorycrypt.Default.Manage(operation, req.Payload)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{OK: true, MemoryKeys: &status}
 	case "stats":
 		provider, ok := handler.(interface{ Statistics() StatsSnapshot })
 		if !ok {
@@ -343,7 +361,7 @@ func handleRequest(req Request, handler Handler) Response {
 		}
 		if h, ok := handler.(pauseOptionsHandler); ok {
 			err = h.PauseWithOptions(uid, opts)
-		} else if opts.ToDisk || opts.WakeOnNetwork {
+		} else if opts.ToDisk || opts.WakeOnNetwork || opts.NoEncryption {
 			err = errors.New("pause options not implemented")
 		} else {
 			err = handler.Pause(uid)
@@ -391,7 +409,18 @@ func handleRequest(req Request, handler Handler) Response {
 		if path == "" {
 			return Response{OK: false, Error: "save action requires a path payload"}
 		}
-		if err := handler.Save(uid, path); err != nil {
+		opts, err := ParseSnapshotOptions(req.Payload)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		if h, ok := handler.(SaveOptionsHandler); ok {
+			err = h.SaveWithOptions(uid, path, opts)
+		} else if opts.NoEncryption {
+			err = errors.New("save options not implemented")
+		} else {
+			err = handler.Save(uid, path)
+		}
+		if err != nil {
 			return Response{OK: false, Error: err.Error()}
 		}
 		return Response{OK: true, UID: uid, State: handler.Status(uid), Message: "vm state saved"}
@@ -408,7 +437,18 @@ func handleRequest(req Request, handler Handler) Response {
 		if path == "" {
 			return Response{OK: false, Error: "restore action requires a path payload"}
 		}
-		if err := handler.Restore(uid, path); err != nil {
+		opts, err := ParseSnapshotOptions(req.Payload)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		if h, ok := handler.(RestoreOptionsHandler); ok {
+			err = h.RestoreWithOptions(uid, path, opts)
+		} else if opts.NoEncryption {
+			err = errors.New("restore options not implemented")
+		} else {
+			err = handler.Restore(uid, path)
+		}
+		if err != nil {
 			return Response{OK: false, Error: err.Error()}
 		}
 		return Response{OK: true, UID: uid, State: handler.Status(uid), Message: "vm state restored"}

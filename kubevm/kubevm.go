@@ -27,6 +27,7 @@ import (
 	"kube-vm/hoststats"
 	"kube-vm/pkg/automation"
 	"kube-vm/pkg/diskimage"
+	"kube-vm/pkg/memorycrypt"
 	"kube-vm/switchclient"
 	"kube-vm/virtio"
 	"kube-vm/vmconfig"
@@ -73,6 +74,8 @@ type Options struct {
 	ImageDir          string
 	LegacyImageDir    string
 	SnapshotDir       string
+	MemoryKeyDir      string
+	NoEncryption      bool // plaintext snapshot input for standalone restore only
 }
 
 func DefaultOptions() Options {
@@ -85,6 +88,7 @@ func DefaultOptions() Options {
 		WebHost:           "127.0.0.1",
 		ServerMode:        false,
 		IOUringQueueDepth: vmconfig.DefaultIOUringQueueDepth,
+		MemoryKeyDir:      "/var/lib/kube-vm/keys",
 	}
 }
 
@@ -109,6 +113,14 @@ func generateVMSSHKeyPair() (string, string, error) {
 }
 
 func Run(ctx context.Context, opts Options) error {
+	if opts.NoEncryption && (opts.SnapshotPath == "" || opts.ServerMode) {
+		return errors.New("no_encryption requires standalone snapshot restore")
+	}
+	if opts.MemoryKeyDir != "" {
+		if err := memorycrypt.Default.Configure(opts.MemoryKeyDir); err != nil {
+			return fmt.Errorf("memory encryption: %w", err)
+		}
+	}
 	memoryPayload := map[string]any{"mem": opts.MemSize, "memory_balancing": opts.MemoryBalancing}
 	if opts.MemoryMinMiB != 0 {
 		memoryPayload["memory_min"] = opts.MemoryMinMiB
@@ -234,6 +246,8 @@ func Run(ctx context.Context, opts Options) error {
 				SetActivityOptions:  server.SetActivityOptions,
 				Save:                server.Save,
 				Restore:             server.Restore,
+				SaveWithOptions:     server.SaveWithOptions,
+				RestoreWithOptions:  server.RestoreWithOptions,
 				CheckVM:             server.Connect,
 				ListVMs:             func() any { return server.vmStats() },
 				DaemonStats:         func() any { return server.daemonStats() },
@@ -277,6 +291,7 @@ func runLocalVM(ctx context.Context, opts Options) error {
 	cfg, netCfg, err := vmconfig.Build(vmconfig.Options{
 		UID:               "local",
 		SnapshotPath:      opts.SnapshotPath,
+		NoEncryption:      opts.NoEncryption,
 		FirmwarePath:      opts.FirmwarePath,
 		KernelPath:        opts.KernelPath,
 		InitrdPath:        opts.InitrdPath,
@@ -523,6 +538,13 @@ func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
 }
 
 func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
+	snapshotOptions, err := control.ParseSnapshotOptions(payload)
+	if err != nil {
+		return "", err
+	}
+	if snapshotOptions.NoEncryption && asString(payload, "snapshot", "") == "" {
+		return "", errors.New("no_encryption requires a snapshot restore")
+	}
 	memoryBalancing, memoryMinimum, err := control.ParseMemoryOptions(payload)
 	if err != nil {
 		return "", err
@@ -708,6 +730,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
 		UID:               uid,
 		SnapshotPath:      asString(payload, "snapshot", ""),
+		NoEncryption:      snapshotOptions.NoEncryption,
 		FirmwarePath:      asString(payload, "firmware", ""),
 		KernelPath:        asString(payload, "kernel", "bzImage"),
 		InitrdPath:        asString(payload, "initrd", ""),
@@ -902,7 +925,7 @@ func (s *vmServer) PauseWithOptions(uid string, options control.PauseOptions) er
 	}
 	vm.activity = activityTracker{}
 	vm.autoPausedSince = time.Time{}
-	return vm.vm.Pause(vmm.PauseOptions{ToDisk: options.ToDisk, WakeOnNetwork: options.WakeOnNetwork})
+	return vm.vm.Pause(vmm.PauseOptions{ToDisk: options.ToDisk, WakeOnNetwork: options.WakeOnNetwork, NoEncryption: options.NoEncryption})
 }
 
 func (s *vmServer) Resume(uid string) error {
@@ -923,6 +946,10 @@ func (s *vmServer) Resume(uid string) error {
 }
 
 func (s *vmServer) Save(uid, path string) error {
+	return s.SaveWithOptions(uid, path, control.SnapshotOptions{})
+}
+
+func (s *vmServer) SaveWithOptions(uid, path string, options control.SnapshotOptions) error {
 	var err error
 	path, err = vmconfig.ResolveSnapshotPath(path)
 	if err != nil {
@@ -934,16 +961,20 @@ func (s *vmServer) Save(uid, path string) error {
 	if !ok || vm == nil || vm.vm == nil {
 		return errors.New("vm: instance is not running")
 	}
-	return vm.vm.SaveState(path)
+	return vm.vm.SaveState(path, vmm.SnapshotOptions{NoEncryption: options.NoEncryption})
 }
 
 func (s *vmServer) Restore(uid, path string) error {
+	return s.RestoreWithOptions(uid, path, control.SnapshotOptions{})
+}
+
+func (s *vmServer) RestoreWithOptions(uid, path string, options control.SnapshotOptions) error {
 	var err error
 	path, err = vmconfig.ResolveSnapshotPath(path)
 	if err != nil {
 		return err
 	}
-	state, err := vmm.ReadSnapshot(path)
+	state, err := vmm.ReadSnapshotWithOptions(path, vmm.SnapshotOptions{NoEncryption: options.NoEncryption})
 	if err != nil {
 		return err
 	}
@@ -959,6 +990,14 @@ func (s *vmServer) Restore(uid, path string) error {
 	s.mu.Unlock()
 	if !ok || vm == nil || vm.vm == nil {
 		return errors.New("vm: instance is not running")
+	}
+	if options.NoEncryption || !memorycrypt.Default.Configured() {
+		vm.mu.Lock()
+		protected := vm.vm != nil && vm.vm.IsMemoryProtected()
+		vm.mu.Unlock()
+		if protected {
+			return errors.New("protected memory cannot be replaced from a plaintext snapshot")
+		}
 	}
 	if err := s.Shutdown(uid); err != nil {
 		return fmt.Errorf("stop VM before checkpoint restore: %w", err)
@@ -977,7 +1016,7 @@ func (s *vmServer) Restore(uid, path string) error {
 	diskTimeout, wake := vm.activityDiskTimeout, vm.activityWakeOnNetwork
 	vm.mu.Unlock()
 	_, err = s.Start(uid, map[string]any{"snapshot": path, "activity_timeout": timeout.String(),
-		"activity_disk_timeout": diskTimeout.String(), "wake_on_network": wake})
+		"activity_disk_timeout": diskTimeout.String(), "wake_on_network": wake, "no_encryption": options.NoEncryption})
 	return err
 }
 
@@ -1720,6 +1759,9 @@ func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error)
 	payload, ok := item["payload"].(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("config payload is required")
+	}
+	if _, present := payload["no_encryption"]; present {
+		return nil, errors.New("no_encryption is operation-only and cannot be saved in configurations or templates")
 	}
 	if _, exists := payload["provision"]; exists {
 		return nil, errors.New("provisioning entries cannot be saved")

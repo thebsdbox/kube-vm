@@ -121,6 +121,7 @@ function clearSSHAccess() {}
 function collectSSHAccess() { return null; }
 function syncAutoTAPNames() {}
 function addNICRow() {}
+const document = {getElementById: () => null};
 const fields = new Map([
 	['mem', {value: '2048'}], ['memory_balancing', {checked: false}],
 	['memory_min', {value: ''}]

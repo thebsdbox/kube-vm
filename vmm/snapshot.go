@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"kube-vm/kvm"
+	"kube-vm/pkg/memorycrypt"
 	"kube-vm/virtio"
 	"kube-vm/vmm/arch"
 )
@@ -139,7 +140,12 @@ func (s *VMSnapshot) ValidateHost() error {
 }
 
 func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
-	if m.memoryOnly {
+	defer func() {
+		if err != nil && state != nil {
+			clear(state.Mem)
+		}
+	}()
+	if m.memoryOnly && !memorycrypt.Default.Enabled() {
 		return nil, errors.New("snapshots are disabled after sensitive file injection")
 	}
 	if isShutdown(m.doneC) {
@@ -175,9 +181,10 @@ func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
 	}
 	state = &VMSnapshot{
 		Magic: snapshotMagic, Version: SnapshotVersion, Architecture: runtime.GOARCH,
-		CreatedAt: time.Now().UTC(),
-		Config:    m.snapshotConfig.withVMDefaults(len(m.mem), len(m.cpu)),
-		CPU:       make([]VMSnapshotCPU, len(m.cpu)), StorageDir: filepath.Base(dir),
+		ProtectedMemory: m.memoryOnly,
+		CreatedAt:       time.Now().UTC(),
+		Config:          m.snapshotConfig.withVMDefaults(len(m.mem), len(m.cpu)),
+		CPU:             make([]VMSnapshotCPU, len(m.cpu)), StorageDir: filepath.Base(dir),
 	}
 	if state.Config.VhostNet || state.Config.VSOCKPort != 0 {
 		return nil, errors.New("vhost-net and VSock snapshots are not supported")
@@ -225,8 +232,26 @@ func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
 }
 
 func (m *VM) saveSnapshot(path string) error {
+	return m.saveSnapshotWithOptions(path, SnapshotOptions{})
+}
+
+func (m *VM) saveSnapshotWithOptions(path string, options SnapshotOptions) error {
+	if options.NoEncryption && m.memoryOnly {
+		return errors.New("protected memory requires encrypted snapshots")
+	}
 	if path == "" {
 		return errors.New("snapshot path is required")
+	}
+	// Resolve and validate the encryption key before copying any RAM or disks.
+	// Rotation after this point affects only later writes, not this stream.
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tmp.Close(); _ = os.Remove(tmp.Name()) }()
+	encrypted, err := memorycrypt.Default.WriterWithOptions(tmp, options.NoEncryption)
+	if err != nil {
+		return fmt.Errorf("encrypt snapshot: %w", err)
 	}
 	dir, err := os.MkdirTemp(filepath.Dir(path), filepath.Base(path)+".storage-")
 	if err != nil {
@@ -242,21 +267,20 @@ func (m *VM) saveSnapshot(path string) error {
 	if err != nil {
 		return err
 	}
+	defer clear(state.Mem)
 	if err := syncDirectory(dir); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tmp.Close(); _ = os.Remove(tmp.Name()) }()
-	gz := gzip.NewWriter(tmp)
+	gz := gzip.NewWriter(encrypted)
 	if err := gob.NewEncoder(gz).Encode(state); err != nil {
 		_ = gz.Close()
 		return fmt.Errorf("encode snapshot: %w", err)
 	}
 	if err := gz.Close(); err != nil {
 		return err
+	}
+	if err := encrypted.Close(); err != nil {
+		return fmt.Errorf("finish encrypted snapshot: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		return err
@@ -308,6 +332,12 @@ func (m *VM) restoreSnapshot(state *VMSnapshot) error {
 	if m.mmio != nil {
 		release := m.mmio.Quiesce()
 		defer release()
+	}
+	if state.ProtectedMemory {
+		if err := m.lockSensitiveRAM(); err != nil {
+			return err
+		}
+		m.memoryOnly = true
 	}
 	copy(m.mem, state.Mem)
 	if err := kvm.RestoreVMState(m.fd, state.Hardware); err != nil {

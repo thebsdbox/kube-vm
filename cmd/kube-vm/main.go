@@ -45,6 +45,7 @@ func main() {
 	flag.StringVar(&opts.InitrdPath, "initrd", opts.InitrdPath, "load initial ramdisk from file or URL")
 	flag.StringVar(&opts.ISOPath, "iso", opts.ISOPath, "attach ISO image from file or URL as read-only block device")
 	flag.StringVar(&opts.SnapshotPath, "snapshot", "", "resume a saved checkpoint and its sibling disk directory (no kernel/initrd required)")
+	flag.BoolVar(&opts.NoEncryption, "no-encryption", false, "restore plaintext snapshot input (requires --snapshot; future writes remain encrypted by default)")
 	flag.StringVar(&opts.Cmdline, "cmdline", opts.Cmdline, "set the kernel command line")
 	flag.BoolVar(&opts.SerialConsole, "serial-console", opts.SerialConsole, "attach a COM1 serial console and switch the stock cmdline to ttyS0 unless --cmdline overrides it")
 	flag.StringVar(&opts.TapName, "tap", opts.TapName, "attach a virtio-net device backed by TAP (optional name)")
@@ -64,8 +65,9 @@ func main() {
 	flag.StringVar(&opts.VMDir, "vm-dir", "", "VM disk directory (unset preserves legacy defaults/environment)")
 	flag.StringVar(&opts.ImageDir, "image-dir", "", "base image directory (unset preserves legacy defaults/environment)")
 	flag.StringVar(&opts.SnapshotDir, "snapshot-dir", "", "base for relative snapshot paths (unset preserves legacy behavior)")
+	flag.StringVar(&opts.MemoryKeyDir, "memory-key-dir", opts.MemoryKeyDir, "private persistent AES key directory; require encrypted RAM spills and checkpoints (manage with kubevmctl memory-key)")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: kube-vm [start|run|boot] [flags]\n       kube-vm config init|reset [--config PATH] [--data-dir PATH] [--runtime-dir PATH] [--force]")
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: kube-vm [start|run|boot] [flags]\n       kube-vm config init|reset [--config PATH] [--data-dir PATH] [--runtime-dir PATH] [--memory-key-dir PATH] [--force]")
 		flag.PrintDefaults()
 	}
 	flag.BoolVar(&opts.ServerMode, "server", opts.ServerMode, "run kube-vm in server mode and accept control requests over a UNIX socket")
@@ -84,6 +86,10 @@ func main() {
 	opts.VSOCKForwards = []string(vsockForwards)
 	if err := configureOptions(flag.CommandLine, configPath, &opts); err != nil {
 		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
+		os.Exit(2)
+	}
+	if opts.NoEncryption && (opts.SnapshotPath == "" || opts.ServerMode) {
+		fmt.Fprintln(os.Stderr, "kube-vm: --no-encryption requires standalone --snapshot restore")
 		os.Exit(2)
 	}
 	if len(opts.VSOCKForwards) > 0 && opts.ServerMode {
@@ -140,7 +146,7 @@ func validateMemoryFlags(flags *flag.FlagSet, opts kubevm.Options) error {
 
 func runConfig(args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(out, "Usage: kube-vm config init|reset [--config PATH] [--data-dir PATH] [--runtime-dir PATH] [--force]\ninit refuses existing configuration/keys. reset requires --force; preserves signing identity, disks and snapshots. Stop services first.")
+		fmt.Fprintln(out, "Usage: kube-vm config init|reset [--config PATH] [--data-dir PATH] [--runtime-dir PATH] [--memory-key-dir PATH] [--force]\ninit refuses existing configuration/keys. reset requires --force; preserves signing identity, memory key directory, disks and snapshots. Malformed configuration recovery requires --memory-key-dir PATH. Stop services first.")
 		return nil
 	}
 	if args[0] != "init" && args[0] != "reset" {
@@ -152,6 +158,7 @@ func runConfig(args []string, out io.Writer) error {
 	flags.StringVar(&o.ConfigPath, "config", sharedconfig.DefaultPath, "protected configuration path")
 	flags.StringVar(&o.DataDir, "data-dir", "", "private data directory (default /var/lib/kube-vm; reset retains saved layout)")
 	flags.StringVar(&o.RuntimeDir, "runtime-dir", "", "private runtime directory (default /run/kube-vm; reset retains saved layout)")
+	flags.StringVar(&o.MemoryKeyDir, "memory-key-dir", "", "persistent memory encryption key directory (reset retains configured path; required for malformed configuration recovery)")
 	flags.BoolVar(&o.Force, "force", false, "confirm reset of API tokens, TLS and configuration; never delete VM data or signing keys")
 	if err := flags.Parse(args[1:]); err != nil {
 		if err == flag.ErrHelp {

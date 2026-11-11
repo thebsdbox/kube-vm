@@ -323,6 +323,7 @@ const frontendHTML = `<!doctype html>
 			<div class="sidebar-group">Manage</div>
 			<nav aria-label="Manage">
 				<button type="button" data-reveal="switch-panel"><span aria-hidden="true">&#8644;</span>Switch</button>
+				<button type="button" data-reveal="memory-keys-panel"><span aria-hidden="true">&#9919;</span>Memory encryption</button>
 				<button type="button" data-reveal="saved-configurations"><span aria-hidden="true">&#9636;</span>Configurations</button>
 				<button type="button" data-reveal="connection-settings"><span aria-hidden="true">&#9881;</span>Connection</button>
 			</nav>
@@ -466,6 +467,7 @@ const frontendHTML = `<!doctype html>
 							<div class="field"><label for="start-io-uring-depth">io_uring queue depth</label><input id="start-io-uring-depth" name="io_uring_queue_depth" type="number" min="0" max="256" step="1" value="32" /><small class="section-note">1–256 requests per batch; 0 selects the default (32).</small></div>
 			  <div class="field" style="grid-column: 1 / -1;"><label>Cmdline</label><input name="cmdline" value="console=hvc0 root=/dev/vda reboot=t" /></div>
 							<div class="field"><label>Resume from checkpoint</label><input name="snapshot" placeholder="/tmp/kube-vm/vm.snap" /><small class="section-note">Uses saved CPU, memory, disks, and networking instead of the boot fields. Keep the checkpoint's sibling storage directory alongside it.</small></div>
+							<div class="field"><label><input type="checkbox" id="start-no-encryption" /> Plaintext checkpoint input (this launch only)</label><small class="section-note">Requires a checkpoint path and confirmation. Rejects encrypted input; does not disable encryption of future memory writes. Never saved in configurations or history.</small></div>
               <div class="field"><label>CoW base</label><input name="cow_base" placeholder="/var/lib/kube-vm/base.img" /></div>
               <div class="field"><label>CoW overlay</label><input name="cow_overlay" placeholder="/var/lib/kube-vm/vm.overlay" /></div>
             </div>
@@ -540,6 +542,26 @@ const frontendHTML = `<!doctype html>
 					<button type="submit" class="primary" id="switch-add" disabled>Connect VM</button>
 				</form>
 				<p class="section-note">Connect a running or paused VM's TAP NIC. A configured guest MAC is filled automatically; otherwise enter the actual MAC used inside the guest, not the host TAP MAC. This does not change the guest's MAC. NAT interfaces are not eligible. Registration does not provide DHCP or create a TAP; connections are removed when the VM stops.</p>
+			</div>
+		</details>
+
+		<details class="panel" id="memory-keys-panel">
+			<summary><div><strong>Memory encryption</strong><small>Daemon-wide protection for RAM spills and checkpoints</small></div></summary>
+			<div class="content">
+				<p class="section-note">The daemon defaults to --memory-key-dir /var/lib/kube-vm/keys and encrypts manual and automatic idle RAM spills and supported checkpoints. Without an active key, default writes fail closed. Ordinary VMs can explicitly choose plaintext for a manual action; automatic idle spills remain encrypted. Protected secret-injected VMs reject plaintext. Live VSock checkpoints remain unsupported. Symmetric memory encryption is separate from HTTPS certificate settings.</p>
+				<p id="memory-keys-summary" class="status">Open this section to load encryption status.</p>
+				<div class="actions">
+					<button type="button" class="ghost" id="memory-keys-refresh">Refresh status</button>
+					<button type="button" class="primary" id="memory-keys-generate" disabled>Generate key</button>
+				</div>
+				<div class="grid" style="margin-top:20px;">
+					<div class="field"><label for="memory-keys-file">Import raw key file (exactly 32 bytes)</label><input type="file" id="memory-keys-file" disabled /><button type="button" class="ghost" id="memory-keys-import" disabled>Import key over HTTPS</button></div>
+					<div class="field"><label for="memory-keys-select">Retained key fingerprints</label><select id="memory-keys-select" disabled></select><button type="button" class="ghost" id="memory-keys-activate" disabled>Activate selected key</button></div>
+				</div>
+				<p class="status" id="memory-keys-status" role="status" aria-live="polite"></p>
+				<p class="section-note">A web token is mandatory. Imports require HTTPS even on loopback. Generate/import activates only the first key; explicitly activate later keys for future writes. All old keys must be retained for restore. There is no remote export, delete, or disable action. Key contents are never displayed or saved in browser storage.</p>
+				<p class="section-note">The complete compressed checkpoint stream (RAM, CPU state, and configuration) is encrypted, but sibling guest disk images are NOT encrypted. Old plaintext files and backups are not retroactively encrypted. Back up the entire key directory offline, separately encrypted and separate from snapshots; losing a required key makes encrypted data unrecoverable.</p>
+				<p class="section-note">The key directory contains raw plaintext keys: keep it on separately protected storage, such as a separately unlocked encrypted volume. Theft of both keys and ciphertext defeats encryption. A compromised daemon or root can access memory. Protected-memory restores preserve RAM mlock guards, but transient serialization buffers are not guaranteed mlocked; disable or encrypt host swap. Sensitive injected memory may persist only while encryption is active; otherwise existing persistence blocks remain.</p>
 			</div>
 		</details>
 
@@ -888,7 +910,7 @@ const frontendHTML = `<!doctype html>
 		}
 
 		function normalizeConfigPayload(cfg) {
-			// Only reusable settings belong here, never uploaded files or generated SSH keys.
+			// Only reusable settings belong here, never no_encryption, uploaded files or generated SSH keys.
 			const extracted = normalizeBlockFields(cfg.block, cfg.cow_base, cfg.cow_overlay);
 			const nics = configNICs(cfg);
 			const first = nics[0] || {tap: '', nat: false, vhost: false};
@@ -1182,6 +1204,8 @@ const frontendHTML = `<!doctype html>
 				return;
 			}
 			revealPanel('launch-panel');
+			const plaintextInput = document.getElementById('start-no-encryption');
+			if (plaintextInput) plaintextInput.checked = false;
 			const balancingInput = startFormEl.elements.namedItem('memory_balancing');
 			const minimumInput = startFormEl.elements.namedItem('memory_min');
 			if (balancingInput) balancingInput.checked = cfg.memory_balancing === true;
@@ -1457,6 +1481,110 @@ const frontendHTML = `<!doctype html>
       }
       return body;
     }
+
+		let memoryKeysBusy = false;
+		let memoryKeysState = null;
+		function updateMemoryKeyControls() {
+			const configured = memoryKeysState?.configured === true;
+			const secure = window.location.protocol === 'https:';
+			const select = document.getElementById('memory-keys-select');
+			for (const [id, enabled] of [
+				['memory-keys-refresh', true],
+				['memory-keys-generate', configured],
+				['memory-keys-file', configured && secure],
+				['memory-keys-import', configured && secure],
+				['memory-keys-select', configured && !!memoryKeysState?.keys?.length],
+				['memory-keys-activate', configured && !!select?.value && select.value !== memoryKeysState?.active]
+			]) {
+				const element = document.getElementById(id);
+				if (element) element.disabled = memoryKeysBusy || !enabled;
+			}
+		}
+		function renderMemoryKeys(state) {
+			memoryKeysState = state;
+			const summary = document.getElementById('memory-keys-summary');
+			if (summary) summary.textContent = !state.configured ? 'Not configured: start the daemon with --memory-key-dir.' :
+				state.enabled ? 'Encryption active · Active key: ' + state.active : 'Configured, but no active key: RAM spills and checkpoint writes fail closed.';
+			const select = document.getElementById('memory-keys-select');
+			if (select) {
+				const previous = select.value;
+				select.textContent = '';
+				for (const key of state.keys || []) {
+					const option = document.createElement('option');
+					option.value = key.id;
+					option.textContent = key.id + (key.id === state.active ? ' (active)' : '');
+					select.appendChild(option);
+				}
+				select.value = (state.keys || []).some(key => key.id === previous) ? previous : state.active || state.keys?.[0]?.id || '';
+			}
+			updateMemoryKeyControls();
+		}
+		async function manageMemoryKeys(operation) {
+			if (memoryKeysBusy) return;
+			const status = document.getElementById('memory-keys-status');
+			if (!status) return;
+			let bytes = null;
+			let payload = null;
+			memoryKeysBusy = true;
+			updateMemoryKeyControls();
+			status.textContent = 'Working…';
+			try {
+				if (!token()) throw new Error('Enter the daemon web token in Connection settings.');
+				if (operation) {
+					payload = {operation: operation};
+					if (operation === 'activate') {
+						payload.id = document.getElementById('memory-keys-select')?.value;
+						if (!payload.id) throw new Error('Select a retained key first.');
+					}
+					if (operation === 'import') {
+						if (window.location.protocol !== 'https:') throw new Error('Key imports require HTTPS, including on loopback.');
+						const file = document.getElementById('memory-keys-file')?.files?.[0];
+						if (!file || file.size !== 32) throw new Error('Select a raw key file of exactly 32 bytes.');
+						bytes = new Uint8Array(await file.arrayBuffer());
+						if (bytes.length !== 32) throw new Error('Select a raw key file of exactly 32 bytes.');
+						payload.key = btoa(String.fromCharCode(...bytes));
+					}
+				}
+				let body;
+				try {
+					body = await api('/api/v1/memory-keys', payload ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)} : undefined);
+				} catch (error) {
+					// Never echo an import response that could include submitted key material.
+					if (operation === 'import') throw new Error('Key import failed. Check HTTPS, authentication, and the daemon key-directory configuration.');
+					throw error;
+				}
+				renderMemoryKeys(body.memory_keys);
+				status.textContent = operation ? 'Key operation completed. Retain all old keys for restore.' : 'Status refreshed.' + (window.location.protocol !== 'https:' ? ' Imports require HTTPS, including on loopback.' : '');
+			} catch (error) {
+				if (!operation) {
+					memoryKeysState = null;
+					const summary = document.getElementById('memory-keys-summary');
+					if (summary) summary.textContent = 'Encryption status unavailable. Refresh to retry.';
+					const select = document.getElementById('memory-keys-select');
+					if (select) select.textContent = '';
+				}
+				status.textContent = error.message;
+			} finally {
+				if (bytes) bytes.fill(0);
+				if (payload) delete payload.key;
+				const file = document.getElementById('memory-keys-file');
+				if (file && operation === 'import') file.value = '';
+				memoryKeysBusy = false;
+				updateMemoryKeyControls();
+			}
+		}
+		function initMemoryKeys() {
+			const panel = document.getElementById('memory-keys-panel');
+			if (!panel) return;
+			panel.addEventListener('toggle', () => { if (panel.open) manageMemoryKeys(); });
+			for (const [id, operation] of [['refresh', undefined], ['generate', 'generate'], ['import', 'import'], ['activate', 'activate']]) {
+				const button = document.getElementById('memory-keys-' + id);
+				if (button) button.addEventListener('click', () => manageMemoryKeys(operation));
+			}
+			const select = document.getElementById('memory-keys-select');
+			if (select) select.addEventListener('change', updateMemoryKeyControls);
+		}
+		initMemoryKeys();
 
 		let portSession = '';
 		async function closePort() {
@@ -1872,12 +2000,18 @@ const frontendHTML = `<!doctype html>
 			statusEl.textContent = 'deleted ' + uid;
 		}
 
-    async function pauseVM(uid, toDisk = false, wakeOnNetwork = false) {
+		async function pauseVM(uid, toDisk = false, wakeOnNetwork = false, noEncryption = false) {
+			const payload = { to_disk: toDisk, wake_on_network: wakeOnNetwork };
+			if (toDisk && noEncryption === true) {
+				if (!window.confirm('Write RAM for ' + uid + ' to disk WITHOUT encryption? Memory may contain credentials. Secret-injected protected VMs reject plaintext writes.')) return;
+				payload.no_encryption = true;
+			}
       statusEl.textContent = 'pausing ' + uid + '...';
       await api('/api/v1/vms/pause?uid=' + encodeURIComponent(uid), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ to_disk: toDisk, wake_on_network: wakeOnNetwork })
+				body: JSON.stringify(payload)
       });
+			clearMemoryEncryptionChoices(uid);
       statusEl.textContent = 'paused ' + uid;
       await refresh();
     }
@@ -1885,29 +2019,46 @@ const frontendHTML = `<!doctype html>
     async function resumeVM(uid) {
       statusEl.textContent = 'resuming ' + uid + '...';
       await api('/api/v1/vms/resume?uid=' + encodeURIComponent(uid), { method: 'POST' });
+	clearMemoryEncryptionChoices(uid);
       statusEl.textContent = 'resumed ' + uid;
       await refresh();
     }
 
-    async function saveVM(uid) {
+	async function saveVM(uid, noEncryption = false) {
       const path = window.prompt('Snapshot path for ' + uid + ':', '/tmp/kube-vm/' + uid + '.snap');
       if (!path) {
         return;
       }
+	const options = { method: 'POST' };
+	if (noEncryption === true) {
+	  if (!window.confirm('Save memory for ' + uid + ' WITHOUT encryption? The checkpoint may contain credentials and has no cryptographic authentication. Secret-injected protected VMs reject plaintext writes.')) return;
+	  options.headers = { 'Content-Type': 'application/json' };
+	  options.body = JSON.stringify({ no_encryption: true });
+	}
 	statusEl.textContent = 'saving CPU, memory, and disks for ' + uid + ' (VM pauses during capture)...';
-      await api('/api/v1/vms/save?uid=' + encodeURIComponent(uid) + '&path=' + encodeURIComponent(path), { method: 'POST' });
+	await api('/api/v1/vms/save?uid=' + encodeURIComponent(uid) + '&path=' + encodeURIComponent(path), options);
+	clearMemoryEncryptionChoices(uid);
 	statusEl.textContent = 'saved ' + uid + ' to ' + path + ' with a sibling storage directory. Move both together; inspect the checkpoint for its directory name.';
       await refresh();
     }
 
-    async function restoreVM(uid) {
+	async function restoreVM(uid, noEncryption = false) {
       const path = window.prompt('Snapshot path for ' + uid + ':', '/tmp/kube-vm/' + uid + '.snap');
       if (!path) {
         return;
       }
-			if (!window.confirm('Replace ' + uid + ' with this checkpoint? The current VM will stop, changes since the checkpoint will not be restored, and consoles must reconnect.')) return;
+			const options = { method: 'POST' };
+			const warning = noEncryption === true
+				? ' Read PLAINTEXT snapshot input only, without cryptographic authentication. Encrypted input is rejected, not decrypted or bypassed. Protected VMs reject plaintext. Future memory writes keep the daemon encryption policy.'
+				: '';
+			if (!window.confirm('Replace ' + uid + ' with this checkpoint? The current VM will stop, changes since the checkpoint will not be restored, and consoles must reconnect.' + warning)) return;
+			if (noEncryption === true) {
+				options.headers = { 'Content-Type': 'application/json' };
+				options.body = JSON.stringify({ no_encryption: true });
+			}
       statusEl.textContent = 'restoring ' + uid + '...';
-      await api('/api/v1/vms/restore?uid=' + encodeURIComponent(uid) + '&path=' + encodeURIComponent(path), { method: 'POST' });
+			await api('/api/v1/vms/restore?uid=' + encodeURIComponent(uid) + '&path=' + encodeURIComponent(path), options);
+			clearMemoryEncryptionChoices(uid);
       statusEl.textContent = 'restored ' + uid + ' from ' + path;
 			if (consoleUID.value.trim() === uid && consoleSessionID) {
 				try { await closeConsole(); } catch (_) {}
@@ -2132,6 +2283,14 @@ const frontendHTML = `<!doctype html>
 		let selectedSidebarVM = null;
 		const expandedVMs = new Set();
 		const networkWakeVMs = new Set();
+		// Temporary action choices only: never saved in browser storage or VM configs.
+		const plaintextMemoryWriteVMs = new Set();
+		const plaintextSnapshotInputVMs = new Set();
+
+		function clearMemoryEncryptionChoices(uid) {
+			plaintextMemoryWriteVMs.delete(uid);
+			plaintextSnapshotInputVMs.delete(uid);
+		}
 
 		function uiElement(tag, className, text) {
 			const element = document.createElement(tag);
@@ -2344,11 +2503,27 @@ const frontendHTML = `<!doctype html>
 			wakeLabel.appendChild(wake);
 			wakeLabel.appendChild(uiElement('span', '', 'Wake on network activity (optional)'));
 			more.appendChild(wakeLabel);
+			function encryptionCheckbox(text, action, choices) {
+				const label = uiElement('label');
+				const input = uiElement('input');
+				input.type = 'checkbox';
+				input.checked = !choices.has(vm.uid);
+				input.disabled = vm.state === 'stopped';
+				input.setAttribute('data-vm', vm.uid);
+				input.setAttribute('data-action', action);
+				input.addEventListener('change', () => input.checked ? choices.delete(vm.uid) : choices.add(vm.uid));
+				label.appendChild(input);
+				label.appendChild(uiElement('span', '', text));
+				more.appendChild(label);
+			}
+			encryptionCheckbox('Encrypt memory writes (Pause to disk / Save snapshot)', 'encrypt-memory-writes', plaintextMemoryWriteVMs);
+			encryptionCheckbox('Encrypted snapshot input (Restore snapshot)', 'encrypted-snapshot-input', plaintextSnapshotInputVMs);
+			more.appendChild(uiElement('p', 'section-note', 'Uncheck only for a confirmed plaintext action. Restore input does not change future writes. Automatic idle spills remain encrypted under the default policy. Secret-injected protected VMs reject plaintext; live VSock/vhost-net checkpoints remain unsupported. Choices reset after a successful memory action or Resume, or VM removal; never stored.'));
 			button(extra, 'Pause', 'pause', () => pauseVM(vm.uid, false, networkWakeVMs.has(vm.uid))).title = 'Stop CPUs and retain RAM in memory';
-			button(extra, 'Pause to disk', 'pause-to-disk', () => pauseVM(vm.uid, true, networkWakeVMs.has(vm.uid))).title = 'Stop CPUs, spill RAM to a private disk file, and release resident pages';
+			button(extra, 'Pause to disk', 'pause-to-disk', () => pauseVM(vm.uid, true, networkWakeVMs.has(vm.uid), plaintextMemoryWriteVMs.has(vm.uid))).title = 'Stop CPUs, spill RAM to a private disk file, and release resident pages';
 			button(extra, 'Resume', 'resume', () => resumeVM(vm.uid)).disabled = vm.state !== 'paused';
-			button(extra, 'Save snapshot', 'save', () => saveVM(vm.uid));
-			button(extra, 'Restore snapshot', 'restore', () => restoreVM(vm.uid));
+			button(extra, 'Save snapshot', 'save', () => saveVM(vm.uid, plaintextMemoryWriteVMs.has(vm.uid)));
+			button(extra, 'Restore snapshot', 'restore', () => restoreVM(vm.uid, plaintextSnapshotInputVMs.has(vm.uid)));
 			button(extra, 'Stop VM', 'stop', () => stopVM(vm.uid), 'danger');
 			if (detail) {
 				button(extra, 'Refresh', 'refresh', () => refresh());
@@ -2376,8 +2551,9 @@ const frontendHTML = `<!doctype html>
 			document.getElementById('console-description').textContent = detail ? 'Terminal for ' + vm.uid + '. Open Console to connect.' : 'Connect to a machine or share a dedicated terminal window. Collapse without disconnecting.';
 			document.getElementById('statistics-heading').textContent = detail ? 'Instance statistics' : 'Statistics explorer';
 			document.getElementById('statistics-description').textContent = detail ? 'CPU, memory, network, storage, and history for ' + vm.uid : 'Server health, VM resources, network traffic, storage I/O, and historical graphs';
-			for (const id of ['launch-panel', 'automation-panel', 'saved-configurations', 'connection-settings', 'port-panel', 'switch-panel', 'cards']) {
-				document.getElementById(id).hidden = detail;
+			for (const id of ['launch-panel', 'automation-panel', 'saved-configurations', 'connection-settings', 'port-panel', 'switch-panel', 'memory-keys-panel', 'cards']) {
+				const panel = document.getElementById(id);
+				if (panel) panel.hidden = detail;
 			}
 			document.getElementById('statistics-vm').closest('.field').hidden = detail;
 			document.getElementById('instance-configuration-panel').hidden = !detail;
@@ -2480,6 +2656,8 @@ const frontendHTML = `<!doctype html>
 			for (const uid of storageSamples.keys()) if (!present.has(uid)) storageSamples.delete(uid);
 			for (const uid of expandedVMs) if (!present.has(uid)) expandedVMs.delete(uid);
 			for (const uid of networkWakeVMs) if (!present.has(uid)) networkWakeVMs.delete(uid);
+			for (const uid of plaintextMemoryWriteVMs) if (!present.has(uid)) plaintextMemoryWriteVMs.delete(uid);
+			for (const uid of plaintextSnapshotInputVMs) if (!present.has(uid)) plaintextSnapshotInputVMs.delete(uid);
 			if (selectedSidebarVM !== null && !present.has(selectedSidebarVM)) {
 				statusEl.textContent = 'Instance ' + selectedSidebarVM + ' is no longer available. Showing all instances.';
 				selectSidebarItem(document.getElementById('instances-nav'));
@@ -3229,6 +3407,15 @@ const frontendHTML = `<!doctype html>
       try {
         const fd = new FormData(ev.target);
 			const runConfig = collectFormConfig();
+			const plaintextInput = document.getElementById('start-no-encryption');
+			const noEncryption = plaintextInput?.checked === true;
+			if (noEncryption) {
+				if (!String(runConfig.snapshot || '').trim()) throw new Error('Plaintext checkpoint input requires a checkpoint path.');
+				if (!window.confirm('Launch from a plaintext checkpoint? The checkpoint state is unencrypted and may contain secrets. Encrypted input will be rejected. Future memory writes remain encrypted by default.')) {
+					statusEl.textContent = 'start canceled';
+					return;
+				}
+			}
 			if (runConfig.nics.some(nic => nic.nat)) {
 				const fixedCmdline = ensureDHCPInCmdline(fd.get('cmdline'), true);
 				fd.set('cmdline', fixedCmdline);
@@ -3241,6 +3428,8 @@ const frontendHTML = `<!doctype html>
         for (const pair of fd.entries()) {
           if (typeof pair[1] === 'string' && pair[1].trim() !== '') payload[pair[0]] = pair[1];
         }
+				delete payload.no_encryption;
+				if (noEncryption) payload.no_encryption = true;
         payload.nics = runConfig.nics.map(({auto_tap, ...nic}) => nic);
         if (runConfig.nics.length) {
           payload.tap = runConfig.tap;
@@ -3260,6 +3449,7 @@ const frontendHTML = `<!doctype html>
 				const provision = await collectProvisionEntries(runConfig);
 				if (provision.length) payload.provision = provision;
         const body = await api('/api/v1/vms/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+				if (plaintextInput) plaintextInput.checked = false;
 				clearProvisionRows();
 				clearSSHAccess();
 			statusEl.textContent = 'started ' + body.uid;

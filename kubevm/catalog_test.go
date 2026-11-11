@@ -61,6 +61,21 @@ func TestCatalogNormalizesLegacySources(t *testing.T) {
 	}
 }
 
+func TestCatalogRejectsOperationScopedPlaintextOptions(t *testing.T) {
+	s := &vmServer{configsPath: filepath.Join(t.TempDir(), "saved-configs.json")}
+	for _, value := range []any{true, false, nil, "true"} {
+		if _, err := s.SaveConfig(map[string]any{
+			"name": "one-shot must not become a template", "source": "template",
+			"payload": map[string]any{"snapshot": "snapshot.snap", "no_encryption": value},
+		}); err == nil {
+			t.Fatalf("saved an operation-scoped no_encryption value: %v", value)
+		}
+	}
+	if _, err := os.Stat(s.configsPath); !os.IsNotExist(err) {
+		t.Fatalf("rejected option created a catalog: %v", err)
+	}
+}
+
 func TestNormalizeCatalogCOWPayload(t *testing.T) {
 	payload := map[string]any{"block": "extra.img", "cow_base": "base.img", "cow_overlay": "overlay.img"}
 	if err := normalizeCOWPayload(payload); err != nil {

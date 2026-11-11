@@ -40,6 +40,8 @@ type Service struct {
 	SetActivityOptions  func(uid string, options control.ActivityOptions) error
 	Save                func(uid, path string) error
 	Restore             func(uid, path string) error
+	SaveWithOptions     func(uid, path string, opts control.SnapshotOptions) error
+	RestoreWithOptions  func(uid, path string, opts control.SnapshotOptions) error
 	CheckVM             func(uid string) error
 	ListVMs             func() any
 	DaemonStats         func() any
@@ -96,6 +98,80 @@ func switchRequested(payload map[string]any) bool {
 	return false
 }
 
+// parsePersistenceRequest bounds bodies and rejects duplicate fields, including
+// collisions between JSON, form and query parameters. Boolean strings are only
+// accepted in form/query input, and only as literal true or false.
+func parsePersistenceRequest(w http.ResponseWriter, r *http.Request, boolKeys ...string) (map[string]any, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	payload := make(map[string]any)
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		decoder := json.NewDecoder(r.Body)
+		if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+			return nil, errors.New("expected a JSON object")
+		}
+		for decoder.More() {
+			token, err := decoder.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := token.(string)
+			if !ok {
+				return nil, errors.New("expected a JSON field name")
+			}
+			if _, present := payload[key]; present {
+				return nil, fmt.Errorf("%s must be specified once", key)
+			}
+			var value any
+			if err := decoder.Decode(&value); err != nil {
+				return nil, err
+			}
+			payload[key] = value
+		}
+		if _, err := decoder.Token(); err != nil {
+			return nil, err
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			return nil, errors.New("expected exactly one JSON object")
+		}
+	}
+	if err := r.ParseForm(); err != nil {
+		return nil, err
+	}
+	// ParseForm does not consume bodies with an unrecognized content type.
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		return nil, err
+	}
+	for _, key := range append([]string{"uid", "path"}, boolKeys...) {
+		if values, present := r.Form[key]; present {
+			if _, inJSON := payload[key]; inJSON || len(values) != 1 {
+				return nil, fmt.Errorf("%s must be specified once", key)
+			}
+			if key == "uid" || key == "path" {
+				payload[key] = values[0]
+			} else {
+				switch values[0] {
+				case "true":
+					payload[key] = true
+				case "false":
+					payload[key] = false
+				default:
+					return nil, fmt.Errorf("%s must be true or false", key)
+				}
+			}
+		}
+	}
+	for _, key := range []string{"uid", "path"} {
+		if value, present := payload[key]; present {
+			text, ok := value.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s must be a string", key)
+			}
+			payload[key] = strings.TrimSpace(text)
+		}
+	}
+	return payload, nil
+}
+
 func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	mux := http.NewServeMux()
 	ports := newPortSessions(svc.GuestIP)
@@ -141,6 +217,7 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	}
 
 	mux.HandleFunc("/api/v1/vms/port", api(ports.manage))
+	registerMemoryKeys(mux, token, api)
 	registerAutomations(mux, svc.Automations, token, api)
 	mux.HandleFunc("/api/v1/switch/ports", api(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -475,55 +552,22 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
-		payload := make(map[string]any)
-		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-			decoder := json.NewDecoder(r.Body)
-			if err := decoder.Decode(&payload); err != nil || payload == nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid pause JSON"})
-				return
-			}
-			if err := decoder.Decode(new(any)); err != io.EOF {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid pause JSON"})
-				return
-			}
-		}
-		if err := r.ParseForm(); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid pause form or query"})
+		payload, err := parsePersistenceRequest(w, r, "to_disk", "wake_on_network", "no_encryption")
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
-		}
-		for _, key := range []string{"to_disk", "wake_on_network"} {
-			if values, present := r.Form[key]; present {
-				_, inJSON := payload[key]
-				if len(values) != 1 || inJSON {
-					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": key + " must be specified once"})
-					return
-				}
-				switch values[0] {
-				case "true":
-					payload[key] = true
-				case "false":
-					payload[key] = false
-				default:
-					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": key + " must be true or false"})
-					return
-				}
-			}
 		}
 		options, err := control.ParsePauseOptions(payload)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		uid := strings.TrimSpace(r.URL.Query().Get("uid"))
-		if uid == "" {
-			uid = strings.TrimSpace(r.FormValue("uid"))
-		}
+		uid, _ := payload["uid"].(string)
 		if uid == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "uid is required"})
 			return
 		}
-		if svc.PauseWithOptions == nil && (svc.Pause == nil || options.ToDisk || options.WakeOnNetwork) {
+		if svc.PauseWithOptions == nil && (svc.Pause == nil || options.ToDisk || options.WakeOnNetwork || options.NoEncryption) {
 			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "pause not implemented"})
 			return
 		}
@@ -564,67 +608,52 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": uid})
 	}))
 
-	mux.HandleFunc("/api/v1/vms/save", api(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
-			return
+	for _, action := range []string{"save", "restore"} {
+		legacy, withOptions := svc.Save, svc.SaveWithOptions
+		if action == "restore" {
+			legacy, withOptions = svc.Restore, svc.RestoreWithOptions
 		}
-		uid := strings.TrimSpace(r.URL.Query().Get("uid"))
-		path := strings.TrimSpace(r.URL.Query().Get("path"))
-		if uid == "" || path == "" {
-			_ = r.ParseForm()
-			uid = strings.TrimSpace(r.FormValue("uid"))
-			path = strings.TrimSpace(r.FormValue("path"))
-		}
-		if uid == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "uid is required"})
-			return
-		}
-		if path == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "path is required"})
-			return
-		}
-		if svc.Save == nil {
-			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "save not implemented"})
-			return
-		}
-		if err := svc.Save(uid, path); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": uid, "path": path})
-	}))
-
-	mux.HandleFunc("/api/v1/vms/restore", api(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
-			return
-		}
-		uid := strings.TrimSpace(r.URL.Query().Get("uid"))
-		path := strings.TrimSpace(r.URL.Query().Get("path"))
-		if uid == "" || path == "" {
-			_ = r.ParseForm()
-			uid = strings.TrimSpace(r.FormValue("uid"))
-			path = strings.TrimSpace(r.FormValue("path"))
-		}
-		if uid == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "uid is required"})
-			return
-		}
-		if path == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "path is required"})
-			return
-		}
-		if svc.Restore == nil {
-			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "restore not implemented"})
-			return
-		}
-		if err := svc.Restore(uid, path); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": uid, "path": path})
-	}))
+		mux.HandleFunc("/api/v1/vms/"+action, api(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+				return
+			}
+			payload, err := parsePersistenceRequest(w, r, "no_encryption")
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			uid, _ := payload["uid"].(string)
+			path, _ := payload["path"].(string)
+			if uid == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "uid is required"})
+				return
+			}
+			if path == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "path is required"})
+				return
+			}
+			options, err := control.ParseSnapshotOptions(payload)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			if withOptions == nil && (legacy == nil || options.NoEncryption) {
+				writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": action + " options not implemented"})
+				return
+			}
+			if withOptions != nil {
+				err = withOptions(uid, path, options)
+			} else {
+				err = legacy(uid, path)
+			}
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": uid, "path": path})
+		}))
+	}
 
 	mux.HandleFunc("/api/v1/stats", api(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

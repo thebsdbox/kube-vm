@@ -37,6 +37,32 @@ func TestParseStartRequestSSHAccess(t *testing.T) {
 	}
 }
 
+func TestParseStartRequestPlaintextSnapshotOption(t *testing.T) {
+	for _, contentType := range []string{"application/json", "application/x-www-form-urlencoded"} {
+		for _, value := range []string{"true", "false", "on", "1", "null", "\"true\""} {
+			body := `{"snapshot":"snapshot.snap","no_encryption":` + value + `}`
+			if contentType != "application/json" {
+				body = url.Values{"snapshot": {"snapshot.snap"}, "no_encryption": {value}}.Encode()
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/vms/start", strings.NewReader(body))
+			r.Header.Set("Content-Type", contentType)
+			_, payload, err := parseStartRequest(r)
+			if value == "true" || value == "false" {
+				if err != nil || payload["no_encryption"] != (value == "true") {
+					t.Fatalf("%s value=%s not parsed as boolean: %v", contentType, value, err)
+				}
+			} else if err == nil {
+				t.Fatalf("%s accepted invalid no_encryption=%s", contentType, value)
+			}
+		}
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/vms/start?no_encryption=false", strings.NewReader("snapshot=snapshot.snap&no_encryption=true"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if _, _, err := parseStartRequest(r); err == nil {
+		t.Fatal("duplicate plaintext authorization was accepted")
+	}
+}
+
 func TestParseStartRequestRejectsInvalidSSHAccess(t *testing.T) {
 	for _, access := range []string{
 		`null`, `{}`, `[]`, `true`, `1`, `"root"`, `{"user":true}`, `{"user":12}`,
