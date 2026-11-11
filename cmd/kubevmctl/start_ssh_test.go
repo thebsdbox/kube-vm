@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -158,9 +159,33 @@ func TestSSHUsesProvisionedVMIdentity(t *testing.T) {
 	}
 }
 
-func TestTemplateRejectsSSHAccess(t *testing.T) {
-	if _, err := saveTemplate(filepath.Join(t.TempDir(), "daemon.sock"), "template",
-		map[string]any{"ssh_access": map[string]any{"user": "guest"}}); err == nil {
-		t.Fatal("one-shot SSH access saved in template")
+func TestTemplatePreservesSSHAccess(t *testing.T) {
+	socket := startCatalogDaemon(t)
+	access := map[string]any{"user": "guest", "home": "/home/guest"}
+	if _, err := saveTemplate(socket, "SSH guest",
+		map[string]any{"base_disk": "ubuntu.ext4", "ssh_access": access}); err != nil {
+		t.Fatal(err)
+	}
+	templates, err := listTemplates(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range templates {
+		if item["name"] == "SSH guest" {
+			if !reflect.DeepEqual(item["payload"].(map[string]any)["ssh_access"], access) {
+				t.Fatal("saved template lost SSH access settings")
+			}
+			return
+		}
+	}
+	t.Fatal("saved template not found")
+}
+
+func TestTemplateRejectsInvalidSSHAccess(t *testing.T) {
+	for _, access := range []any{nil, true, map[string]any{}, map[string]any{"user": "guest", "private_key": "secret"}} {
+		if _, err := saveTemplate(filepath.Join(t.TempDir(), "daemon.sock"), "template",
+			map[string]any{"ssh_access": access}); err == nil || !strings.Contains(err.Error(), "ssh_access") {
+			t.Fatalf("invalid SSH access was not rejected: %v", err)
+		}
 	}
 }

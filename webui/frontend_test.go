@@ -92,7 +92,13 @@ class FormData {
 	get(key) { return this.values[key]; }
 	set(key, value) { this.values[key] = value; }
 }
-const collectFormConfig = () => normalizeConfigPayload(config);
+const collectFormConfig = () => {
+	const cfg = normalizeConfigPayload(config);
+	delete cfg.ssh_access;
+	const access = collectSSHAccess(cfg);
+	if (access) cfg.ssh_access = access;
+	return cfg;
+};
 let skipRememberRecentOnce = false, failAPI = false, failRemember = false, failRefresh = false;
 let consoleOpened = false;
 const requests = [], remembered = [], stored = new Map();
@@ -264,22 +270,29 @@ const sshHome = document.getElementById('ssh-access-home');
 	assert.equal(sshUser.value, ''); assert.equal(sshHome.value, '');
 	assert.equal(container.children.length, 0);
 	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
-	assert.equal(remembered.some(cfg => 'ssh_access' in cfg), false);
+	assert.deepEqual(remembered.at(-1).ssh_access, combined.ssh_access);
 	const oneShot = {...config, ssh_access: combined.ssh_access, provision: entries};
-	assert.equal('ssh_access' in normalizeConfigPayload(oneShot), false);
+	assert.deepEqual(normalizeConfigPayload(oneShot).ssh_access, combined.ssh_access);
+	assert.deepEqual(normalizeConfigPayload({...oneShot, ssh_access: {...combined.ssh_access, private_key: 'secret'}}).ssh_access, combined.ssh_access);
 	saveRecentConfigs([{payload: oneShot}]);
-	assert.equal(stored.get('recent').includes('ssh_access'), false);
+	assert.deepEqual(JSON.parse(stored.get('recent'))[0].payload.ssh_access, combined.ssh_access);
 	await saveConfigToServer(oneShot, 'safe', '');
-	assert.equal(requests.at(-1).options.body.includes('ssh_access'), false);
+	const savedPayload = JSON.parse(requests.at(-1).options.body).payload;
+	assert.deepEqual(savedPayload.ssh_access, combined.ssh_access);
 	sshEnabled.checked = true; sshUser.value = 'root'; sshHome.value = '/root'; fileRow();
-	applyFormConfig(oneShot);
+	applyFormConfig(savedPayload);
+	assert.equal(sshEnabled.checked, true);
+	assert.equal(sshUser.value, 'guest'); assert.equal(sshHome.value, '/home/guest');
+	assert.equal(container.children.length, 0);
+	await submit();
+	const savedStart = JSON.parse(requests.at(-1).options.body);
+	assert.deepEqual(savedStart.ssh_access, combined.ssh_access);
+	assert.equal('provision' in savedStart, false);
+	applyFormConfig(config);
 	assert.equal(sshEnabled.checked, false);
 	assert.equal(sshUser.value, ''); assert.equal(sshHome.value, '');
-	assert.equal(container.children.length, 0);
-	await submit(); // Starting the applied saved configuration does not opt in.
-	const savedStart = JSON.parse(requests.at(-1).options.body);
-	assert.equal('ssh_access' in savedStart, false);
-	assert.equal('provision' in savedStart, false);
+	await submit();
+	assert.equal('ssh_access' in JSON.parse(requests.at(-1).options.body), false);
 	startConnectEl.checked = true; failRemember = true; failRefresh = true;
 	await submit();
 	assert.equal(consoleOpened, true);
@@ -325,7 +338,7 @@ const window = {}, configRowsEl = new Element(), configStatusEl = {}, configName
 const stored = new Map(), recentConfigKey = 'recent';
 const localStorage = {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)};
 const safeParseJSON = (text, fallback) => { try { return JSON.parse(text); } catch { return fallback; } };
-const normalizeConfigPayload = cfg => { const {provision, ssh_access, ...payload} = cfg; return payload; };
+const normalizeConfigPayload = cfg => { const {provision, ...payload} = cfg; return payload; };
 const configSummary = cfg => cfg.kernel || '';
 const collectFormConfig = () => ({kernel: 'edited'});
 function applyFormConfig() {}
@@ -419,7 +432,7 @@ const legacy = [
 	await rememberRecentConfig({kernel: 'run', provision: ['secret'], ssh_access: {user: 'root'}}, 'vm-id');
 	assert.equal(post().source, 'recent'); assert.equal(post().name, 'run:vm-id');
 	assert.equal('import_only' in post(), false);
-	assert.deepEqual(post().payload, {kernel: 'run'});
+	assert.deepEqual(post().payload, {kernel: 'run', ssh_access: {user: 'root'}});
 	assert.equal(stored.get(recentConfigKey), '[]');
 	assert.ok(rowFor('run:vm-id'));
 	await click('run:vm-id', 'Delete');
@@ -514,7 +527,11 @@ function addNICRow(nic) { nicRowsEl.children.push({querySelector: selector => {
 }}); }
 const fields = new Map([['vsock', {value: ''}], ['vsock-cid', {value: ''}], ['activity_timeout', {value: '0'}], ['activity_disk_timeout', {value: '0'}], ['wake_on_network', {value: 'true'}]]);
 const startFormEl = {elements: {namedItem: key => fields.get(key)}};
-const document = {getElementById: () => ({checked: false, value: ''})};
+const elements = new Map();
+const document = {getElementById: id => {
+	if (!elements.has(id)) elements.set(id, {checked: false, value: ''});
+	return elements.get(id);
+}};
 function revealPanel() {}
 function clearProvisionRows() {}
 function clearSSHAccess() {}
@@ -586,6 +603,31 @@ assert.equal(collectFormConfig().vsock, '');
 assert.equal(collectFormConfig().activity_timeout, '0');
 assert.equal(collectFormConfig().activity_disk_timeout, '0');
 assert.equal(collectFormConfig().wake_on_network, true);
+fields.set('base_disk', {value: '/ubuntu.ext4'});
+const sshEnabled = document.getElementById('ssh-access-enabled');
+const sshUser = document.getElementById('ssh-access-user');
+const sshHome = document.getElementById('ssh-access-home');
+sshUser.value = ' ubuntu '; sshHome.value = ' /home/ubuntu ';
+assert.equal('ssh_access' in collectFormConfig(), false);
+sshEnabled.checked = true;
+cfg = collectFormConfig();
+assert.deepEqual(cfg.ssh_access, {user: 'ubuntu', home: '/home/ubuntu'});
+const sshSaved = JSON.parse(JSON.stringify(normalizeConfigPayload(cfg)));
+clearSSHAccess();
+assert.equal('ssh_access' in collectFormConfig(), false);
+applyFormConfig(sshSaved);
+assert.equal(sshEnabled.checked, true);
+assert.deepEqual(collectFormConfig(), cfg);
+sshEnabled.checked = false;
+assert.equal('ssh_access' in collectFormConfig(), false); // Saving an opt-out removes the setting.
+applyFormConfig({base_disk: '/ubuntu.ext4', ssh_access: {home: '/home/ubuntu'}});
+assert.deepEqual(collectFormConfig().ssh_access, {home: '/home/ubuntu'});
+applyFormConfig({base_disk: '/ubuntu.ext4', ssh_access: {user: 'ubuntu'}});
+assert.deepEqual(collectFormConfig().ssh_access, {user: 'ubuntu'});
+applyFormConfig({base_disk: '/ubuntu.ext4'});
+assert.equal(sshEnabled.checked, false);
+assert.equal(sshUser.value, ''); assert.equal(sshHome.value, '');
+assert.equal('ssh_access' in collectFormConfig(), false);
 `
 	cmd := exec.Command(node, "-")
 	cmd.Stdin = strings.NewReader(script)
