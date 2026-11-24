@@ -40,6 +40,7 @@ func main() {
 	flag.IntVar(&opts.MemSize, "mem", opts.MemSize, "set the VM's memory size in MiB")
 	registerMemoryFlags(flag.CommandLine, &opts)
 	flag.IntVar(&opts.NumCPU, "cpu", opts.NumCPU, "set the number of VCPUs")
+	flag.BoolVar(&opts.NestedVirtualization, "nested-virtualization", false, "expose host-supported VMX/SVM to the guest (checkpoints unsupported)")
 	flag.StringVar(&opts.FirmwarePath, "firmware", opts.FirmwarePath, "boot guest from firmware image (BIOS/UEFI blob)")
 	flag.StringVar(&opts.KernelPath, "kernel", opts.KernelPath, "load bzImage from file or URL")
 	flag.StringVar(&opts.InitrdPath, "initrd", opts.InitrdPath, "load initial ramdisk from file or URL")

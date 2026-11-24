@@ -3,15 +3,18 @@
 package arch
 
 import (
+	"fmt"
 	"os"
+	"slices"
 	"unsafe"
 
 	"kube-vm/kvm"
 )
 
 type Arch struct {
-	supportedCPUID []kvm.CPUIDEntry2
-	numCPU         int
+	supportedCPUID       []kvm.CPUIDEntry2
+	numCPU               int
+	nestedVirtualization bool
 }
 
 const (
@@ -19,18 +22,71 @@ const (
 	AfterMMIOHoleAddr = 0x100000000
 )
 
-func New(kfd *os.File) (*Arch, error) {
+func New(kfd *os.File, nestedVirtualization bool) (*Arch, error) {
 	supp, err := kvm.GetSupportedCPUID(kfd)
 	if err != nil {
 		return nil, err
 	}
+	if nestedVirtualization {
+		if _, err := nestedVirtualizationFeature(supp); err != nil {
+			return nil, err
+		}
+	}
 
 	a := Arch{
-		supportedCPUID: supp,
-		numCPU:         1,
+		supportedCPUID:       supp,
+		numCPU:               1,
+		nestedVirtualization: nestedVirtualization,
 	}
 
 	return &a, nil
+}
+
+func nestedVirtualizationFeature(cpuid []kvm.CPUIDEntry2) (uint32, error) {
+	var vmx, svm bool
+	for _, entry := range cpuid {
+		switch entry.Function {
+		case 1:
+			vmx = vmx || entry.ECX&(1<<5) != 0
+		case 0x80000001:
+			svm = svm || entry.ECX&(1<<2) != 0
+		}
+	}
+	switch {
+	case vmx && svm:
+		return 0, fmt.Errorf("host KVM reports both VMX and SVM; nested virtualization requires one consistent CPU vendor")
+	case vmx:
+		return 1 << 5, nil
+	case svm:
+		return 1 << 2, nil
+	default:
+		return 0, fmt.Errorf("host KVM does not expose nested VMX or SVM; enable nested virtualization in host KVM")
+	}
+}
+
+func configureNestedCPUID(cpuid []kvm.CPUIDEntry2, enabled bool) ([]kvm.CPUIDEntry2, error) {
+	feature := uint32(0)
+	if enabled {
+		var err error
+		feature, err = nestedVirtualizationFeature(cpuid)
+		if err != nil {
+			return nil, err
+		}
+	}
+	configured := slices.Clone(cpuid)
+	for i := range configured {
+		switch configured[i].Function {
+		case 1:
+			if feature != 1<<5 {
+				configured[i].ECX &^= 1 << 5
+			}
+		case 0x80000001:
+			if feature != 1<<2 {
+				configured[i].ECX &^= 1 << 2
+			}
+		}
+	}
+	return configured, nil
 }
 
 func (a *Arch) SetNumCPU(n int) {
@@ -85,14 +141,15 @@ func (*Arch) SetupMemory(mem []byte) ([]kvm.UserspaceMemoryRegion, error) {
 
 // SetupVCPU sets the VCPU's cpuid to the default cpuid supported by KVM.
 func (a *Arch) SetupVCPU(slot int, vcpu *kvm.VCPU, state *kvm.VCPUState) error {
-	var cpuid []kvm.CPUIDEntry2
+	cpuid, err := configureNestedCPUID(a.supportedCPUID, a.nestedVirtualization)
+	if err != nil {
+		return err
+	}
 	// FIX: these came from kvmtool, i don't fully understand them yet
 	// FIX: what do other kvm clients do?
-	for _, e := range a.supportedCPUID {
+	for _, e := range cpuid {
 		switch e.Function {
 		case 1:
-			// Nested virtualization state is not part of portable checkpoints.
-			e.ECX &^= 1 << 5 // VMX
 			// Update only the initial APIC ID field (EBX[31:24]).
 			e.EBX &^= uint32(0xff << 24)
 			e.EBX |= uint32(slot&0xff) << 24
@@ -118,9 +175,6 @@ func (a *Arch) SetupVCPU(slot int, vcpu *kvm.VCPU, state *kvm.VCPUState) error {
 		// AMD extended topology leaf: EAX is the extended APIC ID.
 		case 0x8000001e:
 			e.EAX = uint32(slot)
-
-		case 0x80000001:
-			e.ECX &^= 1 << 2 // SVM
 
 		case 0x0d:
 			// KVM exports the standard user XSAVE layout. Do not advertise

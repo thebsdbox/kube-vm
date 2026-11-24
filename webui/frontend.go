@@ -439,6 +439,7 @@ const frontendHTML = `<!doctype html>
 						<div class="field"><label for="start-memory-balancing">Automatic memory balancing (opt in)</label><input id="start-memory-balancing" name="memory_balancing" type="checkbox" style="width:auto;" /><small class="section-note">Requires the guest virtio_balloon driver. Redistributes spare RAM asynchronously; overcommit is not guaranteed.</small></div>
 						<div class="field"><label for="start-memory-min">Minimum memory (MiB)</label><input id="start-memory-min" name="memory_min" type="number" min="1" step="1" placeholder="Half of configured memory" /><small class="section-note">Only with balancing enabled; a positive floor no greater than configured memory. Blank selects half.</small></div>
 						<div class="field"><label for="start-cpu">Virtual CPUs</label><input id="start-cpu" name="cpu" type="number" min="1" value="1" /></div>
+						<div class="field"><label for="start-nested-virtualization">Nested virtualization (opt in)</label><input id="start-nested-virtualization" name="nested_virtualization" type="checkbox" style="width:auto;" /><small class="section-note">Expose host-supported VMX/SVM to the guest. Requires nested virtualization enabled in host KVM; checkpoints are unsupported.</small></div>
 						<div class="field"><label for="start-activity-timeout">Activity timeout</label><input id="start-activity-timeout" name="activity_timeout" value="0" placeholder="5m" /><small class="section-note">Pause after this idle duration (e.g. 5m). 0 disables. Idle means below 1% host CPU and no NIC traffic.</small></div>
 						<div class="field"><label for="start-activity-disk-timeout">RAM-to-disk timeout</label><input id="start-activity-disk-timeout" name="activity_disk_timeout" value="0" placeholder="15m" /><small class="section-note">Total idle duration before releasing RAM; must exceed Activity timeout. 0 disables. Requires disk-backed TMPDIR.</small></div>
 						<div class="field"><label for="start-activity-wake">Automatic network wake</label><select id="start-activity-wake" name="wake_on_network"><option value="true">Enabled (incoming NIC traffic)</option><option value="false">Disabled (manual Resume)</option></select></div>
@@ -918,6 +919,7 @@ const frontendHTML = `<!doctype html>
 				uid: String(cfg.uid || '').trim(),
 				mem: String(cfg.mem || '').trim(),
 				memory_balancing: cfg.memory_balancing === true,
+				nested_virtualization: cfg.nested_virtualization === true,
 				...(cfg.memory_min !== undefined && cfg.memory_min !== '' ? {memory_min: Number(cfg.memory_min)} : {}),
 				cpu: String(cfg.cpu || '').trim(),
 				activity_timeout: String(cfg.activity_timeout || '0').trim(),
@@ -1120,6 +1122,10 @@ const frontendHTML = `<!doctype html>
 		function collectFormConfig() {
 			const fd = new FormData(startFormEl);
 			const memoryBalancing = startFormEl.elements.namedItem('memory_balancing')?.checked === true;
+			const nestedVirtualization = startFormEl.elements.namedItem('nested_virtualization')?.checked === true;
+			if (nestedVirtualization && String(fd.get('snapshot') || '').trim()) {
+				throw new Error('Nested virtualization cannot be combined with checkpoint restore.');
+			}
 			const memoryMin = String(fd.get('memory_min') || '').trim();
 			if (memoryMin && (!memoryBalancing || !Number.isInteger(Number(memoryMin)) || Number(memoryMin) <= 0 || Number(memoryMin) > Number(fd.get('mem')))) {
 				throw new Error('Minimum memory requires balancing and must be positive and no greater than configured memory.');
@@ -1167,6 +1173,7 @@ const frontendHTML = `<!doctype html>
 				uid: fd.get('uid'),
 				mem: fd.get('mem'),
 				memory_balancing: memoryBalancing,
+				nested_virtualization: nestedVirtualization,
 				...(memoryMin ? {memory_min: Number(memoryMin)} : {}),
 				cpu: fd.get('cpu'),
 				activity_timeout: fd.get('activity_timeout'),
@@ -1209,6 +1216,8 @@ const frontendHTML = `<!doctype html>
 			const balancingInput = startFormEl.elements.namedItem('memory_balancing');
 			const minimumInput = startFormEl.elements.namedItem('memory_min');
 			if (balancingInput) balancingInput.checked = cfg.memory_balancing === true;
+			const nestedVirtualizationInput = startFormEl.elements.namedItem('nested_virtualization');
+			if (nestedVirtualizationInput) nestedVirtualizationInput.checked = cfg.nested_virtualization === true;
 			if (minimumInput) minimumInput.value = cfg.memory_min === undefined ? '' : String(cfg.memory_min);
 			const autoCOWInput = startFormEl.elements.namedItem('auto_cow');
 			if (autoCOWInput) autoCOWInput.checked = cfg.auto_cow === true;
@@ -1248,12 +1257,13 @@ const frontendHTML = `<!doctype html>
 			const serialMode = cfg.serial_console ? ', ttyS0' : '';
 			const blockIO = cfg.io_uring_block ? ', io_uring depth ' + (cfg.io_uring_queue_depth || 32) : '';
 			const automaticCOW = cfg.auto_cow ? ', automatic CoW' : '';
+			const nestedVirtualization = cfg.nested_virtualization ? ', nested virtualization' : '';
 			const balancing = cfg.memory_balancing ? ', balanced (min ' + (cfg.memory_min === undefined ? 'half' : cfg.memory_min + ' MiB') + ')' : '';
 			const vsock = cfg.vsock ? ', vsock port ' + cfg.vsock : '';
 			const storage = cfg.cow_base && (cfg.cow_overlay || cfg.auto_cow)
 				? ', cow ' + cfg.cow_base + ' -> ' + (cfg.cow_overlay || 'automatic per-VM overlay')
 				: (cfg.block ? ', block ' + String(cfg.block).split(/\n|,/).filter(Boolean).length : '');
-			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + automaticCOW + serialMode + blockIO + vsock + balancing;
+			return 'mem ' + (cfg.mem || 'n/a') + ' MiB, cpu ' + (cfg.cpu || 'n/a') + ', ' + network + ', kernel ' + (cfg.kernel || 'n/a') + baseDisk + storage + automaticCOW + serialMode + blockIO + vsock + balancing + nestedVirtualization;
 		}
 
 		function newConfigID() {
@@ -3440,6 +3450,7 @@ const frontendHTML = `<!doctype html>
 				payload.io_uring_block = runConfig.io_uring_block;
 				payload.auto_cow = runConfig.auto_cow;
 				payload.memory_balancing = runConfig.memory_balancing;
+				payload.nested_virtualization = runConfig.nested_virtualization;
 				if (runConfig.memory_min !== undefined) payload.memory_min = runConfig.memory_min;
 				payload.io_uring_queue_depth = runConfig.io_uring_queue_depth;
 				payload.activity_timeout = runConfig.activity_timeout;

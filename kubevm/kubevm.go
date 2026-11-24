@@ -40,42 +40,43 @@ import (
 )
 
 type Options struct {
-	MemSize           int
-	MemoryBalancing   bool
-	MemoryMinMiB      int
-	NumCPU            int
-	FirmwarePath      string
-	KernelPath        string
-	InitrdPath        string
-	ISOPath           string
-	IOUring           bool
-	IOUringQueueDepth int
-	Cmdline           string
-	SerialConsole     bool
-	TapName           string
-	MAC               string
-	NATMode           bool
-	VhostNet          bool
-	VSOCKCID          uint64
-	VSOCKPort         uint32
-	VSOCKForwards     []string
-	SocketPath        string
-	WebHost           string
-	WebPort           int
-	WebToken          string
-	ServerMode        bool
-	BlockSpecs        []string
-	SnapshotPath      string
-	BuilderSocket     string
-	SwitchSocket      string
-	TLSCert           string
-	TLSKey            string
-	VMDir             string
-	ImageDir          string
-	LegacyImageDir    string
-	SnapshotDir       string
-	MemoryKeyDir      string
-	NoEncryption      bool // plaintext snapshot input for standalone restore only
+	MemSize              int
+	MemoryBalancing      bool
+	MemoryMinMiB         int
+	NestedVirtualization bool
+	NumCPU               int
+	FirmwarePath         string
+	KernelPath           string
+	InitrdPath           string
+	ISOPath              string
+	IOUring              bool
+	IOUringQueueDepth    int
+	Cmdline              string
+	SerialConsole        bool
+	TapName              string
+	MAC                  string
+	NATMode              bool
+	VhostNet             bool
+	VSOCKCID             uint64
+	VSOCKPort            uint32
+	VSOCKForwards        []string
+	SocketPath           string
+	WebHost              string
+	WebPort              int
+	WebToken             string
+	ServerMode           bool
+	BlockSpecs           []string
+	SnapshotPath         string
+	BuilderSocket        string
+	SwitchSocket         string
+	TLSCert              string
+	TLSKey               string
+	VMDir                string
+	ImageDir             string
+	LegacyImageDir       string
+	SnapshotDir          string
+	MemoryKeyDir         string
+	NoEncryption         bool // plaintext snapshot input for standalone restore only
 }
 
 func DefaultOptions() Options {
@@ -177,23 +178,24 @@ func Run(ctx context.Context, opts Options) error {
 		startedAt:    time.Now(),
 	}
 	server.defaultStart = map[string]any{
-		"mem":                  opts.MemSize,
-		"memory_balancing":     opts.MemoryBalancing,
-		"cpu":                  opts.NumCPU,
-		"firmware":             opts.FirmwarePath,
-		"kernel":               opts.KernelPath,
-		"initrd":               opts.InitrdPath,
-		"iso":                  opts.ISOPath,
-		"cmdline":              opts.Cmdline,
-		"serial_console":       opts.SerialConsole,
-		"tap":                  opts.TapName,
-		"mac":                  opts.MAC,
-		"nat":                  opts.NATMode,
-		"vhost":                opts.VhostNet,
-		"io_uring_block":       opts.IOUring,
-		"io_uring_queue_depth": opts.IOUringQueueDepth,
-		"vsock":                opts.VSOCKPort,
-		"vsock-cid":            opts.VSOCKCID,
+		"mem":                   opts.MemSize,
+		"memory_balancing":      opts.MemoryBalancing,
+		"nested_virtualization": opts.NestedVirtualization,
+		"cpu":                   opts.NumCPU,
+		"firmware":              opts.FirmwarePath,
+		"kernel":                opts.KernelPath,
+		"initrd":                opts.InitrdPath,
+		"iso":                   opts.ISOPath,
+		"cmdline":               opts.Cmdline,
+		"serial_console":        opts.SerialConsole,
+		"tap":                   opts.TapName,
+		"mac":                   opts.MAC,
+		"nat":                   opts.NATMode,
+		"vhost":                 opts.VhostNet,
+		"io_uring_block":        opts.IOUring,
+		"io_uring_queue_depth":  opts.IOUringQueueDepth,
+		"vsock":                 opts.VSOCKPort,
+		"vsock-cid":             opts.VSOCKCID,
 	}
 	if opts.MemoryMinMiB != 0 {
 		server.defaultStart["memory_min"] = opts.MemoryMinMiB
@@ -289,32 +291,33 @@ func Run(ctx context.Context, opts Options) error {
 
 func runLocalVM(ctx context.Context, opts Options) error {
 	cfg, netCfg, err := vmconfig.Build(vmconfig.Options{
-		UID:               "local",
-		SnapshotPath:      opts.SnapshotPath,
-		NoEncryption:      opts.NoEncryption,
-		FirmwarePath:      opts.FirmwarePath,
-		KernelPath:        opts.KernelPath,
-		InitrdPath:        opts.InitrdPath,
-		BlockSpecs:        append([]string(nil), opts.BlockSpecs...),
-		ISOPath:           opts.ISOPath,
-		IOUring:           opts.IOUring,
-		IOUringQueueDepth: opts.IOUringQueueDepth,
-		Cmdline:           opts.Cmdline,
-		SerialConsole:     opts.SerialConsole,
-		MemMiB:            opts.MemSize,
-		MemoryBalancing:   opts.MemoryBalancing,
-		MemoryMinMiB:      opts.MemoryMinMiB,
-		NumCPU:            opts.NumCPU,
-		TapName:           opts.TapName,
-		MAC:               opts.MAC,
-		NATMode:           opts.NATMode,
-		VhostNet:          opts.VhostNet,
-		VSOCKCID:          opts.VSOCKCID,
-		VSOCKPort:         opts.VSOCKPort,
-		VSOCKForwards:     opts.VSOCKForwards,
-		VSOCKSocket:       vmconfig.VSockSocketPath(opts.SocketPath, "standalone"),
-		ConsoleIn:         os.Stdin,
-		ConsoleOut:        os.Stdout,
+		UID:                  "local",
+		SnapshotPath:         opts.SnapshotPath,
+		NoEncryption:         opts.NoEncryption,
+		FirmwarePath:         opts.FirmwarePath,
+		KernelPath:           opts.KernelPath,
+		InitrdPath:           opts.InitrdPath,
+		BlockSpecs:           append([]string(nil), opts.BlockSpecs...),
+		ISOPath:              opts.ISOPath,
+		IOUring:              opts.IOUring,
+		IOUringQueueDepth:    opts.IOUringQueueDepth,
+		Cmdline:              opts.Cmdline,
+		SerialConsole:        opts.SerialConsole,
+		MemMiB:               opts.MemSize,
+		MemoryBalancing:      opts.MemoryBalancing,
+		MemoryMinMiB:         opts.MemoryMinMiB,
+		NestedVirtualization: opts.NestedVirtualization,
+		NumCPU:               opts.NumCPU,
+		TapName:              opts.TapName,
+		MAC:                  opts.MAC,
+		NATMode:              opts.NATMode,
+		VhostNet:             opts.VhostNet,
+		VSOCKCID:             opts.VSOCKCID,
+		VSOCKPort:            opts.VSOCKPort,
+		VSOCKForwards:        opts.VSOCKForwards,
+		VSOCKSocket:          vmconfig.VSockSocketPath(opts.SocketPath, "standalone"),
+		ConsoleIn:            os.Stdin,
+		ConsoleOut:           os.Stdout,
 	})
 	if err != nil {
 		return err
@@ -549,6 +552,10 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	nestedVirtualization, err := control.ParseNestedVirtualization(payload)
+	if err != nil {
+		return "", err
+	}
 	activityOptions, err := control.ParseActivityOptions(payload)
 	if err != nil {
 		return "", err
@@ -728,33 +735,34 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	payload["uid"] = uid
 	logVM(uid, "start", "building VM configuration")
 	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
-		UID:               uid,
-		SnapshotPath:      asString(payload, "snapshot", ""),
-		NoEncryption:      snapshotOptions.NoEncryption,
-		FirmwarePath:      asString(payload, "firmware", ""),
-		KernelPath:        asString(payload, "kernel", "bzImage"),
-		InitrdPath:        asString(payload, "initrd", ""),
-		BlockSpecs:        asStringSlice(payload, "block"),
-		ISOPath:           asString(payload, "iso", ""),
-		IOUring:           ioUring,
-		IOUringQueueDepth: ioUringDepth,
-		Cmdline:           asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
-		SerialConsole:     asBool(payload, "serial_console", false),
-		MemMiB:            asInt(payload, "mem", 1024),
-		MemoryBalancing:   memoryBalancing,
-		MemoryMinMiB:      memoryMinimum,
-		NumCPU:            asInt(payload, "cpu", 1),
-		TapName:           asString(payload, "tap", ""),
-		MAC:               asString(payload, "mac", ""),
-		Switch:            asBool(payload, "switch", false),
-		NATMode:           asBool(payload, "nat", false),
-		VhostNet:          asBool(payload, "vhost", false),
-		NetworkInterfaces: interfaces,
-		VSOCKCID:          uint64(asInt(payload, "vsock-cid", 0)),
-		VSOCKPort:         uint32(asInt(payload, "vsock", 0)),
-		VSOCKSocket:       vmconfig.VSockSocketPath(s.socketPath, uid),
-		ConsoleIn:         consoleSession,
-		ConsoleOut:        consoleSession,
+		UID:                  uid,
+		SnapshotPath:         asString(payload, "snapshot", ""),
+		NoEncryption:         snapshotOptions.NoEncryption,
+		FirmwarePath:         asString(payload, "firmware", ""),
+		KernelPath:           asString(payload, "kernel", "bzImage"),
+		InitrdPath:           asString(payload, "initrd", ""),
+		BlockSpecs:           asStringSlice(payload, "block"),
+		ISOPath:              asString(payload, "iso", ""),
+		IOUring:              ioUring,
+		IOUringQueueDepth:    ioUringDepth,
+		Cmdline:              asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
+		SerialConsole:        asBool(payload, "serial_console", false),
+		MemMiB:               asInt(payload, "mem", 1024),
+		MemoryBalancing:      memoryBalancing,
+		MemoryMinMiB:         memoryMinimum,
+		NestedVirtualization: nestedVirtualization,
+		NumCPU:               asInt(payload, "cpu", 1),
+		TapName:              asString(payload, "tap", ""),
+		MAC:                  asString(payload, "mac", ""),
+		Switch:               asBool(payload, "switch", false),
+		NATMode:              asBool(payload, "nat", false),
+		VhostNet:             asBool(payload, "vhost", false),
+		NetworkInterfaces:    interfaces,
+		VSOCKCID:             uint64(asInt(payload, "vsock-cid", 0)),
+		VSOCKPort:            uint32(asInt(payload, "vsock", 0)),
+		VSOCKSocket:          vmconfig.VSockSocketPath(s.socketPath, uid),
+		ConsoleIn:            consoleSession,
+		ConsoleOut:           consoleSession,
 	}, provisioned || autoCOW, vmconfig.Build)
 	defer func() {
 		if !started {
@@ -1782,6 +1790,13 @@ func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error)
 	}
 	if _, _, err := control.ParseMemoryOptions(payload); err != nil {
 		return nil, err
+	}
+	nestedVirtualization, err := control.ParseNestedVirtualization(payload)
+	if err != nil {
+		return nil, err
+	}
+	if nestedVirtualization && strings.TrimSpace(asString(payload, "snapshot", "")) != "" {
+		return nil, errors.New("nested virtualization cannot be combined with snapshot restore")
 	}
 	id := strings.TrimSpace(asString(item, "id", ""))
 	if id == "global-default" {

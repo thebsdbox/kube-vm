@@ -41,3 +41,25 @@ func TestParseMemoryOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestParseNestedVirtualization(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		want    bool
+		invalid bool
+	}{
+		{name: "default"},
+		{name: "enabled", payload: map[string]any{"nested_virtualization": true}, want: true},
+		{name: "disabled", payload: map[string]any{"nested_virtualization": false}},
+		{name: "string", payload: map[string]any{"nested_virtualization": "true"}, invalid: true},
+		{name: "null", payload: map[string]any{"nested_virtualization": nil}, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseNestedVirtualization(tc.payload)
+			if (err != nil) != tc.invalid || (err == nil && got != tc.want) {
+				t.Fatalf("got (%t, %v)", got, err)
+			}
+		})
+	}
+}

@@ -65,6 +65,7 @@ var (
 	iso                   string
 	cmdline               string
 	serialConsole         bool
+	nestedVirtualization  bool
 	memSize               int
 	numCPU                int
 	snapshot              string
@@ -370,6 +371,7 @@ func templatePayloadFromFlags() (map[string]any, error) {
 		"iso":                   iso,
 		"cmdline":               cmdline,
 		"serial_console":        serialConsole,
+		"nested_virtualization": nestedVirtualization,
 		"mem":                   memSize,
 		"cpu":                   numCPU,
 		"tap":                   tapName,
@@ -395,7 +397,22 @@ func templatePayloadFromFlags() (map[string]any, error) {
 	if err := validateAutoCOWPayload(payload); err != nil {
 		return nil, err
 	}
+	if err := validateNestedVirtualizationPayload(payload); err != nil {
+		return nil, err
+	}
 	return payload, nil
+}
+
+func validateNestedVirtualizationPayload(payload map[string]any) error {
+	enabled, err := control.ParseNestedVirtualization(payload)
+	if err != nil {
+		return err
+	}
+	snapshot, _ := payload["snapshot"].(string)
+	if enabled && strings.TrimSpace(snapshot) != "" {
+		return fmt.Errorf("--nested-virtualization cannot be combined with --snapshot")
+	}
+	return nil
 }
 
 func listTemplates(socketPath string) ([]map[string]any, error) {
@@ -515,6 +532,7 @@ func newTemplateSaveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&iso, "iso", "", "path to an ISO image file or URL")
 	cmd.Flags().StringVar(&cmdline, "cmdline", "console=hvc0 root=/dev/vda reboot=t", "guest kernel command line")
 	cmd.Flags().BoolVar(&serialConsole, "serial-console", false, "attach a COM1 serial console and switch the stock cmdline to ttyS0 unless --cmdline overrides it")
+	cmd.Flags().BoolVar(&nestedVirtualization, "nested-virtualization", false, "expose host-supported VMX/SVM to the guest (checkpoints unsupported)")
 	cmd.Flags().IntVar(&memSize, "mem", 1024, "set the VM's memory size in MiB")
 	registerMemoryFlags(cmd)
 	cmd.Flags().IntVar(&numCPU, "cpu", 1, "set the number of VCPUs")
@@ -579,6 +597,7 @@ func newTemplatePromoteCmd() *cobra.Command {
 
 func newTemplateStartCmd() *cobra.Command {
 	var count int
+	var nestedOverride bool
 	cmd := &cobra.Command{
 		Use:   "start <name>",
 		Short: "Start one or more VMs from a saved template",
@@ -610,8 +629,14 @@ func newTemplateStartCmd() *cobra.Command {
 			// Never replay an operation-scoped plaintext authorization from an
 			// older or externally edited saved template.
 			delete(copyPayload, "no_encryption")
+			if cmd.Flags().Changed("nested-virtualization") {
+				copyPayload["nested_virtualization"] = nestedOverride
+			}
 			payload = copyPayload
 			if err := validateAutoCOWPayload(payload); err != nil {
+				return err
+			}
+			if err := validateNestedVirtualizationPayload(payload); err != nil {
 				return err
 			}
 			if err := addMemoryPayload(cmd, payload); err != nil {
@@ -666,6 +691,7 @@ func newTemplateStartCmd() *cobra.Command {
 	cmd.Flags().IntVarP(&count, "count", "c", 1, "number of template instances to start")
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "start VM(s) and return without attaching console")
 	registerMemoryFlags(cmd)
+	cmd.Flags().BoolVar(&nestedOverride, "nested-virtualization", false, "expose host-supported VMX/SVM for this launch (checkpoints unsupported)")
 	return cmd
 }
 
@@ -897,6 +923,9 @@ func newStartCmd() *cobra.Command {
 			if _, err := control.ParseActivityOptions(activityPayload()); err != nil {
 				return err
 			}
+			if nestedVirtualization && strings.TrimSpace(snapshot) != "" {
+				return fmt.Errorf("--nested-virtualization cannot be combined with --snapshot")
+			}
 			if err := validateMACFlag(); err != nil {
 				return err
 			}
@@ -973,6 +1002,7 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().IntVar(&ioUringQueueDepth, "io-uring-queue-depth", vmconfig.DefaultIOUringQueueDepth, "io_uring block queue depth (1..256; 0 uses 32)")
 	cmd.Flags().StringVar(&cmdline, "cmdline", "console=hvc0 root=/dev/vda reboot=t", "guest kernel command line")
 	cmd.Flags().BoolVar(&serialConsole, "serial-console", false, "attach a COM1 serial console and switch the stock cmdline to ttyS0 unless --cmdline overrides it")
+	cmd.Flags().BoolVar(&nestedVirtualization, "nested-virtualization", false, "expose host-supported VMX/SVM to the guest (checkpoints unsupported)")
 	cmd.Flags().IntVar(&memSize, "mem", 1024, "set the VM's memory size in MiB")
 	registerMemoryFlags(cmd)
 	cmd.Flags().IntVar(&numCPU, "cpu", 1, "set the number of VCPUs")

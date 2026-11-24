@@ -124,7 +124,7 @@ function addNICRow() {}
 const document = {getElementById: () => null};
 const fields = new Map([
 	['mem', {value: '2048'}], ['memory_balancing', {checked: false}],
-	['memory_min', {value: ''}]
+	['nested_virtualization', {checked: false}], ['memory_min', {value: ''}]
 ]);
 const startFormEl = {elements: {namedItem: key => fields.get(key)}};
 const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'}, serialConsoleEl = {checked: false};
@@ -134,7 +134,15 @@ class FormData { get(key) { return fields.get(key)?.value || ''; } }
 		section("function collectFormConfig(", "function newConfigID(") +
 		section("function memoryBalloonState(", "function createVMCard(") + `
 assert.equal(collectFormConfig().memory_balancing, false);
+assert.equal(collectFormConfig().nested_virtualization, false);
 assert.equal('memory_min' in collectFormConfig(), false);
+fields.get('nested_virtualization').checked = true;
+assert.equal(collectFormConfig().nested_virtualization, true);
+assert.match(configSummary(collectFormConfig()), /nested virtualization/);
+const nestedSaved = JSON.parse(JSON.stringify(normalizeConfigPayload(collectFormConfig())));
+fields.get('nested_virtualization').checked = false;
+applyFormConfig(nestedSaved);
+assert.equal(collectFormConfig().nested_virtualization, true);
 fields.get('memory_balancing').checked = true;
 assert.equal('memory_min' in collectFormConfig(), false);
 fields.get('memory_min').value = '768';
@@ -154,6 +162,7 @@ fields.get('memory_min').value = '768'; fields.get('memory_balancing').checked =
 assert.throws(collectFormConfig, /requires balancing/);
 applyFormConfig({mem: '2048'});
 assert.equal(fields.get('memory_balancing').checked, false);
+assert.equal(fields.get('nested_virtualization').checked, false);
 assert.equal(fields.get('memory_min').value, '');
 assert.equal('memory_min' in collectFormConfig(), false);
 const now = Date.now(), balloon = {enabled: true, ready: false};
