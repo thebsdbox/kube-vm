@@ -640,12 +640,12 @@ body.console-only { overflow: hidden; }
 
 /* ---- layer-2 switch ---- */
 .switch-card { overflow: hidden; background: radial-gradient(ellipse at 50% 0%, var(--accent-soft), transparent 60%), var(--surface); }
-.switch-stage { perspective: 1400px; padding: 26px 12px 34px; display: flex; justify-content: center; }
-.sw-chassis { position: relative; width: min(1080px, 100%); transform: rotateX(14deg); transform-style: preserve-3d; transition: transform .5s var(--ease); }
-.sw-chassis:hover, .sw-chassis:focus-within { transform: rotateX(6deg); }
+.switch-stage { perspective: 1400px; padding: 50px 12px 70px; display: flex; justify-content: center; }
+.sw-chassis { position: relative; width: min(1080px, 90%); transform: rotateX(-20deg) rotateY(-24deg); transform-style: preserve-3d; transition: transform .5s var(--ease); }
+.sw-chassis:hover, .sw-chassis:focus-within { transform: rotateX(-16deg) rotateY(-20deg); }
 .sw-top {
-  position: absolute; left: 1.5%; right: 1.5%; top: -22px; height: 24px; border-radius: 10px 10px 0 0;
-  background: linear-gradient(180deg, #2a3550, #1b2438); transform: rotateX(62deg); transform-origin: bottom;
+  position: absolute; left: 0; right: 0; top: -60px; height: 60px; border-radius: 10px 10px 0 0;
+  background: linear-gradient(180deg, #2a3550, #1b2438); transform: rotateX(90deg); transform-origin: bottom;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
 }
 .sw-top::after { content: ""; position: absolute; inset: 6px 14% auto; height: 3px; border-radius: 3px; background: repeating-linear-gradient(90deg, rgba(0, 0, 0, .35) 0 10px, transparent 10px 16px); }
