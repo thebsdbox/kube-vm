@@ -18,7 +18,7 @@ func TestArch(t *testing.T) {
 
 	defer sys.Close()
 
-	a, err := arch.New(sys)
+	a, err := arch.New(sys, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -280,7 +280,8 @@ export default function create(ctx) {
         state.mem = String(m);
         inputs.mem.value = state.mem;
         onChange();
-      }}, fmtBytes(m * 1048576, 0)))))],
+      }}, fmtBytes(m * 1048576, 0)))),
+      flag('checkbox', 'nested_virtualization', 'Nested virtualization (opt in)', 'Expose host-supported VMX/SVM to the guest. Requires nested virtualization enabled in host KVM; checkpoints are unsupported.'))],
     ['boot', 'Boot', section('boot', 'Boot', 'Direct Linux boot or firmware.',
       h('div', {class: 'grid-2'}, field('Kernel', text('kernel', {class: 'mono'})), field('Initrd', text('initrd', {class: 'mono'}))),
       field('Kernel command line', cmdline, 'NAT interfaces automatically add ip=dhcp dhcp=true.'),

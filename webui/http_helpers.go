@@ -94,6 +94,12 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 		}
 		payload["memory_balancing"] = values[0] != "false"
 	}
+	if values, present := r.Form["nested_virtualization"]; present {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false" && values[0] != "on") {
+			return "", nil, fmt.Errorf("nested_virtualization must be a boolean")
+		}
+		payload["nested_virtualization"] = values[0] != "false"
+	}
 	if raw := strings.TrimSpace(r.FormValue("memory_min")); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || len(r.Form["memory_min"]) != 1 {

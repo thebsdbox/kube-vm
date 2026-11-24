@@ -63,6 +63,25 @@ func TestParseStartRequestPlaintextSnapshotOption(t *testing.T) {
 	}
 }
 
+func TestParseStartRequestNestedVirtualizationOption(t *testing.T) {
+	for _, value := range []string{"true", "false", "on"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/vms/start", strings.NewReader(url.Values{"nested_virtualization": {value}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		_, payload, err := parseStartRequest(req)
+		want := value != "false"
+		if err != nil || payload["nested_virtualization"] != want {
+			t.Fatalf("value=%s payload=%#v err=%v", value, payload, err)
+		}
+	}
+	for _, values := range [][]string{{"true", "false"}, {"1"}, {""}} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/vms/start", strings.NewReader(url.Values{"nested_virtualization": values}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if _, _, err := parseStartRequest(req); err == nil {
+			t.Errorf("accepted invalid nested_virtualization values %#v", values)
+		}
+	}
+}
+
 func TestParseStartRequestRejectsInvalidSSHAccess(t *testing.T) {
 	for _, access := range []string{
 		`null`, `{}`, `[]`, `true`, `1`, `"root"`, `{"user":true}`, `{"user":12}`,

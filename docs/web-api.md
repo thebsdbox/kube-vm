@@ -175,6 +175,13 @@ preserve `mlock` guards. See [memory encryption](lifecycle.md#memory-encryption-
   VSock/vhost-net checkpoint restrictions and memory-lock guards remain.
 - `POST /api/v1/vms/start`
 
+  Optional strict boolean `"nested_virtualization":true` exposes the host
+  KVM-supported VMX (Intel) or SVM (AMD) feature to the guest; it defaults to
+  `false`. It cannot be combined with snapshot restore, and VMs launched with
+  it cannot be saved or restored as checkpoints because nested vCPU state is
+  not captured. The matching CLI option is `kubevmctl start
+  --nested-virtualization`; the web launch checkbox is also opt-in.
+
   Set boolean `auto_cow: true` with `base_disk`, a local `block` image list, or
   `cow_base` without `cow_overlay` to have the daemon choose overlay paths.
   Read-only and explicitly configured CoW blocks are preserved. The option is

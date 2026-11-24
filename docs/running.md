@@ -21,6 +21,7 @@ Useful direct flags:
 - `-memory-balancing` opt in to virtio balloon automatic memory redistribution
 - `-memory-min` guest floor in MiB (requires balancing; omitted defaults to half RAM)
 - `-cpu` vCPUs (default `1`)
+- `-nested-virtualization` opt in to host-supported nested VMX/SVM
 - `-kernel` kernel path/URL
 - `-initrd` initrd path/URL
 - `-cmdline` guest kernel cmdline
@@ -33,6 +34,22 @@ Useful direct flags:
 - `-tap` TAP interface name
 - `-nat` auto-create TAP with host NAT (Linux only, mutually exclusive with `-tap`)
 - `-vhost-net` request vhost-net acceleration for TAP networking (currently rejected; requires `-tap` and cannot be combined with `-nat`)
+
+### Nested virtualization
+
+Nested virtualization is disabled by default. Opt in with
+`kubevmctl start --nested-virtualization` or the same flag on direct
+`kube-vm` launches. The web launch form and saved/recent configurations expose
+the same opt-in. kube-vm derives the guest VMX (Intel) or SVM (AMD) CPUID
+feature from KVM's supported CPU table and fails to start if the host KVM does
+not expose exactly one of them. The host CPU, kernel, and KVM nested setting
+must support nested virtualization; this does not enable nested virtualization
+on the host.
+
+VM checkpoints and restores are not supported for VMs launched with nested
+virtualization because kube-vm does not capture KVM's nested vCPU state. Save
+requests fail explicitly rather than producing an incomplete checkpoint. This
+does not affect the default CPU feature set when the option is off.
 
 ### Automatic copy-on-write disks (managed CLI)
 

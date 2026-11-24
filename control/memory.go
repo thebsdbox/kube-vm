@@ -53,6 +53,19 @@ func ParseMemoryOptions(payload map[string]any) (enabled bool, minimum int, err 
 	return enabled, minimum, nil
 }
 
+// ParseNestedVirtualization validates the opt-in nested CPU feature request.
+func ParseNestedVirtualization(payload map[string]any) (bool, error) {
+	value, present := payload["nested_virtualization"]
+	if !present {
+		return false, nil
+	}
+	enabled, ok := value.(bool)
+	if !ok {
+		return false, fmt.Errorf("nested_virtualization must be a boolean")
+	}
+	return enabled, nil
+}
+
 func memoryMiB(value any) (int, error) {
 	switch value := value.(type) {
 	case int:

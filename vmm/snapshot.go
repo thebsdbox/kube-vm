@@ -145,6 +145,9 @@ func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
 			clear(state.Mem)
 		}
 	}()
+	if m.nestedVirtualization {
+		return nil, errors.New("checkpoints are not supported with nested virtualization enabled")
+	}
 	if m.memoryOnly && !memorycrypt.Default.Enabled() {
 		return nil, errors.New("snapshots are disabled after sensitive file injection")
 	}
@@ -307,6 +310,9 @@ func syncDirectory(path string) error {
 func (m *VM) restoreSnapshot(state *VMSnapshot) error {
 	if isShutdown(m.doneC) {
 		return ErrVMClosed
+	}
+	if m.nestedVirtualization {
+		return errors.New("checkpoints are not supported with nested virtualization enabled")
 	}
 	if m.ramFile != nil {
 		return errors.New("cannot overwrite spilled RAM: resume the paused VM before restoring a checkpoint")

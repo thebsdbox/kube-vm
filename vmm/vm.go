@@ -34,9 +34,11 @@ type Config struct {
 	// MemSize is the size of the VM's memory in bytes.
 	// It must be a multiple of the host's page size.
 	// If MemSize is 0, the VM will have 1G of memory.
-	MemSize         int
-	MemoryBalancing bool
-	MemoryMin       int
+	MemSize              int
+	MemoryBalancing      bool
+	MemoryMin            int
+	// NestedVirtualization exposes the host's supported VMX or SVM features.
+	NestedVirtualization bool
 
 	// NumCPU is the number of VCPUs attached to the VM.
 	// If NumCPU is 0, the VM will have one VCPU.
@@ -116,19 +118,20 @@ type VM struct {
 	pciConfigMu   sync.Mutex
 	pciConfigAddr uint32
 
-	snapshotConfig SnapshotConfig
-	snapshotMu     sync.Mutex
-	memoryOnly     bool     // snapshotMu protects the irreversible secret-injection guard
-	ramLocked      bool     // snapshotMu protects the guest mapping's mlock state
-	ramEncrypted   bool     // require authenticated format when reading this spill
-	ramFile        *os.File // snapshotMu protects spilled RAM and its held I/O gate
-	ramRelease     func()
-	wakeEnabled    bool
-	wakeArmed      atomic.Bool
-	wakeRequested  atomic.Bool
-	networkPending atomic.Int64
-	wakeC          chan struct{}
-	wakeDone       chan struct{}
+	snapshotConfig       SnapshotConfig
+	nestedVirtualization bool
+	snapshotMu           sync.Mutex
+	memoryOnly           bool     // snapshotMu protects the irreversible secret-injection guard
+	ramLocked            bool     // snapshotMu protects the guest mapping's mlock state
+	ramEncrypted         bool     // require authenticated format when reading this spill
+	ramFile              *os.File // snapshotMu protects spilled RAM and its held I/O gate
+	ramRelease           func()
+	wakeEnabled          bool
+	wakeArmed            atomic.Bool
+	wakeRequested        atomic.Bool
+	networkPending       atomic.Int64
+	wakeC                chan struct{}
+	wakeDone             chan struct{}
 
 	mu        sync.Mutex
 	doneC     chan struct{}
@@ -264,9 +267,9 @@ func New(cfg Config) (*VM, error) {
 
 	// default arch
 	if cfg.Arch == nil {
-		a, err := arch.New(sys)
+		a, err := arch.New(sys, cfg.NestedVirtualization)
 		if err != nil {
-			panic(err)
+			return nil, fmt.Errorf("%w: %w", ErrSetup, err)
 		}
 
 		cfg.Arch = a
@@ -381,13 +384,14 @@ func New(cfg Config) (*VM, error) {
 	}
 
 	m := &VM{
-		fd:             vm,
-		cpu:            cpu,
-		mem:            mem,
-		irqf:           make(map[int]int),
-		doneC:          make(chan struct{}),
-		snapshotConfig: cfg.SnapshotConfig,
-		wakeC:          make(chan struct{}, 1),
+		fd:                   vm,
+		cpu:                  cpu,
+		mem:                  mem,
+		irqf:                 make(map[int]int),
+		doneC:                make(chan struct{}),
+		snapshotConfig:       cfg.SnapshotConfig,
+		nestedVirtualization: cfg.NestedVirtualization,
+		wakeC:                make(chan struct{}, 1),
 	}
 	m.pauseCond = sync.NewCond(&m.pauseMu)
 	if cfg.SerialIn != nil || cfg.SerialOut != nil {
@@ -1308,6 +1312,9 @@ func (c *vcpu) Do(f func() error) error {
 }
 
 func (cfg Config) validate() error {
+	if cfg.NestedVirtualization && cfg.Snapshot != nil {
+		return errors.New("nested virtualization cannot be enabled when restoring a snapshot")
+	}
 	if cfg.NumCPU < NumCPUMin {
 		return fmt.Errorf("number of cpus must be at least %d", NumCPUMin)
 	}

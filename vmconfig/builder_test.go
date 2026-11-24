@@ -43,6 +43,29 @@ func TestBuildVSockSocketAndCmdline(t *testing.T) {
 	}
 }
 
+func TestBuildNestedVirtualizationOptInAndSnapshotExclusion(t *testing.T) {
+	kernel := filepath.Join(t.TempDir(), "kernel")
+	if err := os.WriteFile(kernel, []byte("kernel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Build(Options{KernelPath: kernel, NestedVirtualization: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.NestedVirtualization {
+		t.Fatal("nested virtualization was not propagated to VMM config")
+	}
+
+	for _, opts := range []Options{
+		{NestedVirtualization: true, SnapshotPath: "checkpoint"},
+		{NestedVirtualization: true, Snapshot: &vmm.VMSnapshot{}},
+	} {
+		if _, _, err := Build(opts); err == nil || !strings.Contains(err.Error(), "cannot be combined with snapshot restore") {
+			t.Fatalf("Build(%+v) error = %v, want nested snapshot rejection", opts, err)
+		}
+	}
+}
+
 func TestBuildRejectsGuestOnlyOrMismatchedVSockPort(t *testing.T) {
 	for _, tt := range []struct {
 		cmdline string

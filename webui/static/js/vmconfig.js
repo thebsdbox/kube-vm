@@ -8,7 +8,7 @@ export const MAX_PROVISION_BYTES = 4 * 1024 * 1024;
 
 export function defaultFormState() {
   return {
-    uid: '', mem: '1024', cpu: '1', memory_balancing: false, memory_min: '',
+    uid: '', mem: '1024', cpu: '1', nested_virtualization: false, memory_balancing: false, memory_min: '',
     activity_timeout: '0', activity_disk_timeout: '0', wake_on_network: true,
     kernel: 'bzImage', initrd: 'initramfs.cpio.gz', firmware: '', iso: '', serial_console: false,
     base_disk: '', auto_cow: false, nics: [], vsock: '', 'vsock-cid': '',
@@ -83,6 +83,7 @@ export function normalizeConfigPayload(cfg) {
     memory_balancing: cfg.memory_balancing === true,
     ...(cfg.memory_min !== undefined && cfg.memory_min !== '' && cfg.memory_min !== null ? {memory_min: Number(cfg.memory_min)} : {}),
     cpu: str(cfg.cpu),
+    nested_virtualization: cfg.nested_virtualization === true,
     activity_timeout: str(cfg.activity_timeout || '0'),
     activity_disk_timeout: str(cfg.activity_disk_timeout || '0'),
     wake_on_network: cfg.wake_on_network !== false && cfg.wake_on_network !== 'false',
@@ -129,6 +130,7 @@ export function formStateFromConfig(cfg) {
     state[key] = n[key] || (key === 'activity_timeout' || key === 'activity_disk_timeout' ? '0' : '');
   }
   state.memory_balancing = n.memory_balancing;
+  state.nested_virtualization = n.nested_virtualization;
   state.memory_min = n.memory_min === undefined ? '' : String(n.memory_min);
   state.wake_on_network = n.wake_on_network;
   state.serial_console = n.serial_console;
@@ -232,6 +234,7 @@ export function collectConfig(state, {switchEnabled = false} = {}) {
     return {tap, nat: mode === 'nat', vhost: mode === 'tap-vhost', ...(mac && mode !== 'none' ? {mac} : {}), ...(useSwitch ? {switch: true} : {}), ...(tap && row.auto_tap ? {auto_tap: true} : {})};
   }).filter(nic => nic.tap || nic.nat || nic.vhost);
   const config = normalizeConfigPayload({...state, memory_min: memoryMin === '' ? undefined : Number(memoryMin), vsock, 'vsock-cid': vsockCID, nics, io_uring_queue_depth: depth});
+  if (config.nested_virtualization && config.snapshot) throw new Error('Nested virtualization cannot be combined with checkpoint restore.');
   if (config.auto_cow && config.snapshot) throw new Error('Automatic CoW cannot be combined with a checkpoint.');
   if (config.auto_cow && !(config.base_disk || config.cow_base || blockValueToList(config.block).length)) {
     throw new Error('Automatic CoW requires a base disk, CoW base or local block image.');
@@ -315,6 +318,7 @@ export function buildStartPayload(config, {noEncryption = false, provision = []}
   payload.io_uring_queue_depth = Number(config.io_uring_queue_depth || 32);
   payload.auto_cow = config.auto_cow === true;
   payload.memory_balancing = config.memory_balancing === true;
+  payload.nested_virtualization = config.nested_virtualization === true;
   if (config.memory_min !== undefined) payload.memory_min = config.memory_min;
   payload.activity_timeout = str(config.activity_timeout || '0');
   payload.activity_disk_timeout = str(config.activity_disk_timeout || '0');
@@ -339,6 +343,7 @@ export function configSummary(cfg) {
   if (cfg.io_uring_block) parts.push('io_uring depth ' + (cfg.io_uring_queue_depth || 32));
   if (cfg.vsock) parts.push('vsock port ' + cfg.vsock);
   if (cfg.memory_balancing) parts.push('balanced (min ' + (cfg.memory_min === undefined ? 'half' : cfg.memory_min + ' MiB') + ')');
+  if (cfg.nested_virtualization) parts.push('nested virtualization');
   return parts.join(', ');
 }
 
@@ -354,6 +359,7 @@ export function configChips(cfg) {
   if (cfg.cow_base) chips.push({label: 'CoW', kind: 'disk'});
   if (cfg.snapshot) chips.push({label: 'checkpoint', kind: 'warn'});
   if (cfg.memory_balancing) chips.push({label: 'balloon'});
+  if (cfg.nested_virtualization) chips.push({label: 'nested virtualization'});
   if (cfg.ssh_access) chips.push({label: 'SSH'});
   return chips;
 }
