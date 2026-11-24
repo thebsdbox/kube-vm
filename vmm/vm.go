@@ -114,6 +114,7 @@ type VM struct {
 	mmio          *mmio.Bus
 	balloon       *virtio.BalloonDevice
 	serial        *serialDevice
+	rtc           *rtcDevice
 	irqf          map[int]int // irq:fd
 	pciConfigMu   sync.Mutex
 	pciConfigAddr uint32
@@ -392,6 +393,7 @@ func New(cfg Config) (*VM, error) {
 		snapshotConfig:       cfg.SnapshotConfig,
 		nestedVirtualization: cfg.NestedVirtualization,
 		wakeC:                make(chan struct{}, 1),
+		rtc:                  newRTCDevice(nil),
 	}
 	m.pauseCond = sync.NewCond(&m.pauseMu)
 	if cfg.SerialIn != nil || cfg.SerialOut != nil {
