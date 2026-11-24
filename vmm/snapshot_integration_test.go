@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"kube-vm/kvm"
+	"kube-vm/virtio"
 	"kube-vm/vmm"
 )
 
@@ -88,6 +89,63 @@ func TestSnapshotSpilledPausePreservesRAM(t *testing.T) {
 	after := capture("resumed.snap")
 	if !bytes.Equal(before.Mem, after.Mem) {
 		t.Fatal("snapshot changed spilled pause backup")
+	}
+}
+
+func TestSnapshotPreservesVirtioIRQLayout(t *testing.T) {
+	if isGuest {
+		t.Skip("host-only KVM snapshot test")
+	}
+	requireKVM(t)
+	devices := []virtio.DeviceConfig{
+		virtio.ConsoleDevice{}, virtio.ConsoleDevice{},
+		virtio.ConsoleDevice{}, virtio.ConsoleDevice{},
+	}
+	source, err := vmm.New(vmm.Config{
+		MemSize: vmm.MemSizeMin, Loader: checkpointLoopLoader{}, Devices: devices,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	path := filepath.Join(t.TempDir(), "source.snap")
+	if err := source.SaveState(path); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := vmm.ReadSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.RTCIRQReserved {
+		t.Fatal("new VM checkpoint did not reserve the RTC IRQ")
+	}
+	for _, reserved := range []bool{false, true} {
+		name := "legacy layout"
+		if reserved {
+			name = "RTC-safe layout"
+		}
+		t.Run(name, func(t *testing.T) {
+			saved.RTCIRQReserved = reserved
+			restored, err := vmm.New(vmm.Config{
+				MemSize: saved.Config.MemSize, NumCPU: saved.Config.NumCPU,
+				Snapshot: saved, SnapshotConfig: saved.Config, Devices: devices,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restored.Close()
+			copyPath := filepath.Join(t.TempDir(), "restored.snap")
+			if err := restored.SaveState(copyPath); err != nil {
+				t.Fatal(err)
+			}
+			copyState, err := vmm.ReadSnapshot(copyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if copyState.RTCIRQReserved != reserved {
+				t.Fatal("restoring and resaving a checkpoint changed its IRQ layout")
+			}
+		})
 	}
 }
 

@@ -35,6 +35,19 @@ Useful direct flags:
 - `-nat` auto-create TAP with host NAT (Linux only, mutually exclusive with `-tap`)
 - `-vhost-net` request vhost-net acceleration for TAP networking (currently rejected; requires `-tap` and cannot be combined with `-nat`)
 
+### Guest driver startup failures
+
+Virtio devices reserve IRQ 8 for the CMOS RTC. Sharing that IRQ caused Linux
+to report `genirq: Flags mismatch irq 8` and reject the fourth virtio device.
+Older checkpoints retain their original virtio interrupt layout when restored;
+new VMs use the RTC-safe layout.
+
+If a guest virtio driver reports `FAILED`, kube-vm stops that VM with an error
+instead of terminating the daemon. The error identifies the device type, MMIO
+address, status, and negotiated, offered, and required feature bits. Check the
+guest console for the driver probe error that caused the failure; the host's
+`guest driver failed` message alone does not identify that cause.
+
 ### Nested virtualization
 
 Nested virtualization is disabled by default. Opt in with

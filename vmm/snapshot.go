@@ -185,6 +185,7 @@ func (m *VM) captureSnapshot(dir string) (state *VMSnapshot, err error) {
 	state = &VMSnapshot{
 		Magic: snapshotMagic, Version: SnapshotVersion, Architecture: runtime.GOARCH,
 		ProtectedMemory: m.memoryOnly,
+		RTCIRQReserved:  !m.legacyVirtioIRQs,
 		CreatedAt:       time.Now().UTC(),
 		Config:          m.snapshotConfig.withVMDefaults(len(m.mem), len(m.cpu)),
 		CPU:             make([]VMSnapshotCPU, len(m.cpu)), StorageDir: filepath.Base(dir),

@@ -121,6 +121,7 @@ type VM struct {
 
 	snapshotConfig       SnapshotConfig
 	nestedVirtualization bool
+	legacyVirtioIRQs     bool
 	snapshotMu           sync.Mutex
 	memoryOnly           bool     // snapshotMu protects the irreversible secret-injection guard
 	ramLocked            bool     // snapshotMu protects the guest mapping's mlock state
@@ -420,7 +421,9 @@ func New(cfg Config) (*VM, error) {
 		}
 	}
 
+	m.legacyVirtioIRQs = cfg.Snapshot != nil && !cfg.Snapshot.RTCIRQReserved
 	m.mmio, err = mmio.NewBus(cfg.Devices, mmio.Config{
+		LegacyIRQs:      m.legacyVirtioIRQs,
 		NetworkActivity: m.networkActivity,
 		MemAt: func(addr uint64, len int) ([]byte, error) {
 			return m.memoryAt(addr, len)
@@ -947,6 +950,7 @@ type VMSnapshot struct {
 	Serial          *SerialState
 	PCIConfigAddr   uint32
 	ProtectedMemory bool // retain sensitive-injection restrictions after restore
+	RTCIRQReserved  bool // false in older checkpoints whose virtio devices use IRQ 8
 }
 
 // ReadSnapshot decodes a snapshot file, transparently supporting both legacy

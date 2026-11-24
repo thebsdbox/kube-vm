@@ -17,6 +17,9 @@ import (
 type Config struct {
 	MemAt  func(addr uint64, size int) ([]byte, error)
 	Notify func(irq int) error
+	// LegacyIRQs preserves the interrupt layout of checkpoints made before
+	// IRQ 8 was reserved for the CMOS RTC. New VMs must leave this false.
+	LegacyIRQs bool
 	// NetworkActivity begins a pending receive before acquiring the I/O gate.
 	// It must not block and returns a function called after packet delivery.
 	NetworkActivity func() func()
@@ -117,6 +120,9 @@ func NewBus(devices []virtio.DeviceConfig, cfg Config) (*Bus, error) {
 	}
 
 	for i, dc := range devices {
+		if irq == 8 && !cfg.LegacyIRQs {
+			irq++
+		}
 		h, err := dc.NewHandler()
 		if err != nil {
 			return nil, fmt.Errorf("create device[%d]: %w", i, err)
@@ -570,19 +576,22 @@ func (d *device) writeStatus(v uint32) error {
 	}
 
 	if v&statusNeedsReset > 0 || v < d.state.status {
-		panic("bad status")
+		return fmt.Errorf("virtio %s at %#x: invalid status transition %#x -> %#x",
+			d.info.Type, d.info.Addr, d.state.status, v)
 	}
 
 	d.state.status = v
 	d.state.version++
 
 	if v&statusFailed > 0 {
-		panic("driver failed")
+		return fmt.Errorf("virtio %s at %#x: guest driver failed (status=%#x, negotiated=%#x, offered=%#x, required=%#x)",
+			d.info.Type, d.info.Addr, v, d.state.driverFeatures, d.getFeatures(), d.requiredFeatures())
 	}
 
 	if d.isOperatingNormally() {
 		if d.state.driverFeatures&d.requiredFeatures() != d.requiredFeatures() {
-			panic("missing required feature bits")
+			return fmt.Errorf("virtio %s at %#x: missing required feature bits (negotiated=%#x, required=%#x)",
+				d.info.Type, d.info.Addr, d.state.driverFeatures, d.requiredFeatures())
 		}
 
 		features := d.state.driverFeatures
