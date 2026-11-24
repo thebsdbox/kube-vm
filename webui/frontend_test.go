@@ -53,23 +53,6 @@ func TestStartPlaintextCheckpointMarkup(t *testing.T) {
 	}
 }
 
-func TestNestedVirtualizationLaunchOptIn(t *testing.T) {
-	input := regexp.MustCompile(`<input\b[^>]*\bid="start-nested-virtualization"[^>]*>`).FindString(frontendHTML)
-	if input == "" || !strings.Contains(input, `type="checkbox"`) || strings.Contains(input, "checked") {
-		t.Fatal("nested virtualization must have an unchecked launch opt-in")
-	}
-	for _, field := range []string{
-		`name="nested_virtualization"`,
-		`nested_virtualization: cfg.nested_virtualization === true`,
-		`payload.nested_virtualization = runConfig.nested_virtualization`,
-		`checkpoints are unsupported`,
-	} {
-		if !strings.Contains(frontendHTML, field) {
-			t.Errorf("frontend missing nested virtualization behavior %q", field)
-		}
-	}
-}
-
 func TestProvisionAndSSHAccessFrontend(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

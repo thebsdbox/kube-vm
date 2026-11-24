@@ -180,23 +180,32 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 	builderUI := builderUIHandler(svc.BuilderSocket, token)
 	mux.Handle("/builder", builderUI)
 	mux.Handle("/builder/", builderUI)
+	mux.Handle("/assets/", uiAssetHandler())
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		html := strings.Replace(frontendHTML, "__BUILDER_ENABLED__", strconv.FormatBool(builderEnabled(svc.BuilderSocket, token)), 1)
-		_, _ = io.WriteString(w, strings.Replace(html, "__SWITCH_ENABLED__", strconv.FormatBool(svc.SwitchEnabled && token != ""), 1))
+		page, err := renderIndex(builderEnabled(svc.BuilderSocket, token), svc.SwitchEnabled && token != "", token != "")
+		if err != nil {
+			http.Error(w, "web UI unavailable", http.StatusInternalServerError)
+			return
+		}
+		setUIHeaders(w, "text/html; charset=utf-8")
+		_, _ = w.Write(page)
 	})
 	mux.HandleFunc("/console", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/console" {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, consoleOnlyHTML)
+		page, err := staticAsset("console.html")
+		if err != nil {
+			http.Error(w, "web UI unavailable", http.StatusInternalServerError)
+			return
+		}
+		setUIHeaders(w, "text/html; charset=utf-8")
+		_, _ = w.Write(page)
 	})
 
 	api := func(h http.HandlerFunc) http.HandlerFunc {
