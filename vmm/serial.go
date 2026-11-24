@@ -144,6 +144,14 @@ func (m *VM) handleIO(xd *kvm.IOExitData, data []byte) error {
 		}
 		return m.serial.read(xd.Port, xd.Size, data)
 	}
+	if m.rtc != nil && m.rtc.handles(xd.Port) {
+		if xd.IsOut {
+			m.rtc.write(xd.Port, data)
+		} else {
+			m.rtc.read(xd.Port, data)
+		}
+		return nil
+	}
 	if m.handlePCIConfigIO(xd, data) {
 		return nil
 	}
