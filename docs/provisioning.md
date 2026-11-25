@@ -96,6 +96,9 @@ not explicit `block` paths or snapshots. The image needs a working SSH server
 and suitable SSH policy. Template overrides can set boot resources and
 networking; provisioning files, SSH identities and overlay paths cannot be
 overridden. Explicit block paths are rejected rather than shared across nodes.
+An empty `block` field (including the empty string saved by the web UI) is
+allowed and removed before launch; `base_disk` supplies each node's private
+overlay.
 
 Nodes and groups run **sequentially**: start one node, wait for SSH, execute all
 its commands successfully, then start the next. The first control plane can
