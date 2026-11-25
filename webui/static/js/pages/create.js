@@ -1,5 +1,5 @@
 // Create machine: sectioned launch form with a live summary.
-import {api, AUTOCONNECT_KEY} from '../api.js';
+import {api, getToken, AUTOCONNECT_KEY} from '../api.js';
 import {h, icon, button, toast, field, checkbox, toggle, confirmDialog, modal, errorText, baseDiskName, fmtBytes} from '../util.js';
 import * as store from '../store.js';
 import {openConsole} from '../console.js';
@@ -101,7 +101,28 @@ export default function create(ctx) {
     if (current && !disks.includes(current)) baseDisk.appendChild(h('option', {value: current}, baseDiskName(current) + ' (not found)'));
     baseDisk.value = current || '';
   }
-  listBaseDisks().then(setBaseDisks);
+  const baseDiskStatus = h('p', {class: 'muted', role: 'status', hidden: true});
+  // Newer refreshes and token changes win; stale responses never replace options.
+  let baseDiskRequest = 0;
+  function refreshBaseDisks() {
+    if (document.hidden) return;
+    const request = ++baseDiskRequest;
+    const token = getToken();
+    listBaseDisks().then(disks => {
+      if (request !== baseDiskRequest || token !== getToken()) return;
+      setBaseDisks(disks);
+      baseDiskStatus.hidden = true;
+      baseDiskStatus.textContent = '';
+    }, err => {
+      if (request !== baseDiskRequest || token !== getToken()) return;
+      baseDiskStatus.textContent = 'Could not load base disks: ' + errorText(err);
+      baseDiskStatus.hidden = false;
+    });
+  }
+  const onVisibility = () => { if (!document.hidden) refreshBaseDisks(); };
+  window.addEventListener('focus', refreshBaseDisks);
+  document.addEventListener('visibilitychange', onVisibility);
+  refreshBaseDisks();
 
   // ---- NICs
   const nicHost = h('div', {class: 'nic-rows'});
@@ -290,6 +311,7 @@ export default function create(ctx) {
         h('div', {class: 'grid-2'}, field('Firmware', text('firmware', {class: 'mono', placeholder: 'OVMF.fd'}), 'Boots firmware instead of a kernel.'), field('ISO image', text('iso', {class: 'mono'})))))],
     ['storage', 'Storage', section('storage', 'Storage', 'Disks, copy-on-write overlays and checkpoints.',
       field('Base disk', baseDisk, 'Images published by the builder into the base-disks directory.'),
+      baseDiskStatus,
       flag('toggle', 'auto_cow', 'Automatic copy-on-write', 'Give this VM a private managed overlay on top of the base disk, CoW base or block image.'),
       h('div', {class: 'grid-2'}, field('CoW base', text('cow_base', {class: 'mono'})), field('CoW overlay', text('cow_overlay', {class: 'mono'}))),
       field('Additional block devices', block, 'One path per line (or comma separated).'),
@@ -443,5 +465,8 @@ export default function create(ctx) {
   renderNICs();
   renderProvision();
   refreshSummary();
-  return {el};
+  return {el, dispose() {
+    window.removeEventListener('focus', refreshBaseDisks);
+    document.removeEventListener('visibilitychange', onVisibility);
+  }};
 }

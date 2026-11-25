@@ -3,6 +3,7 @@
 package arch_test
 
 import (
+	"errors"
 	"os"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 func TestArch(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -60,4 +61,14 @@ func TestArch(t *testing.T) {
 	if err := a.SetupVCPU(0, vc, nil); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// requireKVM skips tests on hosts without a KVM device and fails on any
+// other error opening it.
+func requireKVM(t *testing.T, err error) {
+	t.Helper()
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skipf("KVM is unavailable: %v", err)
+	}
+	t.Fatal(err)
 }

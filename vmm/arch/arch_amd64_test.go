@@ -12,7 +12,7 @@ import (
 func TestMMIOHole(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()

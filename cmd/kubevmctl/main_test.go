@@ -77,6 +77,9 @@ func startCatalogDaemonWithWeb(t *testing.T, web bool) (string, string) {
 	opts.VMDir = filepath.Join(root, "data", "vms")
 	opts.ImageDir = filepath.Join(root, "data", "images")
 	opts.SnapshotDir = filepath.Join(root, "data", "snapshots")
+	// Catalog tests need no memory encryption; avoid the host key store and the
+	// process-wide manager, which can only be configured once.
+	opts.MemoryKeyDir = ""
 	url := ""
 	if web {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")

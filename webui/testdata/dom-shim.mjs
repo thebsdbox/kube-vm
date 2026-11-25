@@ -163,6 +163,11 @@ export class Node extends EventTarget {
     const next = this.nextSibling;
     for (const n of this._nodes(items)) this.parentNode.insertBefore(n, next);
   }
+  replaceWith(...items) {
+    if (!this.parentNode) return;
+    this.before(...items);
+    this.remove();
+  }
   contains(node) {
     for (let n = node; n; n = n.parentNode) if (n === this) return true;
     return false;

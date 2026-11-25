@@ -1,18 +1,15 @@
 package webui
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	sharedconfig "kube-vm-builder/pkg/config"
 	"kube-vm/vmconfig"
@@ -126,117 +123,150 @@ func TestBaseDisksLegacyServiceAndEmptyList(t *testing.T) {
 }
 
 func TestBaseDiskFrontendLifecycle(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	section := func(start, end string) string {
-		t.Helper()
-		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
-		if a < 0 || b <= a {
-			t.Fatalf("missing script section %q", start)
-		}
-		return frontendHTML[a:b]
-	}
-	script := `
-const assert = require('node:assert/strict');
-class Element {
-	constructor() { this.children = []; this.events = {}; this.value = ''; this.textContent = ''; this.open = false; }
-	addEventListener(name, fn) { this.events[name] = fn; }
-	appendChild(child) { this.children.push(child); }
-	replaceChildren() { this.children = []; this.value = ''; }
-	set innerHTML(value) { throw new Error('Disk filenames must never be parsed as HTML'); }
-}
-const elements = new Map();
-const document = {hidden: false, events: {}, addEventListener(name, fn) { this.events[name] = fn; },
-	createElement(tag) { assert.equal(tag, 'option'); return new Element(); },
-	getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }};
-const window = {events: {}, addEventListener(name, fn) { this.events[name] = fn; }};
-const tokenEl = document.getElementById('token'), baseDiskSelectEl = document.getElementById('base-disk');
-const localStorage = {setItem(key, value) { this[key] = value; }};
-const requests = [];
-let files = [], failure = '', deferResponse = false;
-async function fetch(path, opts) {
-	assert.equal(path, '/api/v1/disks/base');
-	assert.equal(opts.cache, 'no-store');
-	const authorized = opts.headers.Authorization === 'Bearer ' + 'good-token';
-	let resolve;
-	const deferred = new Promise(done => { resolve = done; });
-	const request = {opts, resolve};
-	requests.push(request);
-	if (deferResponse) return deferred;
-	const error = !authorized ? 'unauthorized' : failure;
-	return {ok: !error, json: async () => error ? {ok: false, error} : {ok: true, disks: [...files]}};
-}
-` + section("function token()", "function createConsoleDecoder(") +
-		section("async function api(", "function fmtUptime(") +
-		section("let baseDiskRequest = 0;", "function loadSavedConfigs(") + `
-const settle = () => new Promise(resolve => setImmediate(resolve));
-const values = () => baseDiskSelectEl.children.map(option => option.value);
-const status = document.getElementById('base-disk-status');
-const panel = document.getElementById('launch-panel');
-(async () => {
-	initBaseDiskOptions(); await settle();
-	assert.match(status.textContent, /unauthorized/);
-	assert.equal(requests.length, 1);
-	const hostile = '/var/lib/kube-vm/base-disks/evil"><img src=x onerror=alert(1)>.img';
-	files = ['/var/lib/kube-vm/base-disks/ubuntu.img', hostile];
-	tokenEl.value = ' good-token ';
-	tokenEl.events.change(); await settle();
-	assert.equal(localStorage.kubevm_web_token, 'good-token');
-	assert.deepEqual(values(), ['', ...files]);
-	assert.equal(baseDiskSelectEl.children[2].textContent, hostile.split('/').at(-1));
-	assert.equal(status.textContent, '');
-	baseDiskSelectEl.value = files[0];
-	files.push('/var/lib/kube-vm/base-disks/new-build.img');
-	panel.open = true; panel.events.toggle(); await settle();
-	assert.deepEqual(values(), ['', ...files]);
-	assert.equal(baseDiskSelectEl.value, files[0]);
-	files.push('/var/lib/kube-vm/base-disks/returned-from-builder.img');
-	window.events.focus(); await settle();
-	assert.deepEqual(values(), ['', ...files]);
-	files.push('/var/lib/kube-vm/base-disks/visible-again.img');
-	document.events.visibilitychange(); await settle();
-	assert.deepEqual(values(), ['', ...files]);
-	const count = requests.length;
-	document.hidden = true; document.events.visibilitychange(); await settle();
-	assert.equal(requests.length, count);
-	document.hidden = false;
-	failure = 'read base disk directory "/disks": permission denied';
-	await refreshBaseDiskOptions();
-	assert.match(status.textContent, /permission denied/);
-	assert.deepEqual(values(), ['', ...files]); // Retain last good options and selection.
-	assert.equal(baseDiskSelectEl.value, files[0]);
-	failure = ''; deferResponse = true;
-	const older = refreshBaseDiskOptions(), newer = refreshBaseDiskOptions();
-	requests.at(-1).resolve({ok: true, json: async () => ({ok: true, disks: files})});
-	await newer;
-	requests.at(-2).resolve({ok: true, json: async () => ({ok: true, disks: ['/stale.img']})});
-	await older;
-	assert.deepEqual(values(), ['', ...files]);
-	const staleFailure = refreshBaseDiskOptions(), latest = refreshBaseDiskOptions();
-	requests.at(-1).resolve({ok: true, json: async () => ({ok: true, disks: files})}); await latest;
-	requests.at(-2).resolve({ok: false, json: async () => ({ok: false, error: 'stale failure'})}); await staleFailure;
-	assert.equal(status.textContent, '');
-	const changedToken = refreshBaseDiskOptions();
-	tokenEl.value = 'different-token';
-	requests.at(-1).resolve({ok: true, json: async () => ({ok: true, disks: ['/wrong-token.img']})});
-	await changedToken;
-	assert.deepEqual(values(), ['', ...files]);
-	tokenEl.value = 'good-token'; deferResponse = false; files = [];
-	await refreshBaseDiskOptions();
-	assert.deepEqual(values(), ['']); assert.match(status.textContent, /No base disks found/);
-	panel.open = false;
-	const closedCount = requests.length;
-	panel.events.toggle(); window.events.focus(); document.events.visibilitychange(); await settle();
-	assert.equal(requests.length, closedCount);
-})().catch(err => { console.error(err); process.exitCode = 1; });
-`
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, node, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("base disk lifecycle: %v\n%s", err, output)
-	}
+	runNodeModule(t, `
+import {mockFetch, flush, requests, setValue, findButton, pageContext, mount, doc, win, Event} from '@shim';
+import create from '@js/pages/create.js';
+const dir = '/var/lib/kube-vm/base-disks/';
+const hostile = dir + 'evil"><img src=x onerror=alert(1)>.img';
+let files = [];
+let denied = false, gate = null;
+const configs = [{id: 'old', name: 'old', source: 'saved', payload: {kernel: 'k', mem: '1024', cpu: '1', base_disk: dir + 'archived.img'}}];
+mockFetch(req => {
+  if (req.path === '/api/v1/disks/base') {
+    if (gate) {
+      const g = gate, snapshot = [...files];
+      return g.then(() => ({ok: true, disks: snapshot}));
+    }
+    if (denied) return {status: 403, body: {ok: false, error: 'open base disk directory: permission denied'}};
+    if (req.headers.Authorization !== 'Bearer good-token') return {status: 401, body: {ok: false, error: 'unauthorized'}};
+    return {ok: true, disks: [...files]};
+  }
+  if (req.path === '/api/v1/vms/start') return {ok: true, uid: 'disk-vm'};
+  return {ok: true, configs, vms: []};
+});
+const diskRequests = () => requests.filter(r => r.path === '/api/v1/disks/base');
+let page;
+const open = async () => {
+  if (page) page.dispose();
+  page = create(pageContext());
+  mount(page.el);
+  await flush();
+  return page.el.querySelector('#sec-storage select[name="base_disk"]');
+};
+const values = select => select.options.map(o => o.value);
+
+// Without a valid token the selector keeps only the "None" choice.
+let select = await open();
+assert.ok(select, 'base disk selector');
+assert.equal(diskRequests().length, 1);
+assert.equal(diskRequests()[0].headers.Authorization, undefined);
+assert.deepEqual(values(select), ['']);
+
+// The stored token (trimmed) authorises discovery, which is never cached.
+localStorage.setItem('kubevm_web_token', ' good-token ');
+files = [dir + 'ubuntu.img', hostile];
+select = await open();
+const req = diskRequests().at(-1);
+assert.equal(req.headers.Authorization, 'Bearer good-token');
+assert.equal(req.opts.cache, 'no-store');
+assert.deepEqual(values(select), ['', ...files]);
+// Filenames are rendered as text, never parsed as HTML.
+const hostileOption = select.options[2];
+assert.equal(hostileOption.textContent, 'evil"><img src=x onerror=alert(1)>.img');
+assert.equal(hostileOption.children.length, 0);
+assert.equal(page.el.querySelectorAll('img').length, 0);
+
+// Selecting a disk updates the summary with its short name.
+setValue(select, files[0], 'change');
+assert.equal(select.value, files[0]);
+assert.ok(page.el.querySelectorAll('.create-summary .chip-disk').some(c => c.textContent === 'ubuntu.img'));
+assert.match(page.el.querySelector('.create-summary .summary-text').textContent, /base ubuntu\.img/);
+
+// Reopening the form rediscovers new disks and keeps the selection.
+files.push(dir + 'new-build.img');
+select = await open();
+assert.deepEqual(values(select), ['', ...files]);
+assert.equal(select.value, files[0]);
+
+// A selected disk that disappeared stays selected and is marked as missing.
+const selected = files.shift();
+select = await open();
+assert.deepEqual(values(select), ['', ...files, selected]);
+assert.equal(select.value, selected);
+assert.equal(select.options.at(-1).textContent, 'ubuntu.img (not found)');
+
+// Loading a library configuration selects its base disk even if undiscovered.
+const loader = page.el.querySelector('select[aria-label="Start from a library configuration"]');
+setValue(loader, 'old', 'change');
+assert.equal(select.value, dir + 'archived.img');
+setValue(select, files[0], 'change');
+
+// The selected disk is sent with the launch request.
+findButton(page.el, 'Launch machine').click();
+await flush(20);
+const start = requests.filter(r => r.path === '/api/v1/vms/start').at(-1);
+assert.ok(start, 'start request');
+assert.equal(start.body.base_disk, files[0]);
+
+// A failed refresh reports the error and keeps the last good options.
+const status = () => page.el.querySelector('#sec-storage [role="status"]');
+assert.equal(status().hidden, true);
+const lastGood = values(select);
+denied = true;
+win.dispatchEvent(new Event('focus'));
+await flush();
+assert.equal(status().hidden, false);
+assert.match(status().textContent, /Could not load base disks: .*permission denied/);
+assert.deepEqual(values(select), lastGood);
+assert.equal(select.value, files[0]);
+denied = false;
+
+// Focus and visibility changes rediscover disks, but hidden tabs do not poll.
+files.push(dir + 'focused.img');
+let before = diskRequests().length;
+win.dispatchEvent(new Event('focus'));
+await flush();
+assert.equal(diskRequests().length, before + 1);
+assert.equal(status().hidden, true);
+assert.ok(values(select).includes(dir + 'focused.img'));
+doc.hidden = true;
+before = diskRequests().length;
+win.dispatchEvent(new Event('focus'));
+doc.dispatchEvent(new Event('visibilitychange'));
+await flush();
+assert.equal(diskRequests().length, before);
+doc.hidden = false;
+doc.dispatchEvent(new Event('visibilitychange'));
+await flush();
+assert.equal(diskRequests().length, before + 1);
+
+// A slow, older response never overwrites a newer list.
+let releaseOld;
+gate = new Promise(r => { releaseOld = r; });
+files = [dir + 'old-response.img'];
+win.dispatchEvent(new Event('focus'));
+await flush();
+gate = null;
+files = [dir + 'new-response.img'];
+win.dispatchEvent(new Event('focus'));
+await flush();
+releaseOld();
+await flush();
+assert.ok(values(select).includes(dir + 'new-response.img'));
+assert.ok(!values(select).includes(dir + 'old-response.img'));
+
+// Disposed pages stop listening.
+page.dispose();
+before = diskRequests().length;
+win.dispatchEvent(new Event('focus'));
+await flush();
+assert.equal(diskRequests().length, before);
+page = null;
+
+// An empty directory leaves only the "None" choice.
+files = [];
+select = await open();
+assert.deepEqual(values(select), ['']);
+assert.equal(select.value, '');
+`)
 }

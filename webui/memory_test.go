@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -94,93 +92,134 @@ func TestMemorySavedConfigValidation(t *testing.T) {
 }
 
 func TestMemoryFrontendSerializationAndStatus(t *testing.T) {
-	tag := regexp.MustCompile(`<input\b[^>]*\bid="start-memory-balancing"[^>]*>`).FindString(frontendHTML)
-	if tag == "" || strings.Contains(tag, "checked") || !strings.Contains(frontendHTML, `name="memory_min"`) {
-		t.Fatal("memory balancing form must be opt in with a floor")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	section := func(start, end string) string {
-		t.Helper()
-		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
-		if a < 0 || b <= a {
-			t.Fatalf("missing script section %q", start)
-		}
-		return frontendHTML[a:b]
-	}
-	script := `
-const assert = require('node:assert/strict');
-function normalizeBlockFields() { return {block: '', cow_base: '', cow_overlay: ''}; }
-function configNICs() { return []; }
-function guestVSockPortFromCmdline() { return ''; }
-function revealPanel() {}
-function clearProvisionRows() {}
-function clearSSHAccess() {}
-function collectSSHAccess() { return null; }
-function syncAutoTAPNames() {}
-function addNICRow() {}
-const document = {getElementById: () => null};
-const fields = new Map([
-	['mem', {value: '2048'}], ['memory_balancing', {checked: false}],
-	['nested_virtualization', {checked: false}], ['memory_min', {value: ''}]
-]);
-const startFormEl = {elements: {namedItem: key => fields.get(key)}};
-const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'}, serialConsoleEl = {checked: false};
-const nicRowsEl = {children: [], replaceChildren() {}};
-class FormData { get(key) { return fields.get(key)?.value || ''; } }
-` + section("function normalizeConfigPayload(", "function normalizeBlockFields(") +
-		section("function collectFormConfig(", "function newConfigID(") +
-		section("function memoryBalloonState(", "function createVMCard(") + `
-assert.equal(collectFormConfig().memory_balancing, false);
-assert.equal(collectFormConfig().nested_virtualization, false);
-assert.equal('memory_min' in collectFormConfig(), false);
-fields.get('nested_virtualization').checked = true;
-assert.equal(collectFormConfig().nested_virtualization, true);
-assert.match(configSummary(collectFormConfig()), /nested virtualization/);
-const nestedSaved = JSON.parse(JSON.stringify(normalizeConfigPayload(collectFormConfig())));
-fields.get('nested_virtualization').checked = false;
-applyFormConfig(nestedSaved);
-assert.equal(collectFormConfig().nested_virtualization, true);
-fields.get('memory_balancing').checked = true;
-assert.equal('memory_min' in collectFormConfig(), false);
-fields.get('memory_min').value = '768';
-let cfg = collectFormConfig();
-assert.equal(cfg.memory_balancing, true);
-assert.equal(cfg.memory_min, 768);
-assert.match(configSummary(cfg), /balanced.*768 MiB/);
-const saved = JSON.parse(JSON.stringify(normalizeConfigPayload(cfg)));
-fields.get('memory_balancing').checked = false; fields.get('memory_min').value = '';
-applyFormConfig(saved);
-assert.deepEqual(collectFormConfig(), cfg);
+	runNodeModule(t, `
+import {mockFetch, flush, requests, setValue, findButton, pageContext, mount, answerDialog} from '@shim';
+import create from '@js/pages/create.js';
+import {balloonStatus} from '@js/pages/common.js';
+const configs = [{id: 'plain', name: 'plain', source: 'saved', payload: {kernel: 'k', mem: '2048', cpu: '1'}}];
+mockFetch(req => {
+  if (req.path === '/api/v1/vms/start') return {ok: true, uid: req.body.uid || 'auto-vm'};
+  if (req.path === '/api/v1/configs/global' && req.method === 'POST') {
+    const config = {id: req.body.source === 'saved' ? 'mem' : 'r' + requests.length, name: req.body.name, source: req.body.source, payload: JSON.parse(JSON.stringify(req.body.payload))};
+    if (req.body.source === 'saved') configs.push(config);
+    return {ok: true, config};
+  }
+  return {ok: true, configs, disks: [], vms: []};
+});
+const starts = () => requests.filter(r => r.path === '/api/v1/vms/start');
+const saves = source => requests.filter(r => r.path === '/api/v1/configs/global' && r.method === 'POST' && r.body.source === source);
+const checkbox = (root, text) => {
+  const label = root.querySelectorAll('label').find(l => l.textContent.includes(text));
+  assert.ok(label, text);
+  return label.querySelector('input[type="checkbox"]');
+};
+const open = async query => {
+  const page = create(pageContext({query: query || {}}));
+  mount(page.el);
+  await flush();
+  const el = page.el;
+  return {
+    el,
+    balancing: checkbox(el.querySelector('#sec-memory'), 'Memory balancing'),
+    nested: checkbox(el.querySelector('#sec-basics'), 'Nested virtualization'),
+    floor: el.querySelector('#sec-memory input[name="memory_min"]'),
+    launch: findButton(el, 'Launch machine'),
+    problem: el.querySelector('.create-summary .alert'),
+    summary: () => el.querySelector('.create-summary .summary-text').textContent
+  };
+};
+
+// Memory balancing and nested virtualization are opt in; the floor is optional.
+let f = await open();
+assert.ok(f.floor, 'memory_min input');
+assert.equal(f.balancing.checked, false);
+assert.equal(f.nested.checked, false);
+assert.equal(f.floor.value, '');
+assert.equal(f.floor.disabled, true);
+setValue(f.el.querySelector('#sec-basics input[name="mem"]'), '2048');
+setValue(f.el.querySelector('#sec-basics input[name="uid"]'), 'mem-vm');
+f.launch.click();
+await flush(20);
+let start = starts().at(-1).body;
+assert.equal(start.memory_balancing, false);
+assert.equal(start.nested_virtualization, false);
+assert.equal('memory_min' in start, false);
+let recent = saves('recent').at(-1).body.payload;
+assert.equal(recent.memory_balancing, false);
+assert.equal(recent.nested_virtualization, false);
+assert.equal('memory_min' in recent, false);
+
+f.nested.click();
+assert.match(f.summary(), /nested virtualization/);
+f.balancing.click();
+assert.equal(f.floor.disabled, false);
+assert.match(f.summary(), /balanced \(min half\)/);
+setValue(f.floor, '768');
+assert.equal(f.problem.hidden, true);
+assert.match(f.summary(), /balanced \(min 768 MiB\)/);
 for (const floor of ['0', '-1', '2049', '1.5', 'abc']) {
-	fields.get('memory_min').value = floor;
-	assert.throws(collectFormConfig, /Minimum memory/);
+  setValue(f.floor, floor);
+  assert.equal(f.problem.hidden, false, floor);
+  assert.match(f.problem.textContent, /Minimum memory/, floor);
+  assert.equal(f.launch.disabled, true, floor);
 }
-fields.get('memory_min').value = '768'; fields.get('memory_balancing').checked = false;
-assert.throws(collectFormConfig, /requires balancing/);
-applyFormConfig({mem: '2048'});
-assert.equal(fields.get('memory_balancing').checked, false);
-assert.equal(fields.get('nested_virtualization').checked, false);
-assert.equal(fields.get('memory_min').value, '');
-assert.equal('memory_min' in collectFormConfig(), false);
-const now = Date.now(), balloon = {enabled: true, ready: false};
-assert.match(memoryBalloonState(balloon, now), /waiting for guest driver/);
-balloon.ready = true;
-assert.match(memoryBalloonState(balloon, now), /stale/);
-balloon.stats_updated_at = new Date(now - 14999).toISOString();
-assert.match(memoryBalloonState(balloon, now), /ready$/);
-balloon.error = 'guest statistics unavailable';
-assert.match(memoryBalloonState(balloon, now), /suspended.*guest statistics unavailable/);
-delete balloon.error;
-balloon.stats_updated_at = new Date(now - 15000).toISOString();
-assert.match(memoryBalloonState(balloon, now), /stale/);
-assert.match(memoryBalloonState({enabled: false}, now), /disabled/);
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("memory frontend: %v\n%s", err, output)
-	}
+setValue(f.floor, '768');
+f.balancing.click();
+assert.match(f.problem.textContent, /requires balancing/);
+assert.equal(f.launch.disabled, true);
+f.balancing.click();
+assert.equal(f.problem.hidden, true);
+
+// The floor is sent as a number together with the opt-ins.
+f.launch.click();
+await flush(20);
+const balanced = starts().at(-1).body;
+assert.equal(balanced.uid, 'mem-vm');
+assert.equal(balanced.mem, '2048');
+assert.equal(balanced.memory_balancing, true);
+assert.equal(balanced.memory_min, 768);
+assert.equal(balanced.nested_virtualization, true);
+recent = saves('recent').at(-1).body.payload;
+assert.equal(recent.memory_balancing, true);
+assert.equal(recent.memory_min, 768);
+assert.equal(recent.nested_virtualization, true);
+
+// Saved configurations round-trip through the library into the form.
+findButton(f.el, 'Save to library').click();
+await answerDialog('Save');
+await flush(10);
+const saved = saves('saved').at(-1).body.payload;
+assert.equal(saved.memory_balancing, true);
+assert.equal(saved.memory_min, 768);
+assert.equal(saved.nested_virtualization, true);
+f = await open({config: 'mem'});
+assert.equal(f.balancing.checked, true);
+assert.equal(f.nested.checked, true);
+assert.equal(f.floor.value, '768');
+assert.equal(f.floor.disabled, false);
+f.launch.click();
+await flush(20);
+assert.deepEqual(starts().at(-1).body, balanced);
+
+// Loading a configuration without memory options resets them.
+setValue(f.el.querySelector('select[aria-label="Start from a library configuration"]'), 'plain', 'change');
+assert.equal(f.balancing.checked, false);
+assert.equal(f.nested.checked, false);
+assert.equal(f.floor.value, '');
+assert.equal(f.floor.disabled, true);
+assert.doesNotMatch(f.summary(), /balanced|nested/);
+
+// Live balloon status.
+const now = Date.now();
+assert.equal(balloonStatus(undefined), 'disabled');
+assert.equal(balloonStatus({enabled: false}), 'disabled');
+assert.equal(balloonStatus({enabled: true, ready: false}), 'waiting for guest driver');
+assert.equal(balloonStatus({enabled: true, ready: true}), 'stale');
+assert.equal(balloonStatus({enabled: true, ready: true, stats_updated_at: new Date(now - 1000).toISOString()}), 'ready');
+assert.equal(balloonStatus({enabled: true, ready: true, stats_updated_at: new Date(now - 1000).toISOString(), error: 'guest statistics unavailable'}), 'suspended');
+// Statistics become stale exactly 15s after the last update, using an injectable clock.
+const updated = {enabled: true, ready: true, stats_updated_at: new Date(now).toISOString()};
+assert.equal(balloonStatus(updated, now + 14999), 'ready');
+assert.equal(balloonStatus(updated, now + 15000), 'stale');
+`)
 }

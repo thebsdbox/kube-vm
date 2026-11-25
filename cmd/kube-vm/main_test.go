@@ -15,11 +15,7 @@ import (
 )
 
 func TestOldGeneratedConfigRestoresBaseDisksWithoutReset(t *testing.T) {
-	base, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.MkdirTemp(base, ".legacy-config-")
+	dir, err := os.MkdirTemp(secureTestBase(t, "../.."), ".legacy-config-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,4 +272,26 @@ func TestStandaloneAliasesPreserveConfig(t *testing.T) {
 			t.Errorf("%s: got %v", alias, got)
 		}
 	}
+}
+
+// secureTestBase returns preferred, or the user's home directory, when its
+// ancestors pass the protected-configuration checks (which reject group or
+// world writable directories such as /tmp and some shared checkouts).
+func secureTestBase(t *testing.T, preferred string) string {
+	t.Helper()
+	candidates := []string{preferred}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, home)
+	}
+	for _, candidate := range candidates {
+		candidate, err := filepath.Abs(candidate)
+		if err != nil {
+			continue
+		}
+		if _, err := sharedconfig.Load(filepath.Join(candidate, ".secure-test-probe"), false, false); err == nil {
+			return candidate
+		}
+	}
+	t.Skip("no directory with operator-owned, non-writable ancestors for protected configuration tests")
+	return ""
 }

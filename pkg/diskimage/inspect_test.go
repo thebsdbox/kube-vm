@@ -251,13 +251,15 @@ func TestInspectExt4CreatedDeletedModifiedAndSymlinks(t *testing.T) {
 			if err := filesystem.Chtimes("changed", stamp, stamp, stamp); err != nil {
 				t.Fatal(err)
 			}
-			if err := filesystem.Remove("deleted"); err != nil {
-				t.Fatal(err)
-			}
 			if err := filesystem.Symlink("/missing", "dangling"); err != nil {
 				t.Fatal(err)
 			}
 			if err := filesystem.Symlink("loop", "loop"); err != nil {
+				t.Fatal(err)
+			}
+			// go-diskfs v1.9.4 Remove clears the inode bitmap bit of the next inode
+			// (missing the 1-based adjustment), so allocate nothing after it.
+			if err := filesystem.Remove("deleted"); err != nil {
 				t.Fatal(err)
 			}
 			if err := filesystem.Close(); err != nil {

@@ -1,9 +1,14 @@
 package webui
 
 import (
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -15,1887 +20,2067 @@ func TestFrontendExposesVSockLaunchFieldsWithoutCaching(t *testing.T) {
 	if recorder.Code != http.StatusOK || recorder.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("frontend status=%d cache=%q", recorder.Code, recorder.Header().Get("Cache-Control"))
 	}
-	for _, field := range []string{`name="vsock"`, `name="vsock-cid"`} {
-		if !strings.Contains(recorder.Body.String(), field) {
-			t.Errorf("frontend missing %s", field)
-		}
+	if !strings.Contains(recorder.Body.String(), `src="/assets/js/app.js"`) {
+		t.Fatal("frontend shell does not load the application module")
 	}
-	if strings.Index(recorder.Body.String(), `name="vsock"`) > strings.Index(recorder.Body.String(), `id="advanced-start-fields"`) {
-		t.Fatal("guest vsock port must be visible in the main launch form")
-	}
+	runNodeModule(t, `
+import {doc, mockFetch, flush, requests, setValue, findButton, pageContext} from '@shim';
+import create from '@js/pages/create.js';
+mockFetch(req => req.path === '/api/v1/vms/start' ? {ok: true, uid: 'vsock-vm'} : {ok: true, configs: [], disks: [], vms: []});
+const page = create(pageContext());
+doc.body.appendChild(page.el);
+await flush();
+const advanced = page.el.querySelector('#sec-advanced');
+assert.ok(advanced, 'advanced section');
+for (const name of ['vsock', 'vsock-cid']) {
+  const input = advanced.querySelector('input[name="' + name + '"]');
+  assert.ok(input, name);
+  assert.equal(input.value, '');
+  // The guest vsock fields are always visible, never inside a collapsed disclosure.
+  for (let p = input.parentNode; p; p = p.parentNode) assert.notEqual(p.localName, 'details', name);
+}
+setValue(advanced.querySelector('[name="vsock"]'), '1024');
+setValue(advanced.querySelector('[name="vsock-cid"]'), '7');
+findButton(page.el, 'Launch machine').click();
+await flush(20);
+const start = requests.find(r => r.path === '/api/v1/vms/start');
+assert.ok(start);
+assert.equal(start.body.vsock, '1024');
+assert.equal(start.body['vsock-cid'], '7');
+`)
 }
 
 func TestConfigurationLibraryHeaderMatchesCollapsiblePanels(t *testing.T) {
-	for _, text := range []string{
-		`<details class="panel" id="saved-configurations">`,
-		`<summary><div><strong>Configuration library</strong><small>Save a setup once. Launch it again in a click.</small></div></summary>`,
-		`const configPanelEl = document.getElementById('saved-configurations');`,
-		`if (configPanelEl) configPanelEl.open = isVisible;`,
-		`configPanelEl.addEventListener('toggle', () => localStorage.setItem(savedConfigVisibilityKey, configPanelEl.open ? '1' : '0'));`,
-	} {
-		if !strings.Contains(frontendHTML, text) {
-			t.Errorf("configuration library header missing %q", text)
-		}
-	}
+	runNodeModule(t, `
+import {doc, mockFetch, flush, pageContext} from '@shim';
+import library from '@js/pages/library.js';
+const configs = [
+  {id: 'global-default', name: 'Global Default', source: 'global', payload: {kernel: 'bzImage'}},
+  {id: 's1', name: 'web server', source: 'saved', payload: {kernel: 'k', mem: '2048', cpu: '2'}, updated_at: '2024-01-02'},
+  {id: 't1', name: 'k3s node', source: 'template', payload: {kernel: 'k'}},
+  {id: 'r1', name: 'run:vm1', source: 'recent', payload: {kernel: 'k'}}
+];
+mockFetch(req => req.path === '/api/v1/configs/global' ? {ok: true, configs} : {ok: true});
+const ctx = pageContext();
+const page = library(ctx);
+doc.body.appendChild(page.el);
+await flush();
+assert.equal(ctx.titles.at(-1), 'Library');
+assert.ok(ctx.actions.some(a => a.textContent.includes('New configuration')));
+assert.ok(ctx.actions.some(a => a.textContent.includes('Import')));
+const tabs = page.el.querySelectorAll('.segmented button');
+const sources = tabs.map(b => b.dataset.source);
+for (const s of ['all', 'saved', 'global', 'template', 'recent']) assert.ok(sources.includes(s), s);
+const tab = s => tabs.find(b => b.dataset.source === s);
+assert.ok(tab('all').classList.contains('active'));
+assert.match(tab('all').textContent, /4/);
+assert.match(tab('saved').textContent, /1/);
+assert.equal(page.el.querySelectorAll('.lib-card').length, 4);
+tab('saved').click();
+assert.ok(tab('saved').classList.contains('active'));
+assert.ok(!tab('all').classList.contains('active'));
+assert.deepEqual(page.el.querySelectorAll('.lib-card h3').map(h => h.textContent), ['web server']);
+assert.match(page.el.textContent, /Promote one to make it global/);
+// A deep link selects the source tab directly.
+const deep = library(pageContext({query: {source: 'recent'}}));
+await flush();
+assert.deepEqual(deep.el.querySelectorAll('.lib-card h3').map(h => h.textContent), ['run:vm1']);
+`)
 }
 
 func TestStartPlaintextCheckpointMarkup(t *testing.T) {
-	input := regexp.MustCompile(`<input\b[^>]*\bid="start-no-encryption"[^>]*>`).FindString(frontendHTML)
-	if input == "" || !strings.Contains(input, `type="checkbox"`) {
-		t.Fatal("missing new-VM plaintext checkpoint checkbox")
-	}
-	if regexp.MustCompile(`\s(?:name|checked)\b`).MatchString(input) {
-		t.Fatalf("plaintext opt-out must default unchecked and have no FormData name: %s", input)
-	}
-	advanced := strings.Index(frontendHTML, `id="advanced-start-fields"`)
-	if advanced < 0 || strings.Index(frontendHTML, input) < advanced {
-		t.Fatal("plaintext checkpoint opt-out must be in advanced launch fields")
-	}
+	runNodeModule(t, `
+import {doc, mockFetch, flush, setValue, findButton, pageContext} from '@shim';
+import create from '@js/pages/create.js';
+mockFetch(() => ({ok: true, configs: [{id: 'c1', name: 'cfg', source: 'saved', payload: {kernel: 'k', snapshot: '/snap'}}], disks: []}));
+const page = create(pageContext());
+doc.body.appendChild(page.el);
+await flush();
+const label = page.el.querySelectorAll('label').find(l => l.textContent.includes('Checkpoint input is unencrypted'));
+assert.ok(label, 'plaintext checkpoint checkbox');
+const input = label.querySelector('input');
+assert.equal(input.type, 'checkbox');
+assert.equal(input.checked, false);
+assert.equal(input.getAttribute('name'), null); // Never part of a saved form/config.
+assert.ok(page.el.querySelector('#sec-storage').contains(label));
+assert.match(label.textContent, /Never saved/);
+// Loading another configuration or resetting the form clears the launch-only opt-out.
+input.click();
+assert.equal(input.checked, true);
+setValue(page.el.querySelector('select[aria-label="Start from a library configuration"]'), 'c1', 'change');
+assert.equal(input.checked, false);
+input.click();
+findButton(page.el, 'Reset form').click();
+assert.equal(input.checked, false);
+`)
+}
+
+func TestPauseFrontendPayload(t *testing.T) {
+	runNodeModule(t, `
+import {mockFetch, requests, flush, lastDialog, answerDialog, openDialogs} from '@shim';
+import {pauseVM} from '@js/pages/common.js';
+mockFetch(req => req.path === '/api/v1/vms' ? {ok: true, vms: []} : {ok: true});
+const uid = 'vm &?';
+const pauses = () => requests.filter(r => r.path === '/api/v1/vms/pause');
+const option = label => lastDialog().querySelectorAll('label.check').find(l => l.textContent.includes(label)).input;
+async function pause(vm, {toDisk = false, wake, plain = false, confirmPause = true, confirmPlain = true} = {}) {
+  requests.length = 0;
+  const done = pauseVM(vm);
+  await flush();
+  assert.match(lastDialog().textContent, /Pause vm &\?/);
+  const plainInput = lastDialog().querySelectorAll('input[type="checkbox"]')[2];
+  assert.equal(plainInput.disabled, true, 'plaintext opt-out needs pause to disk');
+  if (toDisk) lastDialog().querySelectorAll('input[type="checkbox"]')[0].click();
+  if (wake !== undefined && option('Wake on network').checked !== wake) option('Wake on network').click();
+  if (plain) option('Write memory unencrypted').click();
+  await answerDialog(confirmPause);
+  let warning = '';
+  if (openDialogs().length) {
+    warning = lastDialog().textContent;
+    await answerDialog(confirmPlain);
+  }
+  await done;
+  assert.equal(openDialogs().length, 0);
+  return {sent: pauses(), warning};
+}
+for (const [opts, expected] of [
+  [{wake: false}, {to_disk: false, wake_on_network: false}],
+  [{toDisk: true, wake: false}, {to_disk: true, wake_on_network: false}],
+  [{wake: true}, {to_disk: false, wake_on_network: true}],
+  [{toDisk: true, wake: true}, {to_disk: true, wake_on_network: true}],
+  [{wake: true, plain: true}, {to_disk: false, wake_on_network: true}],
+  [{toDisk: true, wake: true, plain: true}, {to_disk: true, wake_on_network: true, no_encryption: true}]
+]) {
+  const {sent, warning} = await pause({uid, state: 'running'}, opts);
+  assert.equal(sent.length, 1, JSON.stringify(opts));
+  const req = sent[0];
+  assert.equal(req.method, 'POST');
+  assert.equal(req.query.uid, uid);
+  assert.deepEqual(Object.keys(req.query), ['uid']);
+  assert.equal(req.headers['Content-Type'], 'application/json');
+  assert.deepEqual(req.body, expected, JSON.stringify(opts));
+  assert.equal(warning !== '', !!expected.no_encryption, 'only plaintext pause-to-disk warns');
+  if (warning) assert.match(warning, /without encryption/);
+  assert.ok(requests.some(r => r.path === '/api/v1/vms'), 'pause refreshes the VM list');
+}
+// The wake default follows the VM's current policy.
+for (const [wake, want] of [[undefined, true], [true, true], [false, false]]) {
+  const done = pauseVM({uid, state: 'running', wake_on_network: wake});
+  await flush();
+  assert.equal(option('Wake on network').checked, want);
+  await answerDialog(false);
+  await done;
+}
+// Unticking pause-to-disk clears and disables the plaintext choice.
+{
+  const done = pauseVM({uid, state: 'running'});
+  await flush();
+  const [disk, , plain] = lastDialog().querySelectorAll('input[type="checkbox"]');
+  disk.click();
+  plain.click();
+  assert.equal(plain.checked, true);
+  disk.click();
+  assert.equal(plain.checked, false);
+  assert.equal(plain.disabled, true);
+  await answerDialog(true);
+  await done;
+  assert.deepEqual(pauses().at(-1).body, {to_disk: false, wake_on_network: true});
+}
+// Declining either the pause dialog or the plaintext warning sends nothing.
+assert.equal((await pause({uid, state: 'running'}, {confirmPause: false})).sent.length, 0);
+const declined = await pause({uid, state: 'running'}, {toDisk: true, plain: true, confirmPlain: false});
+assert.match(declined.warning, /without encryption/);
+assert.equal(declined.sent.length, 0);
+assert.equal(requests.length, 0);
+`)
+}
+
+func TestMemoryEncryptionActionFrontend(t *testing.T) {
+	runNodeModule(t, `
+import {mockFetch, requests, flush, lastDialog, answerDialog, openDialogs, setValue, toasts} from '@shim';
+import {saveVM, restoreVM, resumeVM, pauseVM, defaultSnapshotPath} from '@js/pages/common.js';
+let fail = false;
+mockFetch(req => {
+  if (req.path === '/api/v1/vms') return {ok: true, vms: []};
+  return fail ? {status: 500, body: {ok: false, error: 'encryption key unavailable'}} : {ok: true};
+});
+const uid = 'vm &?';
+const vm = {uid, state: 'running'};
+const snapshotPath = '/snap shots/a?b';
+const actions = () => requests.filter(r => r.path !== '/api/v1/vms');
+// run opens the save/restore dialog, fills it in and answers every dialog.
+async function run(action, {path = snapshotPath, plain = false, answers = [true, true]} = {}) {
+  requests.length = 0;
+  const done = action(vm).then(() => 'done', err => err);
+  await flush();
+  const dialog = lastDialog();
+  const input = dialog.querySelector('input[name="path"]');
+  assert.equal(input.value, defaultSnapshotPath(uid));
+  const plainInput = dialog.querySelector('label.check input');
+  assert.equal(plainInput.checked, false, 'plaintext checkpoints are opt-in on every dialog');
+  setValue(input, path);
+  if (plain) plainInput.click();
+  const prompts = [];
+  for (const answer of answers) {
+    if (!openDialogs().length) break;
+    prompts.push(lastDialog().textContent);
+    await answerDialog(answer);
+  }
+  const result = await Promise.race([done, flush(4).then(() => 'pending')]);
+  return {sent: actions(), prompts, result, dialog};
+}
+for (const [action, name] of [[saveVM, 'save'], [restoreVM, 'restore']]) {
+  // Default: encrypted checkpoint, no JSON body.
+  let r = await run(action);
+  assert.equal(r.result, 'done');
+  assert.equal(r.sent.length, 1);
+  assert.equal(r.sent[0].path, '/api/v1/vms/' + name);
+  assert.equal(r.sent[0].method, 'POST');
+  assert.deepEqual(r.sent[0].query, {uid, path: snapshotPath});
+  assert.equal(r.sent[0].rawBody, undefined);
+  assert.equal(r.sent[0].headers['Content-Type'], undefined);
+  assert.equal(r.prompts.length, name === 'restore' ? 2 : 1, name + ' confirmation count');
+  if (name === 'restore') {
+    assert.match(r.prompts[1], /Current guest state is replaced and the current VM will stop/);
+    assert.ok(!/PLAINTEXT/.test(r.prompts[1]));
+  }
+  // Plaintext opt-out sends {no_encryption: true} after an explicit warning.
+  r = await run(action, {plain: true});
+  assert.equal(r.result, 'done');
+  assert.equal(r.sent.length, 1);
+  assert.equal(r.sent[0].headers['Content-Type'], 'application/json');
+  assert.deepEqual(r.sent[0].body, {no_encryption: true});
+  assert.equal(r.prompts.length, 2);
+  if (name === 'save') assert.match(r.prompts[1], /unencrypted guest memory/);
+  else {
+    assert.match(r.prompts[1], /current VM will stop/);
+    assert.match(r.prompts[1], /PLAINTEXT checkpoint input only/);
+    assert.match(r.prompts[1], /Encrypted input is rejected/);
+    assert.match(r.prompts[1], /Future memory writes keep encryption/);
+    assert.ok(toasts().some(t => /reconnect the console/.test(t)), 'restore asks to reconnect the console');
+  }
+  // Declining the warning sends nothing.
+  r = await run(action, {plain: true, answers: [true, false]});
+  assert.equal(r.result, 'done');
+  assert.equal(r.sent.length, 0);
+  assert.equal(requests.length, 0, 'no refresh after a declined ' + name);
+  // Cancelling the path dialog sends nothing.
+  r = await run(action, {answers: [false]});
+  assert.equal(r.result, 'done');
+  assert.equal(requests.length, 0);
+  // A blank path keeps the dialog open with an error and sends nothing.
+  r = await run(action, {path: '   ', answers: [true]});
+  assert.equal(r.result, 'pending');
+  assert.equal(requests.length, 0);
+  assert.ok(r.dialog.open);
+  assert.match(r.dialog.querySelector('.modal-error').textContent, /Enter a checkpoint path/);
+  await answerDialog(false);
+  // A failing request rejects so the caller can report it.
+  fail = true;
+  r = await run(action, {plain: true});
+  assert.ok(r.result instanceof Error);
+  assert.match(r.result.message, /key unavailable/);
+  assert.deepEqual(r.sent[0].body, {no_encryption: true});
+  fail = false;
+  // The opt-out never sticks: the next dialog starts encrypted again.
+  r = await run(action, {answers: [false]});
+}
+// Resume never carries an encryption body.
+requests.length = 0;
+await resumeVM(vm);
+assert.equal(actions()[0].path, '/api/v1/vms/resume');
+assert.deepEqual(actions()[0].query, {uid});
+assert.equal(actions()[0].rawBody, undefined);
+fail = true;
+await assert.rejects(resumeVM(vm), /key unavailable/);
+fail = false;
+// The pause dialog also starts with plaintext memory writes unticked.
+const pending = pauseVM(vm);
+await flush();
+const plainPause = lastDialog().querySelectorAll('label.check').find(l => l.textContent.includes('Write memory unencrypted')).input;
+assert.equal(plainPause.checked, false);
+await answerDialog(false);
+await pending;
+// Plaintext choices are never written to browser storage.
+assert.equal(localStorage.length, 0);
+assert.equal(sessionStorage.length, 0);
+`)
 }
 
 func TestProvisionAndSSHAccessFrontend(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	section := func(start, end string) string {
-		t.Helper()
-		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
-		if a < 0 || b <= a {
-			t.Fatalf("missing script section %q", start)
-		}
-		return frontendHTML[a:b]
-	}
-	script := `
-const assert = require('node:assert/strict');
-class Element {
-	constructor() { this.children = []; this.dataset = {}; this.style = {}; this.value = ''; this.files = []; this.events = {}; this.checked = false; }
-	appendChild(child) { this.children.push(child); child.parent = this; return child; }
-	addEventListener(event, fn) { this.events[event] = fn; }
-	replaceChildren() { this.children = []; }
-	remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
-	querySelector(selector) {
-		const key = selector.match(/data-provision="([^"]+)"/)[1];
-		return this.children.flatMap(child => [child, ...child.children]).find(child => child.dataset.provision === key);
-	}
+	runNodeModule(t, `
+import {doc, Event, mockFetch, flush, requests, setValue, findButton, pageContext, lastDialog, answerDialog, toasts} from '@shim';
+import create from '@js/pages/create.js';
+import {collectConfig, defaultFormState, validateProvisionEntries, normalizeConfigPayload, buildStartPayload} from '@js/vmconfig.js';
+import {saveConfig} from '@js/configs.js';
+
+let failStart = false, failRecent = false, failVMs = false;
+const library = [
+  {id: 'ssh', name: 'ssh saved', source: 'saved', payload: {kernel: 'k', base_disk: '/base.img', ssh_access: {user: 'guest', home: '/home/guest'}}},
+  {id: 'plain', name: 'plain', source: 'saved', payload: {kernel: 'k', base_disk: '/base.img'}},
+  {id: 'unsafe', name: 'unsafe', source: 'saved', payload: {kernel: 'k', snapshot: '/checkpoint', no_encryption: true}}
+];
+mockFetch(req => {
+  if (req.path === '/api/v1/vms/start') return failStart ? {status: 500, body: {ok: false, error: 'start rejected'}} : {ok: true, uid: 'test'};
+  if (req.path === '/api/v1/configs/global' && req.method === 'POST') {
+    if (failRecent && req.body.source === 'recent') return {status: 500, body: {ok: false, error: 'recent upload rejected'}};
+    return {ok: true, config: {...req.body, id: req.body.id || 'generated'}};
+  }
+  if (req.path === '/api/v1/configs/global') return {ok: true, configs: library};
+  if (req.path === '/api/v1/disks/base') return {ok: true, disks: ['/base.img']};
+  if (req.path === '/api/v1/vms') return failVMs ? {status: 500, body: {ok: false, error: 'refresh rejected'}} : {ok: true, vms: []};
+  if (req.path === '/api/v1/console/open') return {status: 503, body: {ok: false, error: 'console unavailable'}};
+  return {ok: true};
+});
+
+// SSH access is strictly opt-in and needs a fresh disk.
+const fresh = extra => ({...defaultFormState(), base_disk: '/base.img', ...extra});
+assert.equal('ssh_access' in collectConfig(fresh({ssh_user: 'root', ssh_home: '/root'})), false); // Text alone never opts in.
+assert.deepEqual(collectConfig(fresh({ssh_enabled: true, ssh_user: 'root', ssh_home: '/root'})).ssh_access, {user: 'root', home: '/root'});
+assert.deepEqual(collectConfig(fresh({ssh_enabled: true, ssh_user: 'root'})).ssh_access, {user: 'root'});
+assert.deepEqual(collectConfig(fresh({ssh_enabled: true, ssh_home: ' /home/test '})).ssh_access, {home: '/home/test'});
+assert.deepEqual(collectConfig(fresh({ssh_enabled: true, ssh_home: '/home/test', base_disk: '', cow_base: '/base', cow_overlay: '/fresh'})).ssh_access, {home: '/home/test'});
+for (const invalid of [{base_disk: ''}, {base_disk: '', cow_base: '/base'}, {base_disk: '', cow_overlay: '/fresh'}, {snapshot: '/snapshot'}]) {
+  assert.throws(() => collectConfig(fresh({ssh_enabled: true, ssh_home: '/home/test', ...invalid})), /requires a base disk/);
 }
-const elements = new Map();
-const document = {createElement: () => new Element(), getElementById(id) {
-	if (!elements.has(id)) elements.set(id, new Element());
-	return elements.get(id);
-}};
-const statusEl = {}, configStatusEl = {}, consoleStatus = {};
-const startFormEl = new Element(), startConnectEl = {checked: false};
-startFormEl.elements = {namedItem: () => null};
-function revealPanel() {}
-function refreshNetworkModeUI() {}
-function syncAutoTAPNames() {}
-const natModeEl = {checked: false}, cmdlineInputEl = {};
-const serialConsoleEl = {checked: false}, vhostNetEl = {checked: false};
-const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
-const nicRowsEl = {children: [], replaceChildren() { this.children = []; }};
-function addNICRow(nic) { nicRowsEl.children.push({querySelector: selector => {
-	const key = selector.match(/data-nic="([^"]+)"/)[1];
-	return key === 'tap' ? {value: nic.tap || '', dataset: {autoTap: 'false'}} : {value: nic.nat ? 'nat' : nic.vhost ? 'tap-vhost' : nic.tap ? 'tap' : 'none'};
-}}); }
-const container = document.getElementById('provision-rows');
-let config = {base_disk: '/base.img', uid: 'test'};
-class FormData {
-	constructor() { this.values = {...config}; }
-	entries() { return Object.entries(this.values); }
-	get(key) { return this.values[key]; }
-	set(key, value) { this.values[key] = value; }
-}
-const collectFormConfig = () => {
-	const cfg = normalizeConfigPayload(config);
-	delete cfg.ssh_access;
-	const access = collectSSHAccess(cfg);
-	if (access) cfg.ssh_access = access;
-	return cfg;
-};
-let skipRememberRecentOnce = false, failAPI = false, failRemember = false, failRefresh = false;
-let consoleOpened = false;
-const requests = [], remembered = [], stored = new Map();
-const localStorage = {setItem(key, value) { stored.set(key, value); }};
-const recentConfigKey = 'recent';
-async function api(url, options) {
-	requests.push({url, options});
-	if (failAPI) throw new Error('rejected');
-	return {uid: 'test'};
-}
-async function refresh() { if (failRefresh) throw new Error('refresh rejected'); }
-async function openConsoleWithRetry() { consoleOpened = true; }
-async function rememberRecentConfig(cfg) {
-	if (failRemember) { assert.equal(consoleOpened, true); throw new Error('recent upload rejected'); }
-	remembered.push(cfg); saveRecentConfigs([{payload: cfg}]);
-}
-` + section("function guestVSockPortFromCmdline(", "function addProvisionRow(") +
-		section("function addProvisionRow(", "function collectFormConfig(") +
-		section("function saveRecentConfigs(", "function guestVSockPortFromCmdline(") +
-		section("async function saveConfigToServer(", "async function deleteConfigFromServer(") +
-		section("function applyFormConfig(", "function configSummary(") +
-		section("function ensureDHCPInCmdline(", "function applyTheme(") +
-		section("let startPending = false;", "const refreshBtn =") + `
-const field = (row, key) => row.querySelector('[data-provision="' + key + '"]');
+
+// Provisioning validation (performed before any file content is read).
+const fileEntry = (path, extra = {}) => ({path, directory: false, mode: '', uid: '', gid: '', hasFile: true, size: 4, ...extra});
+const disk = {base_disk: '/base.img'};
+assert.throws(() => validateProvisionEntries([fileEntry('/etc/key')], {}), /requires a base disk/);
+assert.throws(() => validateProvisionEntries([fileEntry('/etc/key')], {...disk, snapshot: '/snapshot'}), /cannot resume/);
+assert.equal(validateProvisionEntries([fileEntry('/etc/key'), {path: '/etc/dir', directory: true}], {cow_base: '/base', cow_overlay: '/new'}).length, 2);
+assert.throws(() => validateProvisionEntries([fileEntry('/bad/../path')], disk), /canonical/);
+assert.throws(() => validateProvisionEntries([fileEntry('/etc/key', {mode: '0888'})], disk), /octal/);
+assert.throws(() => validateProvisionEntries([fileEntry('/etc/key', {uid: '-1'})], disk), /UID/);
+assert.throws(() => validateProvisionEntries([fileEntry('/etc/key', {hasFile: false})], disk), /Select a local file/);
+assert.throws(() => validateProvisionEntries([fileEntry('/etc/key', {size: 4 * 1024 * 1024 + 1})], disk), /exceeds 4 MiB/);
+assert.throws(() => validateProvisionEntries([fileEntry('/same'), fileEntry('/same')], disk), /Duplicate/);
+assert.throws(() => validateProvisionEntries(Array.from({length: 129}, (_, i) => ({path: '/d' + i, directory: true})), disk), /128/);
+
+const ctx = pageContext();
+const page = create(ctx);
+doc.body.appendChild(page.el);
+await flush();
+const $ = sel => page.el.querySelector(sel);
+const input = name => $('[name="' + name + '"]');
+const labelled = text => page.el.querySelectorAll('label').find(l => l.textContent.includes(text)).querySelector('input');
+const launchBtn = findButton(page.el, 'Launch machine');
+const starts = () => requests.filter(r => r.path === '/api/v1/vms/start');
+const lastStart = () => starts().at(-1).body;
+const recents = () => requests.filter(r => r.path === '/api/v1/configs/global' && r.method === 'POST' && r.body.source === 'recent');
+const lastRecent = () => recents().at(-1).body.payload;
+const launch = async () => { launchBtn.click(); await flush(20); };
+const provRows = () => page.el.querySelectorAll('.prov-row');
+const sshToggle = labelled('Inject SSH access');
+const loader = $('select[aria-label="Start from a library configuration"]');
 function fileRow(path = '/etc/key', bytes = [0, 255, 128, 10]) {
-	addProvisionRow(false);
-	const row = container.children.at(-1);
-	field(row, 'path').value = path;
-	field(row, 'file').files = [{size: bytes.length, arrayBuffer: async () => Uint8Array.from(bytes).buffer}];
-	return row;
+  findButton(page.el, 'Add file').click();
+  const row = provRows().at(-1);
+  setValue(row.querySelector('[aria-label="Guest path"]'), path);
+  const file = row.querySelector('[aria-label="Local file"]');
+  file.files = [{size: bytes.length, arrayBuffer: async () => Uint8Array.from(bytes).buffer}];
+  file.dispatchEvent(new Event('change'));
+  return row;
 }
-const submit = () => startFormEl.events.submit({preventDefault() {}, target: startFormEl});
-const sshEnabled = document.getElementById('ssh-access-enabled');
-const sshUser = document.getElementById('ssh-access-user');
-const sshHome = document.getElementById('ssh-access-home');
-(async () => {
-	assert.equal(collectSSHAccess(config), null);
-	sshUser.value = 'root'; sshHome.value = '/root';
-	assert.equal(collectSSHAccess(config), null); // Text alone never opts in.
-	sshEnabled.checked = true;
-	assert.deepEqual(collectSSHAccess(config), {user: 'root', home: '/root'});
-	sshHome.value = '';
-	assert.deepEqual(collectSSHAccess(config), {user: 'root'});
-	sshUser.value = ''; sshHome.value = ' /home/test ';
-	assert.deepEqual(collectSSHAccess(config), {home: '/home/test'});
-	assert.deepEqual(collectSSHAccess({cow_base: '/base', cow_overlay: '/fresh'}), {home: '/home/test'});
-	for (const invalid of [{}, {cow_base: '/base'}, {cow_overlay: '/fresh'}, {...config, snapshot: '/snapshot'}]) {
-		assert.throws(() => collectSSHAccess(invalid), /requires a base disk/);
-	}
-	sshHome.value = ' ';
-	await submit();
-	assert.equal(requests.length, 0);
-	assert.match(statusEl.textContent, /requires a guest username/);
-	assert.equal(sshEnabled.checked, true);
-	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
-	clearSSHAccess();
-	let row = fileRow();
-	field(row, 'mode').value = '0640'; field(row, 'uid').value = '123'; field(row, 'gid').value = '456';
-	addProvisionRow(true); field(container.children.at(-1), 'path').value = '/etc/private';
-	let entries = await collectProvisionEntries(config);
-	assert.deepEqual(entries[0], {path: '/etc/key', directory: false, data: 'AP+ACg==', mode: '0640', uid: 123, gid: 456});
-	assert.deepEqual(entries[1], {path: '/etc/private', directory: true});
-	await assert.rejects(collectProvisionEntries({}), /requires a base disk/);
-	await assert.rejects(collectProvisionEntries({...config, snapshot: '/snapshot'}), /cannot resume/);
-	assert.equal((await collectProvisionEntries({cow_base: '/base', cow_overlay: '/new'})).length, 2);
-	field(row, 'path').value = '/bad/../path';
-	await assert.rejects(collectProvisionEntries(config), /canonical/);
-	field(row, 'path').value = '/etc/key';
-	field(row, 'mode').value = '0888';
-	await assert.rejects(collectProvisionEntries(config), /octal/);
-	field(row, 'mode').value = '';
-	field(row, 'uid').value = '-1';
-	await assert.rejects(collectProvisionEntries(config), /UID/);
-	field(row, 'uid').value = '';
-	field(row, 'file').files = [];
-	await assert.rejects(collectProvisionEntries(config), /Select a local file/);
-	clearProvisionRows(); row = fileRow();
-	field(row, 'file').files[0].size = 4 * 1024 * 1024 + 1;
-	await assert.rejects(collectProvisionEntries(config), /exceeds 4 MiB/);
-	clearProvisionRows(); fileRow('/same'); fileRow('/same');
-	await assert.rejects(collectProvisionEntries(config), /Duplicate/);
-	clearProvisionRows();
-	for (let i = 0; i < 129; i++) addProvisionRow(true);
-	assert.equal(container.children.length, 128);
-	container.children.push(new Element());
-	await assert.rejects(collectProvisionEntries(config), /128/);
-	clearProvisionRows(); row = fileRow();
-	field(row, 'path').value = 'invalid';
-	await submit();
-	assert.equal(requests.length, 0); assert.equal(container.children.length, 1);
-	assert.equal(document.getElementById('provision-fields').disabled, false);
-	field(row, 'path').value = '/etc/key';
-	failAPI = true; await submit();
-	assert.equal(container.children.length, 1); // Retain selected file for retry.
-	assert.match(statusEl.textContent, /start failed/);
-	assert.equal(startPending, false);
-	failAPI = false; await submit();
-	const request = requests.at(-1);
-	assert.equal(request.options.headers['Content-Type'], 'application/json');
-	assert.equal(JSON.parse(request.options.body).provision[0].data, 'AP+ACg==');
-	assert.equal('ssh_access' in JSON.parse(request.options.body), false);
-	config.io_uring_block = true; config.io_uring_queue_depth = 64;
-	config.vsock = '1024'; config['vsock-cid'] = '7';
-	await submit();
-	assert.equal(JSON.parse(requests.at(-1).options.body).io_uring_block, true);
-	assert.equal(JSON.parse(requests.at(-1).options.body).io_uring_queue_depth, 64);
-	assert.equal(remembered.at(-1).io_uring_block, true);
-	assert.equal(remembered.at(-1).io_uring_queue_depth, 64);
-	assert.equal(JSON.parse(requests.at(-1).options.body).vsock, '1024');
-	assert.equal(JSON.parse(requests.at(-1).options.body)['vsock-cid'], '7');
-	assert.equal(remembered.at(-1).vsock, '1024');
-	assert.equal(remembered.at(-1)['vsock-cid'], '7');
-	config.nics = [{tap: '', nat: true, vhost: false, mac: '02:00:00:00:00:01'}, {tap: 'tap1', nat: false, vhost: true}];
-	assert.deepEqual(collectFormConfig().nics, config.nics);
-	await submit();
-	assert.equal(statusEl.textContent, 'started test');
-	const multiNICStart = JSON.parse(requests.at(-1).options.body);
-	assert.deepEqual(multiNICStart.nics, config.nics);
-	assert.equal(multiNICStart.nat, true);
-	assert.equal(multiNICStart.tap, '');
-	assert.match(multiNICStart.cmdline, /ip=dhcp/);
-	assert.deepEqual(remembered.at(-1).nics, config.nics);
-	await saveConfigToServer(config, 'network', '');
-	assert.deepEqual(JSON.parse(requests.at(-1).options.body).payload.nics, config.nics);
-	saveRecentConfigs([{payload: config}]);
-	assert.deepEqual(JSON.parse(stored.get('recent'))[0].payload.nics, config.nics);
-	config.nics = [{tap: 'myvm-1', nat: false, vhost: false, auto_tap: true}];
-	await submit();
-	assert.deepEqual(JSON.parse(requests.at(-1).options.body).nics, [{tap: 'myvm-1', nat: false, vhost: false}]);
-	assert.equal(remembered.at(-1).nics[0].auto_tap, true);
-	config.nics = [];
-	await submit();
-	assert.deepEqual(JSON.parse(requests.at(-1).options.body).nics, []);
-	assert.equal('tap' in JSON.parse(requests.at(-1).options.body), false);
-	delete config.nics;
-	config.io_uring_block = false;
-	assert.equal(container.children.length, 0);
-	assert.equal(remembered.length, 5);
-	config.vsock = ''; config['vsock-cid'] = '';
-	config.cmdline = 'console=hvc0 ginit.vsock_port=1024';
-	await submit();
-	assert.equal(JSON.parse(requests.at(-1).options.body).vsock, '1024');
-	assert.equal(remembered.at(-1).vsock, '1024');
-	assert.equal(normalizeConfigPayload({cmdline: config.cmdline}).vsock, '1024');
-	assert.equal('provision' in remembered[0], false);
-	assert.equal(stored.get('recent').includes('AP+ACg=='), false);
-	assert.equal('provision' in normalizeConfigPayload({...config, provision: entries}), false);
-	const withVSock = normalizeConfigPayload({...config, vsock: 1024, 'vsock-cid': 7});
-	assert.equal(withVSock.vsock, '1024');
-	assert.equal(withVSock['vsock-cid'], '7');
-	saveRecentConfigs([{payload: {...config, provision: entries}}]);
-	assert.equal(stored.get('recent').includes('provision'), false);
-	await saveConfigToServer({...config, provision: entries}, 'safe', '');
-	assert.equal(requests.at(-1).options.body.includes('provision'), false);
-	row.children.at(-1).events.click(); // Remove remains usable.
+setValue(input('base_disk'), '/base.img', 'change');
 
-	sshEnabled.checked = true; sshUser.value = ' guest '; sshHome.value = '/home/guest';
-	row = fileRow('/etc/also-uploaded');
-	failAPI = true; await submit();
-	assert.equal(sshEnabled.checked, true);
-	assert.equal(sshUser.value, ' guest ');
-	assert.equal(sshHome.value, '/home/guest');
-	assert.equal(container.children.length, 1);
-	failAPI = false; await submit();
-	const combined = JSON.parse(requests.at(-1).options.body);
-	assert.deepEqual(combined.ssh_access, {user: 'guest', home: '/home/guest'});
-	assert.equal(combined.provision[0].path, '/etc/also-uploaded');
-	assert.equal(sshEnabled.checked, false);
-	assert.equal(sshUser.value, ''); assert.equal(sshHome.value, '');
-	assert.equal(container.children.length, 0);
-	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
-	assert.deepEqual(remembered.at(-1).ssh_access, combined.ssh_access);
-	const oneShot = {...config, ssh_access: combined.ssh_access, provision: entries};
-	assert.deepEqual(normalizeConfigPayload(oneShot).ssh_access, combined.ssh_access);
-	assert.deepEqual(normalizeConfigPayload({...oneShot, ssh_access: {...combined.ssh_access, private_key: 'secret'}}).ssh_access, combined.ssh_access);
-	saveRecentConfigs([{payload: oneShot}]);
-	assert.deepEqual(JSON.parse(stored.get('recent'))[0].payload.ssh_access, combined.ssh_access);
-	await saveConfigToServer(oneShot, 'safe', '');
-	const savedPayload = JSON.parse(requests.at(-1).options.body).payload;
-	assert.deepEqual(savedPayload.ssh_access, combined.ssh_access);
-	sshEnabled.checked = true; sshUser.value = 'root'; sshHome.value = '/root'; fileRow();
-	applyFormConfig(savedPayload);
-	assert.equal(sshEnabled.checked, true);
-	assert.equal(sshUser.value, 'guest'); assert.equal(sshHome.value, '/home/guest');
-	assert.equal(container.children.length, 0);
-	await submit();
-	const savedStart = JSON.parse(requests.at(-1).options.body);
-	assert.deepEqual(savedStart.ssh_access, combined.ssh_access);
-	assert.equal('provision' in savedStart, false);
-	applyFormConfig(config);
-	assert.equal(sshEnabled.checked, false);
-	assert.equal(sshUser.value, ''); assert.equal(sshHome.value, '');
-	await submit();
-	assert.equal('ssh_access' in JSON.parse(requests.at(-1).options.body), false);
-	startConnectEl.checked = true; failRemember = true; failRefresh = true;
-	await submit();
-	assert.equal(consoleOpened, true);
-	assert.equal(statusEl.textContent, 'started test');
-	assert.match(configStatusEl.textContent, /recent upload rejected/);
-	assert.equal(startPending, false);
-	assert.equal(document.getElementById('provision-fields').disabled, false);
-	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
+// Enabling SSH access without a username or home blocks launch and keeps the opt-in.
+sshToggle.click();
+assert.equal(sshToggle.checked, true);
+assert.equal(input('ssh_user').closest('.grid-2').hidden, false);
+setValue(input('ssh_home'), ' ');
+assert.equal(launchBtn.disabled, true);
+assert.match($('.alert-warn').textContent, /requires a guest username/);
+await launch();
+assert.equal(starts().length, 0);
+assert.equal(sshToggle.checked, true);
+sshToggle.click();
+setValue(input('ssh_home'), '');
+assert.equal(launchBtn.disabled, false);
 
-	// New-VM plaintext input is explicit, confirmed, and never reusable configuration.
-	failRemember = false; failRefresh = false; startConnectEl.checked = false;
-	const plaintext = document.getElementById('start-no-encryption');
-	let confirmations = 0, allowPlaintext = false;
-	const window = globalThis.window = {confirm(message) {
-		confirmations++;
-		assert.match(message, /plaintext checkpoint/);
-		assert.match(message, /unencrypted.*secrets/);
-		assert.match(message, /Future memory writes remain encrypted/);
-		return allowPlaintext;
-	}};
-	assert.equal(plaintext.checked, false);
-	config.snapshot = '/checkpoint';
-	config.no_encryption = 'on'; // Even stale/injected FormData cannot authorize plaintext.
-	await submit();
-	assert.equal(confirmations, 0);
-	assert.equal('no_encryption' in JSON.parse(requests.at(-1).options.body), false);
-	plaintext.checked = true;
-	for (const snapshot of ['', '   ']) {
-		config.snapshot = snapshot;
-		const count = requests.length;
-		await submit();
-		assert.equal(requests.length, count);
-		assert.match(statusEl.textContent, /requires a checkpoint path/);
-		assert.equal(confirmations, 0);
-		assert.equal(plaintext.checked, true);
-	}
-	config.snapshot = '/checkpoint';
-	const beforeCancel = requests.length;
-	await submit();
-	assert.equal(requests.length, beforeCancel);
-	assert.equal(confirmations, 1);
-	assert.equal(statusEl.textContent, 'start canceled');
-	assert.equal(plaintext.checked, true);
-	assert.equal(startPending, false);
-	assert.equal(document.getElementById('provision-fields').disabled, false);
-	assert.equal(document.getElementById('ssh-access-fields').disabled, false);
-	allowPlaintext = true; failAPI = true;
-	await submit();
-	assert.equal(JSON.parse(requests.at(-1).options.body).no_encryption, true);
-	assert.equal(plaintext.checked, true); // Failed starts retain the explicit choice.
-	failAPI = false;
-	await submit();
-	assert.equal(confirmations, 3);
-	assert.equal(JSON.parse(requests.at(-1).options.body).no_encryption, true);
-	assert.equal(plaintext.checked, false);
-	assert.equal('no_encryption' in remembered.at(-1), false);
-	assert.equal(stored.get('recent').includes('no_encryption'), false);
-	await submit();
-	assert.equal(confirmations, 3);
-	assert.equal('no_encryption' in JSON.parse(requests.at(-1).options.body), false);
-	for (const value of [true, false, 'true', 'on']) {
-		const unsafe = {...config, no_encryption: value};
-		assert.equal('no_encryption' in normalizeConfigPayload(unsafe), false);
-		saveRecentConfigs([{payload: unsafe}]);
-		assert.equal(stored.get('recent').includes('no_encryption'), false);
-		await saveConfigToServer(unsafe, 'encrypted-default', '');
-		assert.equal('no_encryption' in JSON.parse(requests.at(-1).options.body).payload, false);
-		plaintext.checked = true;
-		applyFormConfig(unsafe);
-		assert.equal(plaintext.checked, false);
-	}
-	delete config.no_encryption;
-})().catch(err => { console.error(err); process.exit(1); });
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("provision and SSH access frontend: %v\n%s", err, output)
-	}
+// File and directory entries are encoded into the launch request.
+let row = fileRow();
+setValue(row.querySelector('[aria-label="Mode"]'), '0640');
+setValue(row.querySelector('[aria-label="UID"]'), '123');
+setValue(row.querySelector('[aria-label="GID"]'), '456');
+findButton(page.el, 'Add directory').click();
+setValue(provRows().at(-1).querySelector('[aria-label="Guest path"]'), '/etc/private');
+assert.equal(provRows().length, 2);
+
+// Invalid entries never reach the API and the rows stay editable.
+setValue(provRows()[0].querySelector('[aria-label="Guest path"]'), 'invalid');
+await launch();
+assert.equal(starts().length, 0);
+assert.equal(provRows().length, 2);
+assert.ok(toasts().some(t => /canonical/.test(t)));
+assert.equal(launchBtn.disabled, false);
+setValue(provRows()[0].querySelector('[aria-label="Guest path"]'), '/etc/key');
+
+// A rejected start retains the selected files for a retry.
+failStart = true;
+await launch();
+assert.equal(starts().length, 1);
+assert.equal(provRows().length, 2);
+assert.ok(toasts().some(t => /start rejected/.test(t)));
+assert.equal(launchBtn.disabled, false);
+failStart = false;
+await launch();
+let start = starts().at(-1);
+assert.equal(start.method, 'POST');
+assert.equal(start.headers['Content-Type'], 'application/json');
+assert.deepEqual(start.body.provision, [
+  {path: '/etc/key', directory: false, data: 'AP+ACg==', mode: '0640', uid: 123, gid: 456},
+  {path: '/etc/private', directory: true}
+]);
+assert.equal('ssh_access' in start.body, false);
+assert.equal(provRows().length, 0); // Uploaded content is one-shot.
+assert.equal(ctx.navigations.at(-1), '/machines/test');
+assert.equal(recents().length, 1);
+assert.equal(recents()[0].body.name, 'run:test');
+assert.equal(recents()[0].rawBody.includes('provision'), false);
+assert.equal(recents()[0].rawBody.includes('AP+ACg=='), false);
+
+// io_uring and vsock settings reach the start request and the recent record.
+labelled('Use io_uring for block I/O').click();
+setValue(input('io_uring_queue_depth'), '64');
+setValue(input('vsock'), '1024');
+setValue(input('vsock-cid'), '7');
+await launch();
+assert.equal(lastStart().io_uring_block, true);
+assert.equal(lastStart().io_uring_queue_depth, 64);
+assert.equal(lastStart().vsock, '1024');
+assert.equal(lastStart()['vsock-cid'], '7');
+assert.equal(lastRecent().io_uring_block, true);
+assert.equal(lastRecent().io_uring_queue_depth, 64);
+assert.equal(lastRecent().vsock, '1024');
+assert.equal(lastRecent()['vsock-cid'], '7');
+
+// Multiple NICs: NAT first plus a manual vhost TAP.
+findButton(page.el, 'Add interface').click();
+await flush();
+findButton(page.el, 'Add interface').click();
+await flush();
+const nic = i => page.el.querySelectorAll('.nic-row')[i];
+assert.equal(nic(0).querySelector('select').value, 'nat');
+setValue(nic(0).querySelector('[aria-label="Guest MAC address"]'), '02:00:00:00:00:01');
+setValue(nic(1).querySelector('select'), 'tap-vhost', 'change');
+setValue(nic(1).querySelector('[aria-label="TAP device name"]'), 'tap1');
+const multi = [{tap: '', nat: true, vhost: false, mac: '02:00:00:00:00:01'}, {tap: 'tap1', nat: false, vhost: true}];
+await launch();
+assert.equal(toasts().at(-1), 'Started test');
+assert.deepEqual(lastStart().nics, multi);
+assert.equal(lastStart().nat, true);
+assert.equal(lastStart().tap, '');
+assert.match(lastStart().cmdline, /ip=dhcp/);
+assert.deepEqual(lastRecent().nics, multi);
+findButton(page.el, 'Save to library').click();
+await flush();
+await answerDialog('Save');
+const saved = requests.filter(r => r.path === '/api/v1/configs/global' && r.method === 'POST').at(-1).body;
+assert.equal(saved.source, 'saved');
+assert.deepEqual(saved.payload.nics, multi);
+
+// Automatic TAP names are launched without the auto_tap marker but remembered with it.
+// The form is now library-backed, so launches no longer record recents; saves keep the marker.
+findButton(page.el, 'Remove interface 1').click();
+findButton(page.el, 'Remove interface 1').click();
+findButton(page.el, 'Add interface').click();
+await flush();
+findButton(page.el, 'Add interface').click();
+await flush();
+setValue(nic(0).querySelector('select'), 'none', 'change');
+const uid = input('uid').value;
+assert.match(uid, /^[a-z0-9]{6}$/);
+await launch();
+assert.deepEqual(lastStart().nics, [{tap: uid + '-2', nat: false, vhost: false}]);
+findButton(page.el, 'Save to library').click();
+await flush();
+await answerDialog('Save');
+const autoSaved = requests.filter(r => r.path === '/api/v1/configs/global' && r.method === 'POST').at(-1).body;
+assert.equal(autoSaved.payload.nics.find(n => n.tap === uid + '-2').auto_tap, true);
+findButton(page.el, 'Remove interface 2').click();
+findButton(page.el, 'Remove interface 1').click();
+await launch();
+assert.deepEqual(lastStart().nics, []);
+assert.equal('tap' in lastStart(), false);
+
+// The guest vsock port can come from ginit.vsock_port on the command line.
+labelled('Use io_uring for block I/O').click();
+setValue(input('vsock'), '');
+setValue(input('vsock-cid'), '');
+setValue(input('cmdline'), 'console=hvc0 ginit.vsock_port=1024');
+await launch();
+assert.equal(lastStart().vsock, '1024');
+assert.equal(lastStart().io_uring_block, false);
+assert.equal(lastRecent().vsock, '1024');
+assert.equal(normalizeConfigPayload({cmdline: 'console=hvc0 ginit.vsock_port=1024'}).vsock, '1024');
+assert.equal(recents().length, 6);
+assert.ok(recents().every(r => !r.rawBody.includes('provision')));
+
+// Reusable configurations never carry uploaded content.
+const entries = [{path: '/etc/key', directory: false, data: 'AP+ACg=='}];
+assert.equal('provision' in normalizeConfigPayload({kernel: 'k', provision: entries}), false);
+const withVSock = normalizeConfigPayload({vsock: 1024, 'vsock-cid': 7});
+assert.equal(withVSock.vsock, '1024');
+assert.equal(withVSock['vsock-cid'], '7');
+await saveConfig({kernel: 'k', provision: entries}, 'safe');
+assert.equal(requests.at(-1).rawBody.includes('provision'), false);
+
+// SSH access and provisioning together; a failed start keeps both.
+sshToggle.click();
+setValue(input('ssh_user'), ' guest ');
+setValue(input('ssh_home'), '/home/guest');
+fileRow('/etc/also-uploaded');
+failStart = true;
+await launch();
+assert.equal(sshToggle.checked, true);
+assert.equal(input('ssh_user').value, ' guest ');
+assert.equal(input('ssh_home').value, '/home/guest');
+assert.equal(provRows().length, 1);
+failStart = false;
+await launch();
+const combined = lastStart();
+assert.deepEqual(combined.ssh_access, {user: 'guest', home: '/home/guest'});
+assert.equal(combined.provision[0].path, '/etc/also-uploaded');
+assert.equal(provRows().length, 0);
+assert.deepEqual(lastRecent().ssh_access, combined.ssh_access);
+const oneShot = {kernel: 'k', base_disk: '/base.img', ssh_access: combined.ssh_access, provision: entries};
+assert.deepEqual(normalizeConfigPayload(oneShot).ssh_access, combined.ssh_access);
+assert.deepEqual(normalizeConfigPayload({...oneShot, ssh_access: {...combined.ssh_access, private_key: 'secret'}}).ssh_access, combined.ssh_access);
+await saveConfig(oneShot, 'safe');
+assert.deepEqual(requests.at(-1).body.payload.ssh_access, combined.ssh_access);
+assert.equal('provision' in requests.at(-1).body.payload, false);
+// A successful launch discards the draft: the next form starts without SSH access.
+const next = create(pageContext());
+await flush();
+const nextToggle = next.el.querySelectorAll('label').find(l => l.textContent.includes('Inject SSH access')).querySelector('input');
+assert.equal(nextToggle.checked, false);
+assert.equal(next.el.querySelector('[name="ssh_user"]').value, '');
+assert.equal(next.el.querySelector('[name="ssh_home"]').value, '');
+
+// Loading a saved configuration restores SSH access and drops pending uploads.
+setValue(input('ssh_user'), 'root');
+setValue(input('ssh_home'), '/root');
+fileRow();
+const recentCount = recents().length;
+setValue(loader, 'ssh', 'change');
+assert.equal(sshToggle.checked, true);
+assert.equal(input('ssh_user').value, 'guest');
+assert.equal(input('ssh_home').value, '/home/guest');
+assert.equal(provRows().length, 0);
+await launch();
+assert.deepEqual(lastStart().ssh_access, {user: 'guest', home: '/home/guest'});
+assert.equal('provision' in lastStart(), false);
+setValue(loader, 'plain', 'change');
+assert.equal(sshToggle.checked, false);
+assert.equal(input('ssh_user').value, '');
+assert.equal(input('ssh_home').value, '');
+await launch();
+assert.equal('ssh_access' in lastStart(), false);
+assert.equal(recents().length, recentCount); // Library launches are not re-recorded.
+
+// New-VM plaintext checkpoint input is explicit, confirmed and never reusable.
+const plaintext = labelled('Checkpoint input is unencrypted');
+assert.equal(plaintext.checked, false);
+setValue(input('snapshot'), '/checkpoint');
+await launch();
+assert.equal(lastDialog(), null);
+assert.equal('no_encryption' in lastStart(), false);
+plaintext.click();
+for (const snapshot of ['', '   ']) {
+  setValue(input('snapshot'), snapshot);
+  const count = starts().length;
+  await launch();
+  assert.equal(starts().length, count);
+  assert.match(toasts().at(-1), /requires a checkpoint path/);
+  assert.equal(lastDialog(), null);
+  assert.equal(plaintext.checked, true);
+}
+setValue(input('snapshot'), '/checkpoint');
+let count = starts().length;
+launchBtn.click();
+await flush();
+const dialog = lastDialog();
+assert.ok(dialog, 'plaintext confirmation');
+assert.match(dialog.textContent, /plaintext checkpoint/);
+assert.match(dialog.textContent, /unencrypted.*secrets/);
+assert.match(dialog.textContent, /Future memory writes remain encrypted/);
+await answerDialog(false);
+await flush(20);
+assert.equal(starts().length, count);
+assert.equal(plaintext.checked, true);
+assert.equal(launchBtn.disabled, false);
+failStart = true;
+launchBtn.click();
+await answerDialog(true);
+await flush(20);
+assert.equal(lastStart().no_encryption, true);
+assert.equal(plaintext.checked, true); // Failed starts retain the explicit choice.
+failStart = false;
+launchBtn.click();
+await answerDialog(true);
+await flush(20);
+assert.equal(lastStart().no_encryption, true);
+assert.equal(plaintext.checked, false);
+count = starts().length;
+await launch();
+assert.equal(lastDialog(), null);
+assert.equal(starts().length, count + 1);
+assert.equal('no_encryption' in lastStart(), false);
+assert.ok(recents().every(r => !r.rawBody.includes('no_encryption')));
+assert.throws(() => buildStartPayload({kernel: 'k'}, {noEncryption: true}), /requires a checkpoint path/);
+for (const value of [true, false, 'true', 'on']) {
+  const unsafe = {kernel: 'k', snapshot: '/checkpoint', no_encryption: value};
+  assert.equal('no_encryption' in normalizeConfigPayload(unsafe), false);
+  await saveConfig(unsafe, 'encrypted-default');
+  assert.equal('no_encryption' in requests.at(-1).body.payload, false);
+  plaintext.click();
+  assert.equal(plaintext.checked, true);
+  setValue(loader, '', 'change');
+  setValue(loader, 'unsafe', 'change');
+  assert.equal(plaintext.checked, false);
+}
+
+// Recording the recent run or refreshing state may fail without failing the launch.
+findButton(page.el, 'Reset form').click();
+setValue(input('base_disk'), '/base.img', 'change');
+labelled('Open console after launch').click();
+failRecent = true;
+failVMs = true;
+count = recents().length;
+await launch();
+assert.equal(lastStart().base_disk, '/base.img');
+assert.ok(toasts().includes('Started test'));
+assert.equal(ctx.navigations.at(-1), '/machines/test/console');
+assert.equal(recents().length, count + 1);
+assert.ok(toasts().some(t => /Could not record recent run: recent upload rejected/.test(t)));
+assert.equal(launchBtn.disabled, false);
+`)
 }
 
 func TestDaemonConfigCatalogFrontend(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	section := func(start, end string) string {
-		t.Helper()
-		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
-		if a < 0 || b <= a {
-			t.Fatalf("missing script section %q", start)
-		}
-		return frontendHTML[a:b]
-	}
-	script := `
-const assert = require('node:assert/strict');
-class Element {
-	constructor() { this.children = []; this.events = {}; this.value = ''; }
-	set textContent(value) { this.text = value; this.children = []; }
-	get textContent() { return this.text || ''; }
-	appendChild(child) { this.children.push(child); return child; }
-	addEventListener(event, callback) { this.events[event] = callback; }
-}
-const document = {createElement: () => new Element()};
-function uiElement(tag, className, text) { const el = new Element(); el.textContent = text; return el; }
-const window = {}, configRowsEl = new Element(), configStatusEl = {}, configNameEl = new Element();
-const stored = new Map(), recentConfigKey = 'recent';
-const localStorage = {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)};
-const safeParseJSON = (text, fallback) => { try { return JSON.parse(text); } catch { return fallback; } };
-const normalizeConfigPayload = cfg => { const {provision, ...payload} = cfg; return payload; };
-const configSummary = cfg => cfg.kernel || '';
-const collectFormConfig = () => ({kernel: 'edited'});
-function applyFormConfig() {}
-let catalog = [], failGet = false, failPost = '', releasePost = null, blockPost = false;
-const requests = [];
-async function api(url, options = {}) {
-	const request = {url, method: options.method || 'GET', body: options.body && JSON.parse(options.body)};
-	requests.push(request);
-	if (request.method === 'POST') {
-		if (blockPost) { blockPost = false; await new Promise(resolve => { releasePost = resolve; }); }
-		if (failPost && request.body.id === failPost) throw new Error('upload rejected');
-		const existing = catalog.find(x => x.id === request.body.id);
-		if (url === '/api/v1/configs/promote') {
-			assert.deepEqual(Object.keys(request.body), ['id']);
-			assert.ok(existing);
-			const item = {...existing, source: 'template'};
-			catalog = catalog.filter(x => x.id !== item.id).concat(item);
-			return {config: item};
-		}
-		assert.equal(url, '/api/v1/configs/global');
-		if (request.body.import_only && existing) return {config: existing};
-		const {import_only, ...saved} = request.body;
-		const item = {...saved, id: request.body.id || 'generated'};
-		catalog = catalog.filter(x => x.id !== item.id).concat(item);
-		return {config: item};
-	}
-	if (request.method === 'DELETE') {
-		const id = decodeURIComponent(url.split('id=')[1]);
-		catalog = catalog.filter(x => x.id !== id);
-		return {};
-	}
-	if (failGet) throw new Error('catalog unavailable');
-	return {configs: catalog.map(x => ({...x}))};
-}
-` + section("function loadSavedConfigs(", "function normalizeConfigPayload(") +
-		section("function newConfigID(", "function setSavedConfigsVisible(") +
-		section("async function saveCurrentConfig(", "function ensureDHCPInCmdline(") +
-		section("let configRefreshPending =", "\n\t\tinitTheme();") + `
-const post = () => requests.filter(x => x.method === 'POST').at(-1).body;
-const buttons = row => row.children.at(-1).children;
-const rowFor = name => configRowsEl.children.find(row => row.children[0].textContent === name);
-const click = (name, action) => buttons(rowFor(name)).find(button => button.textContent === action).events.click();
-const legacy = [
-	{id: 'old-1', name: 'legacy one', payload: {kernel: 'old', provision: ['secret']}, created_at: '2020-01-01', updated_at: '2021-01-01'},
-	{id: 'old-2', name: 'legacy two', payload: {kernel: 'other'}, created_at: '2022-01-01', updated_at: '2023-01-01'}
-];
-(async () => {
-	catalog = [
-		{id: 'g', name: 'default', source: 'global', payload: {kernel: 'global'}},
-		{id: 's', name: 'saved', source: 'saved', payload: {kernel: 'saved'}},
-		{id: 't', name: 'template', source: 'template', payload: {kernel: 'template'}},
-		{id: 'r', name: 'recent', source: 'recent', payload: {kernel: 'recent'}},
-		{id: 'missing', name: 'older saved', payload: {kernel: 'older'}}
-	];
-	window.__kubevmGlobalConfigs = catalog;
-	stored.set(recentConfigKey, JSON.stringify(legacy));
-	renderConfigRows();
-	assert.equal(configRowsEl.children.length, catalog.length); // Never render browser-only rows.
-	assert.deepEqual(configRowsEl.children.map(row => row.children[1].textContent), ['global', 'saved', 'template', 'recent', 'saved']);
-	assert.deepEqual(buttons(rowFor('default')).map(x => x.textContent), ['Load', 'Start']);
-	assert.deepEqual(buttons(rowFor('template')).map(x => x.textContent), ['Load', 'Start', 'Delete']);
-	stored.set(recentConfigKey, '[]');
-	for (const name of ['saved', 'recent']) {
-		const id = catalog.find(x => x.name === name).id;
-		// A different client edited this record after the browser rendered it.
-		const newer = {kernel: 'newer', vsock: {cid: 42}, future_setting: 'preserve'};
-		catalog = catalog.map(x => x.id === id ? {...x, payload: newer} : x);
-		await click(name, 'Template');
-		assert.equal(requests.filter(x => x.method === 'POST').at(-1).url, '/api/v1/configs/promote');
-		assert.deepEqual(post(), {id});
-		assert.deepEqual(catalog.find(x => x.id === id).payload, newer);
-		assert.equal(rowFor(name).children[1].textContent, 'template');
-		assert.equal(buttons(rowFor(name)).some(x => x.textContent === 'Template'), false);
-	}
-	failPost = 'missing';
-	await click('older saved', 'Template');
-	assert.match(configStatusEl.textContent, /template failed/);
-	assert.equal(rowFor('older saved').children[1].textContent, 'saved');
-	failPost = '';
-	configNameEl.value = 'template';
-	await saveCurrentConfig();
-	assert.equal(post().id, 't'); assert.equal(post().source, 'template');
-	assert.equal(post().payload.kernel, 'edited');
-	configNameEl.value = 'default';
-	await saveCurrentConfig();
-	assert.equal(post().id, ''); assert.equal(post().source, 'saved');
-	assert.equal(catalog.find(x => x.id === 'g').payload.kernel, 'global');
-	await saveConfigToServer({kernel: 'plain'}, 'plain', 'plain');
-	assert.equal(post().source, 'saved');
-	assert.equal('import_only' in post(), false);
-	await rememberRecentConfig({kernel: 'run', provision: ['secret'], ssh_access: {user: 'root'}}, 'vm-id');
-	assert.equal(post().source, 'recent'); assert.equal(post().name, 'run:vm-id');
-	assert.equal('import_only' in post(), false);
-	assert.deepEqual(post().payload, {kernel: 'run', ssh_access: {user: 'root'}});
-	assert.equal(stored.get(recentConfigKey), '[]');
-	assert.ok(rowFor('run:vm-id'));
-	await click('run:vm-id', 'Delete');
-	assert.equal(rowFor('run:vm-id'), undefined);
-	await click('template', 'Delete');
-	assert.equal(rowFor('template'), undefined);
+	runNodeModule(t, `
+import {doc, mockFetch, flush, requests, setValue, findButton, pageContext, lastDialog, answerDialog, toasts} from '@shim';
+import library from '@js/pages/library.js';
+import create from '@js/pages/create.js';
+import {listConfigs, saveConfig, rememberRecent} from '@js/configs.js';
 
-	stored.set(recentConfigKey, JSON.stringify(legacy));
-	failPost = 'old-2'; blockPost = true;
-	const first = refreshGlobalConfigs(), concurrent = refreshGlobalConfigs();
-	assert.deepEqual(JSON.parse(stored.get(recentConfigKey)), legacy); // Retain until upload resolves.
-	const uploadsBefore = requests.filter(x => x.method === 'POST').length;
-	releasePost();
-	const results = await Promise.allSettled([first, concurrent]);
-	assert.ok(results.every(x => x.status === 'rejected'));
-	assert.equal(requests.filter(x => x.method === 'POST').length, uploadsBefore + 1); // No overlapping migration.
-	assert.deepEqual(JSON.parse(stored.get(recentConfigKey)), [legacy[1]]);
-	const migrated = catalog.find(x => x.id === 'old-1');
-	assert.equal(migrated.name, legacy[0].name);
-	assert.equal(migrated.source, 'recent');
-	assert.equal(migrated.created_at, legacy[0].created_at);
-	assert.equal(migrated.updated_at, legacy[0].updated_at);
-	assert.deepEqual(migrated.payload, {kernel: 'old'});
-	assert.ok(requests.filter(x => x.method === 'POST' && x.body.id.startsWith('old-')).every(x => x.body.import_only === true));
-	assert.ok(rowFor('legacy one')); assert.equal(rowFor('legacy two'), undefined);
-	failPost = '';
-	await refreshGlobalConfigs(); // Retry only entries whose upload failed.
-	assert.equal(stored.get(recentConfigKey), '[]');
-	assert.equal(catalog.find(x => x.id === 'old-2').updated_at, legacy[1].updated_at);
-	assert.equal(requests.filter(x => x.method === 'POST' && x.body.id === 'old-1').length, 1);
-	assert.deepEqual(configRowsEl.children.map(row => row.children[0].textContent).sort(), catalog.map(x => x.name).sort());
-	// Another browser can retry a stale legacy record without reverting daemon edits.
-	const edited = {...catalog.find(x => x.id === 'old-1'), source: 'template', payload: {kernel: 'daemon edit', vsock: true}};
-	catalog = catalog.map(x => x.id === edited.id ? edited : x);
-	stored.set(recentConfigKey, JSON.stringify([legacy[0]]));
-	await refreshGlobalConfigs();
-	assert.deepEqual(catalog.find(x => x.id === edited.id), edited);
-	assert.equal(stored.get(recentConfigKey), '[]');
-	assert.equal(rowFor('legacy one').children[1].textContent, 'template');
-	const previous = window.__kubevmGlobalConfigs;
-	failGet = true;
-	await assert.rejects(loadGlobalConfigRows(), /catalog unavailable/);
-	await assert.rejects(refreshGlobalConfigs(), /catalog unavailable/);
-	assert.equal(window.__kubevmGlobalConfigs, previous); // Failed load must not erase the displayed catalog.
-	failGet = false;
-	await refreshGlobalConfigs();
-})().catch(err => { console.error(err); process.exit(1); });
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("daemon configuration catalog frontend: %v\n%s", err, output)
-	}
+const LEGACY_KEY = 'kubevm_web_recent_configs_v1';
+const P = kernel => ({kernel, mem: '1024', cpu: '1'});
+let catalog = [
+  {id: 'g', name: 'default', source: 'global', payload: P('global')},
+  {id: 's', name: 'saved', source: 'saved', payload: P('saved')},
+  {id: 't', name: 'template', source: 'template', payload: P('template')},
+  {id: 'r', name: 'recent', source: 'recent', payload: P('recent')},
+  {id: 'o', name: 'older saved', source: 'saved', payload: P('older')}
+];
+let failGet = false, failPost = '', block = false, release = null;
+mockFetch(async req => {
+  if (req.path === '/api/v1/configs/promote') {
+    const existing = catalog.find(x => x.id === req.body.id);
+    if (!existing || failPost === req.body.id) return {status: 500, body: {ok: false, error: 'promote rejected'}};
+    const item = {...existing, source: 'template'};
+    catalog = catalog.filter(x => x.id !== item.id).concat(item);
+    return {ok: true, config: item};
+  }
+  if (req.path === '/api/v1/configs/global') {
+    if (req.method === 'POST') {
+      if (block) {
+        block = false;
+        await new Promise(resolve => { release = resolve; });
+      }
+      if (failPost && req.body.id === failPost) return {status: 500, body: {ok: false, error: 'upload rejected'}};
+      const existing = catalog.find(x => x.id === req.body.id);
+      if (req.body.import_only && existing) return {ok: true, config: existing};
+      const {import_only, ...saved} = req.body;
+      const item = {...saved, id: req.body.id || 'generated-' + catalog.length};
+      catalog = catalog.filter(x => x.id !== item.id).concat(item);
+      return {ok: true, config: item};
+    }
+    if (req.method === 'DELETE') {
+      catalog = catalog.filter(x => x.id !== req.query.id);
+      return {ok: true};
+    }
+    if (failGet) return {status: 503, body: {ok: false, error: 'catalog unavailable'}};
+    return {ok: true, configs: catalog.map(x => ({...x}))};
+  }
+  return {ok: true, disks: [], vms: []};
+});
+const posts = () => requests.filter(r => r.method === 'POST' && r.path === '/api/v1/configs/global');
+const lastPost = () => posts().at(-1).body;
+const promotes = () => requests.filter(r => r.path === '/api/v1/configs/promote');
+
+async function openLibrary() {
+  const page = library(pageContext());
+  doc.body.replaceChildren(doc.getElementById('app') || doc.body.appendChild(doc.createElement('div')), doc.getElementById('toasts'), page.el);
+  await flush();
+  return page;
+}
+let page = await openLibrary();
+const cards = () => page.el.querySelectorAll('.lib-card');
+const card = name => cards().find(c => c.querySelector('h3').textContent === name);
+const badge = name => card(name).querySelector('.lib-card-head > .badge').textContent;
+const actions = name => card(name).querySelectorAll('.lib-card-actions > *').map(e => e.textContent.trim() || e.getAttribute('title'));
+
+// Only the daemon catalog is rendered, labelled by source.
+assert.equal(cards().length, catalog.length);
+assert.deepEqual(catalog.map(c => badge(c.name)), ['global', 'saved', 'template', 'recent', 'saved']);
+assert.deepEqual(actions('default'), ['Launch', 'Customize', 'Export JSON']); // Global entries cannot be deleted.
+assert.deepEqual(actions('template'), ['Launch', 'Customize', 'Export JSON', 'Delete']);
+assert.deepEqual(actions('saved'), ['Launch', 'Customize', 'Promote', 'Export JSON', 'Delete']);
+assert.deepEqual(actions('recent'), ['Launch', 'Customize', 'Promote', 'Export JSON', 'Delete']);
+
+// Promotion sends only the id so edits made by other clients are preserved.
+for (const name of ['saved', 'recent']) {
+  const id = catalog.find(x => x.name === name).id;
+  const newer = {...P('newer'), vsock: '42', future_setting: 'preserve'};
+  catalog = catalog.map(x => x.id === id ? {...x, payload: newer} : x);
+  findButton(card(name), 'Promote').click();
+  await flush();
+  assert.match(lastDialog().textContent, /Promote/);
+  await answerDialog(true);
+  await flush();
+  assert.deepEqual(promotes().at(-1).body, {id});
+  assert.deepEqual(catalog.find(x => x.id === id).payload, newer);
+  assert.equal(badge(name), 'template');
+  assert.equal(findButton(card(name), 'Promote'), null);
+  assert.match(card(name).textContent, /kernel newer/);
+}
+failPost = 'o';
+findButton(card('older saved'), 'Promote').click();
+await answerDialog(true);
+await flush();
+assert.ok(toasts().some(t => /promote rejected/.test(t)));
+assert.equal(badge('older saved'), 'saved');
+failPost = '';
+
+// Saving from the create form updates a loaded saved entry in place but never
+// overwrites global or template entries.
+async function saveFrom(id, name, kernel) {
+  const form = create(pageContext({query: {config: id}}));
+  doc.body.appendChild(form.el);
+  await flush();
+  setValue(form.el.querySelector('[name="kernel"]'), kernel);
+  findButton(form.el, 'Save to library').click();
+  await flush();
+  const dialog = lastDialog();
+  const nameInput = dialog.querySelector('input[type="text"]');
+  if (name !== undefined) setValue(nameInput, name);
+  const update = dialog.querySelectorAll('label').find(l => l.textContent.includes('Update'));
+  await answerDialog('Save');
+  form.el.remove();
+  return {nameValue: nameInput.value, update};
+}
+let result = await saveFrom('o', undefined, 'edited');
+assert.equal(result.nameValue, 'older saved');
+assert.ok(result.update, 'overwrite option for saved entries');
+assert.equal(lastPost().id, 'o');
+assert.equal(lastPost().source, 'saved');
+assert.equal(lastPost().payload.kernel, 'edited');
+result = await saveFrom('t', 'template copy', 'edited');
+assert.equal(result.update, undefined);
+assert.equal(lastPost().id, '');
+assert.equal(lastPost().source, 'saved');
+assert.equal(catalog.find(x => x.id === 't').payload.kernel, 'template');
+result = await saveFrom('g', 'default copy', 'edited');
+assert.equal(result.update, undefined);
+assert.equal(lastPost().id, '');
+assert.equal(lastPost().source, 'saved');
+assert.equal(catalog.find(x => x.id === 'g').payload.kernel, 'global');
+
+await saveConfig({kernel: 'plain'}, 'plain');
+assert.equal(lastPost().source, 'saved');
+assert.equal('import_only' in lastPost(), false);
+await rememberRecent({kernel: 'run', provision: ['secret'], ssh_access: {user: 'root'}}, 'vm-id');
+assert.equal(lastPost().source, 'recent');
+assert.equal(lastPost().name, 'run:vm-id');
+assert.match(lastPost().id, /^\d+-\d+$/);
+assert.equal('import_only' in lastPost(), false);
+assert.equal(lastPost().payload.kernel, 'run');
+assert.deepEqual(lastPost().payload.ssh_access, {user: 'root'});
+assert.equal('provision' in lastPost().payload, false);
+assert.equal(localStorage.getItem(LEGACY_KEY), null);
+
+// Deleting removes entries from the daemon and the view.
+page = await openLibrary();
+assert.ok(card('run:vm-id'));
+for (const name of ['run:vm-id', 'template']) {
+  const id = catalog.find(x => x.name === name).id;
+  findButton(card(name), 'Delete ' + name).click();
+  await answerDialog(true);
+  await flush();
+  assert.ok(requests.some(r => r.method === 'DELETE' && r.query.id === id));
+  assert.equal(card(name), undefined);
+}
+
+// Legacy browser-local recent configurations migrate once, keeping ids and
+// timestamps, and failed uploads stay in localStorage for a retry.
+const legacy = [
+  {id: 'old-1', name: 'legacy one', payload: {kernel: 'old', provision: ['secret']}, created_at: '2020-01-01', updated_at: '2021-01-01'},
+  {id: 'old-2', name: 'legacy two', payload: {kernel: 'other'}, created_at: '2022-01-01', updated_at: '2023-01-01'}
+];
+localStorage.setItem(LEGACY_KEY, JSON.stringify(legacy));
+failPost = 'old-2';
+block = true;
+const first = listConfigs(), concurrent = listConfigs();
+assert.equal(first, concurrent); // No overlapping migration.
+await flush();
+assert.deepEqual(JSON.parse(localStorage.getItem(LEGACY_KEY)), legacy); // Retained until the upload resolves.
+release();
+const [listed] = await Promise.all([first, concurrent]);
+const migrationPosts = () => posts().filter(r => String(r.body.id).startsWith('old-'));
+assert.deepEqual(migrationPosts().map(r => r.body.id), ['old-1', 'old-2']);
+assert.ok(migrationPosts().every(r => r.body.import_only === true && r.body.source === 'recent'));
+assert.deepEqual(JSON.parse(localStorage.getItem(LEGACY_KEY)), [legacy[1]]);
+const migrated = catalog.find(x => x.id === 'old-1');
+assert.equal(migrated.name, legacy[0].name);
+assert.equal(migrated.source, 'recent');
+assert.equal(migrated.created_at, legacy[0].created_at);
+assert.equal(migrated.updated_at, legacy[0].updated_at);
+assert.equal(migrated.payload.kernel, 'old');
+assert.equal('provision' in migrated.payload, false);
+assert.ok(listed.some(x => x.id === 'old-1'));
+assert.equal(listed.some(x => x.id === 'old-2'), false);
+failPost = '';
+page = await openLibrary(); // Retries only entries whose upload failed.
+assert.equal(localStorage.getItem(LEGACY_KEY), '[]');
+assert.deepEqual(migrationPosts().map(r => r.body.id), ['old-1', 'old-2', 'old-2']);
+assert.equal(catalog.find(x => x.id === 'old-2').updated_at, legacy[1].updated_at);
+assert.ok(card('legacy one'));
+assert.ok(card('legacy two'));
+assert.deepEqual(cards().map(c => c.querySelector('h3').textContent).sort(), catalog.map(x => x.name).sort());
+// Another browser retrying a stale legacy record does not revert daemon edits.
+const edited = {...catalog.find(x => x.id === 'old-1'), source: 'template', payload: {...P('daemon edit'), vsock: '9'}};
+catalog = catalog.map(x => x.id === edited.id ? edited : x);
+localStorage.setItem(LEGACY_KEY, JSON.stringify([legacy[0]]));
+page = await openLibrary();
+assert.equal(migrationPosts().at(-1).body.import_only, true);
+assert.deepEqual(catalog.find(x => x.id === edited.id), edited);
+assert.equal(localStorage.getItem(LEGACY_KEY), '[]');
+assert.equal(badge('legacy one'), 'template');
+
+// A failed catalog load never erases the displayed catalog.
+const before = cards().map(c => c.querySelector('h3').textContent);
+failGet = true;
+await assert.rejects(listConfigs(), /catalog unavailable/);
+findButton(card('legacy two'), 'Delete legacy two').click();
+await answerDialog(true);
+await flush();
+assert.ok(toasts().some(t => /Library: catalog unavailable/.test(t)));
+assert.deepEqual(cards().map(c => c.querySelector('h3').textContent), before);
+failGet = false;
+page = await openLibrary();
+assert.equal(card('legacy two'), undefined);
+`)
 }
 
 func TestSSHAccessFormOptInOnly(t *testing.T) {
-	markup := strings.Split(frontendHTML, "<script>")[0]
-	for _, id := range []string{"ssh-access-enabled", "ssh-access-user", "ssh-access-home"} {
-		tag := regexp.MustCompile(`<input\b[^>]*\bid="` + id + `"[^>]*>`).FindString(markup)
-		if tag == "" || regexp.MustCompile(`\b(?:checked|value|name)=?`).MatchString(tag) {
-			t.Errorf("SSH access field must have no default value or submitted form name: %s", tag)
-		}
-	}
+	runNodeModule(t, `
+import {doc, mockFetch, flush, requests, setValue, findButton, pageContext} from '@shim';
+import create from '@js/pages/create.js';
+import {defaultFormState, collectConfig} from '@js/vmconfig.js';
+mockFetch(req => req.path === '/api/v1/vms/start' ? {ok: true, uid: 'ssh-vm'} : {ok: true, configs: [], disks: ['/base.img'], vms: []});
+const state = defaultFormState();
+assert.equal(state.ssh_enabled, false);
+assert.equal(state.ssh_user, '');
+assert.equal(state.ssh_home, '');
+assert.equal('ssh_access' in collectConfig({...state, base_disk: '/base.img'}), false);
+const page = create(pageContext());
+doc.body.appendChild(page.el);
+await flush();
+const access = page.el.querySelector('#sec-access');
+const label = access.querySelectorAll('label').find(l => l.textContent.includes('Inject SSH access'));
+assert.ok(label, 'SSH access toggle');
+const toggle = label.querySelector('input');
+assert.equal(toggle.type, 'checkbox');
+assert.equal(toggle.checked, false);
+assert.equal(toggle.getAttribute('checked'), null);
+assert.equal(toggle.getAttribute('name'), null);
+for (const name of ['ssh_user', 'ssh_home']) {
+  const input = access.querySelector('input[name="' + name + '"]');
+  assert.ok(input, name);
+  assert.equal(input.value, '', name);
+  assert.equal(input.getAttribute('value'), null, name);
+  assert.equal(input.closest('.grid-2').hidden, true, name);
+}
+// There is no native form: nothing can be submitted by field name.
+assert.equal(page.el.querySelector('form'), null);
+// Typing credentials alone never opts in.
+setValue(access.querySelector('[name="ssh_user"]'), 'root');
+setValue(access.querySelector('[name="ssh_home"]'), '/root');
+assert.equal(toggle.checked, false);
+setValue(page.el.querySelector('[name="base_disk"]'), '/base.img', 'change');
+findButton(page.el, 'Launch machine').click();
+await flush(20);
+const start = requests.find(r => r.path === '/api/v1/vms/start');
+assert.ok(start, 'start request');
+assert.equal(start.body.base_disk, '/base.img');
+assert.equal('ssh_access' in start.body, false);
+`)
 }
 
 func TestIOUringFrontendConfig(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	section := func(start, end string) string {
-		t.Helper()
-		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
-		if a < 0 || b <= a {
-			t.Fatalf("missing script section %q", start)
-		}
-		return frontendHTML[a:b]
-	}
-	markup := strings.Split(frontendHTML, "<script>")[0]
-	tag := regexp.MustCompile(`<input\b[^>]*\bid="start-io-uring"[^>]*>`).FindString(markup)
-	if tag == "" || strings.Contains(tag, "checked") {
-		t.Fatal("io_uring must be opt-in")
-	}
-	script := `
-const assert = require('node:assert/strict');
-const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
-const natModeEl = {checked: false}, vhostNetEl = {checked: false}, serialConsoleEl = {checked: false};
-const nicRowsEl = {children: [], replaceChildren() { this.children = []; }};
-function addNICRow(nic) { nicRowsEl.children.push({querySelector: selector => {
-	const key = selector.match(/data-nic="([^"]+)"/)[1];
-	return key === 'tap' ? {value: nic.tap || '', dataset: {autoTap: 'false'}} : {value: nic.nat ? 'nat' : nic.vhost ? 'tap-vhost' : nic.tap ? 'tap' : 'none'};
-}}); }
-const fields = new Map([['vsock', {value: ''}], ['vsock-cid', {value: ''}], ['activity_timeout', {value: '0'}], ['activity_disk_timeout', {value: '0'}], ['wake_on_network', {value: 'true'}]]);
-const startFormEl = {elements: {namedItem: key => fields.get(key)}};
-const elements = new Map();
-const document = {getElementById: id => {
-	if (!elements.has(id)) elements.set(id, {checked: false, value: ''});
-	return elements.get(id);
-}};
-function revealPanel() {}
-function clearProvisionRows() {}
-function clearSSHAccess() {}
-function refreshNetworkModeUI() {}
-function syncAutoTAPNames() {}
-class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepthEl.value : (fields.get(key)?.value || ''); } }
-` + section("function guestVSockPortFromCmdline(", "function addProvisionRow(") +
-		section("function collectFormConfig(", "function newConfigID(") + `
-let cfg = collectFormConfig();
+	runNodeModule(t, `
+import {doc, mockFetch, flush, setValue, pageContext} from '@shim';
+import create from '@js/pages/create.js';
+import {defaultFormState, collectConfig, formStateFromConfig, normalizeConfigPayload, configSummary} from '@js/vmconfig.js';
+mockFetch(() => ({ok: true, configs: [], disks: []}));
+
+// io_uring is opt-in in the form.
+const page = create(pageContext());
+doc.body.appendChild(page.el);
+await flush();
+const storage = page.el.querySelector('#sec-storage');
+const ioLabel = storage.querySelectorAll('label').find(l => l.textContent.includes('Use io_uring for block I/O'));
+assert.ok(ioLabel, 'io_uring checkbox');
+const ioUring = ioLabel.querySelector('input');
+assert.equal(ioUring.checked, false);
+assert.equal(ioUring.getAttribute('checked'), null);
+const depthInput = storage.querySelector('input[name="io_uring_queue_depth"]');
+assert.equal(depthInput.value, '32');
+const summaryText = () => page.el.querySelector('.summary-text').textContent;
+assert.equal(summaryText().includes('io_uring'), false);
+ioUring.click();
+setValue(depthInput, '64');
+assert.match(summaryText(), /io_uring depth 64/);
+
+// Defaults, idle policy and their round trip through the library format.
+const form = extra => ({...defaultFormState(), ...extra});
+let state = form();
+let cfg = collectConfig(state);
 assert.equal(cfg.io_uring_block, false);
 assert.equal(cfg.io_uring_queue_depth, 32);
 assert.equal(cfg.activity_timeout, '0');
-fields.get('activity_timeout').value = '5m';
-fields.get('activity_disk_timeout').value = '15m';
-fields.get('wake_on_network').value = 'false';
-cfg = collectFormConfig();
+assert.equal(cfg.activity_disk_timeout, '0');
+assert.equal(cfg.wake_on_network, true);
+state = form({activity_timeout: '5m', activity_disk_timeout: '15m', wake_on_network: false});
+cfg = collectConfig(state);
 assert.equal(cfg.activity_timeout, '5m');
 assert.equal(cfg.activity_disk_timeout, '15m');
 assert.equal(cfg.wake_on_network, false);
-applyFormConfig(JSON.parse(JSON.stringify(cfg)));
-assert.equal(fields.get('activity_timeout').value, '5m');
-assert.equal(fields.get('activity_disk_timeout').value, '15m');
-assert.equal(fields.get('wake_on_network').value, 'false');
+let loaded = formStateFromConfig(JSON.parse(JSON.stringify(cfg)));
+assert.equal(loaded.activity_timeout, '5m');
+assert.equal(loaded.activity_disk_timeout, '15m');
+assert.equal(loaded.wake_on_network, false);
+assert.equal(normalizeConfigPayload({wake_on_network: 'false'}).wake_on_network, false);
 assert.equal(configSummary(cfg).includes('io_uring'), false);
-ioUringEl.checked = true; ioUringDepthEl.value = '64';
-cfg = collectFormConfig();
+
+// Enabled io_uring with a custom depth survives saving and reloading.
+state = form({activity_timeout: '5m', activity_disk_timeout: '15m', wake_on_network: false, io_uring_block: true, io_uring_queue_depth: '64'});
+cfg = collectConfig(state);
 assert.equal(cfg.io_uring_block, true);
 assert.equal(cfg.io_uring_queue_depth, 64);
 assert.match(configSummary(cfg), /io_uring depth 64/);
 const saved = JSON.parse(JSON.stringify(normalizeConfigPayload(cfg)));
-ioUringEl.checked = false; ioUringDepthEl.value = '1';
-applyFormConfig(saved);
-assert.equal(ioUringEl.checked, true);
-assert.equal(ioUringDepthEl.value, '64');
-assert.deepEqual(collectFormConfig(), cfg);
-fields.get('vsock').value = '1024';
-fields.get('vsock-cid').value = '7';
-cfg = collectFormConfig();
+loaded = formStateFromConfig(saved);
+assert.equal(loaded.io_uring_block, true);
+assert.equal(loaded.io_uring_queue_depth, 64);
+assert.deepEqual(collectConfig(loaded), cfg);
+
+// Guest vsock port and CID.
+state = form({io_uring_block: true, io_uring_queue_depth: '64', vsock: '1024', 'vsock-cid': '7'});
+cfg = collectConfig(state);
 assert.equal(cfg.vsock, '1024');
 assert.equal(cfg['vsock-cid'], '7');
 assert.match(configSummary(cfg), /vsock port 1024/);
-const vsockSaved = JSON.parse(JSON.stringify(cfg));
-fields.get('vsock').value = ''; fields.get('vsock-cid').value = '';
-applyFormConfig(vsockSaved);
-assert.deepEqual(collectFormConfig(), cfg);
-for (const port of ['-1', '4294967296', '1.5', 'abc']) {
-	fields.get('vsock').value = port;
-	assert.throws(collectFormConfig, /vsock port/);
+assert.deepEqual(collectConfig(formStateFromConfig(JSON.parse(JSON.stringify(cfg)))), cfg);
+for (const port of ['-1', '0', '4294967296', '1.5', 'abc']) {
+  assert.throws(() => collectConfig(form({vsock: port})), /vsock port/, port);
 }
-fields.get('vsock').value = '1024';
 for (const cid of ['1', '4294967296', 'abc']) {
-	fields.get('vsock-cid').value = cid;
-	assert.throws(collectFormConfig, /vsock CID/);
+  assert.throws(() => collectConfig(form({vsock: '1024', 'vsock-cid': cid})), /vsock CID/, cid);
 }
-fields.get('vsock-cid').value = '7';
+assert.throws(() => collectConfig(form({'vsock-cid': '7'})), /vsock CID requires a vsock port/);
+assert.equal(collectConfig(form({vsock: '4294967295', 'vsock-cid': '3'})).vsock, '4294967295');
+
+// Queue depth validation applies when io_uring is enabled.
 for (const depth of ['-1', '257', '1.5', 'abc']) {
-	ioUringDepthEl.value = depth;
-	assert.throws(collectFormConfig, /queue depth/);
+  assert.throws(() => collectConfig(form({io_uring_block: true, io_uring_queue_depth: depth})), /queue depth/, depth);
 }
 for (const depth of ['0', '1', '256', '']) {
-	ioUringDepthEl.value = depth;
-	assert.doesNotThrow(collectFormConfig);
+  assert.doesNotThrow(() => collectConfig(form({io_uring_block: true, io_uring_queue_depth: depth})), depth);
 }
-applyFormConfig({kernel: 'bzImage'}); // Older configurations remain disabled.
-assert.equal(ioUringEl.checked, false);
-assert.equal(ioUringDepthEl.value, '32');
-assert.equal(collectFormConfig().io_uring_block, false);
-assert.equal(collectFormConfig().vsock, '');
-assert.equal(collectFormConfig().activity_timeout, '0');
-assert.equal(collectFormConfig().activity_disk_timeout, '0');
-assert.equal(collectFormConfig().wake_on_network, true);
-fields.set('base_disk', {value: '/ubuntu.ext4'});
-const sshEnabled = document.getElementById('ssh-access-enabled');
-const sshUser = document.getElementById('ssh-access-user');
-const sshHome = document.getElementById('ssh-access-home');
-sshUser.value = ' ubuntu '; sshHome.value = ' /home/ubuntu ';
-assert.equal('ssh_access' in collectFormConfig(), false);
-sshEnabled.checked = true;
-cfg = collectFormConfig();
+assert.equal(collectConfig(form({io_uring_block: true, io_uring_queue_depth: ''})).io_uring_queue_depth, 32);
+
+// Older configurations stay disabled with default idle policy.
+loaded = formStateFromConfig({kernel: 'bzImage', mem: '1024', cpu: '1'});
+assert.equal(loaded.io_uring_block, false);
+assert.equal(loaded.io_uring_queue_depth, 32);
+cfg = collectConfig(loaded);
+assert.equal(cfg.io_uring_block, false);
+assert.equal(cfg.vsock, '');
+assert.equal(cfg.activity_timeout, '0');
+assert.equal(cfg.activity_disk_timeout, '0');
+assert.equal(cfg.wake_on_network, true);
+
+// SSH access is opt-in, trimmed and survives a round trip; opting out removes it.
+const disk = {mem: '1024', cpu: '1', base_disk: '/ubuntu.ext4'};
+state = form({...disk, ssh_user: ' ubuntu ', ssh_home: ' /home/ubuntu '});
+assert.equal('ssh_access' in collectConfig(state), false);
+state.ssh_enabled = true;
+cfg = collectConfig(state);
 assert.deepEqual(cfg.ssh_access, {user: 'ubuntu', home: '/home/ubuntu'});
 const sshSaved = JSON.parse(JSON.stringify(normalizeConfigPayload(cfg)));
-clearSSHAccess();
-assert.equal('ssh_access' in collectFormConfig(), false);
-applyFormConfig(sshSaved);
-assert.equal(sshEnabled.checked, true);
-assert.deepEqual(collectFormConfig(), cfg);
-sshEnabled.checked = false;
-assert.equal('ssh_access' in collectFormConfig(), false); // Saving an opt-out removes the setting.
-applyFormConfig({base_disk: '/ubuntu.ext4', ssh_access: {home: '/home/ubuntu'}});
-assert.deepEqual(collectFormConfig().ssh_access, {home: '/home/ubuntu'});
-applyFormConfig({base_disk: '/ubuntu.ext4', ssh_access: {user: 'ubuntu'}});
-assert.deepEqual(collectFormConfig().ssh_access, {user: 'ubuntu'});
-applyFormConfig({base_disk: '/ubuntu.ext4'});
-assert.equal(sshEnabled.checked, false);
-assert.equal(sshUser.value, ''); assert.equal(sshHome.value, '');
-assert.equal('ssh_access' in collectFormConfig(), false);
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("io_uring frontend: %v\n%s", err, output)
-	}
+loaded = formStateFromConfig(sshSaved);
+assert.equal(loaded.ssh_enabled, true);
+assert.deepEqual(collectConfig(loaded), cfg);
+loaded.ssh_enabled = false;
+assert.equal('ssh_access' in collectConfig(loaded), false);
+assert.deepEqual(collectConfig(formStateFromConfig({...disk, ssh_access: {home: '/home/ubuntu'}})).ssh_access, {home: '/home/ubuntu'});
+assert.deepEqual(collectConfig(formStateFromConfig({...disk, ssh_access: {user: 'ubuntu'}})).ssh_access, {user: 'ubuntu'});
+loaded = formStateFromConfig(disk);
+assert.equal(loaded.ssh_enabled, false);
+assert.equal(loaded.ssh_user, '');
+assert.equal(loaded.ssh_home, '');
+assert.equal('ssh_access' in collectConfig(loaded), false);
+`)
 }
 
 func TestNICFrontendConfig(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	section := func(start, end string) string {
-		t.Helper()
-		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
-		if a < 0 || b <= a {
-			t.Fatalf("missing script section %q", start)
-		}
-		return frontendHTML[a:b]
-	}
-	script := `
-const assert = require('node:assert/strict');
-class Element {
-	constructor() { this.children = []; this.dataset = {}; this.events = {}; this.value = ''; this.checked = false; }
-	appendChild(child) { this.children.push(child); child.parent = this; return child; }
-	replaceChildren() { this.children = []; }
-	remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
-	addEventListener(name, fn) { this.events[name] = fn; }
-	setAttribute(key, value) { this[key] = value; }
-	querySelector(selector) {
-		const key = selector.match(/data-nic="([^"]+)"/)[1];
-		const find = el => el.dataset?.nic === key ? el : (el.children || []).map(find).find(Boolean);
-		return find(this);
-	}
-}
-const addButton = new Element(), nicRowsEl = new Element();
-let switchEnabled = true;
-const crypto = {getRandomValues(bytes) { bytes.set([0xff, 0, 1, 2, 3, 4]); return bytes; }};
-const otherElements = new Map();
-const document = {
-	createElement: () => new Element(),
-	createTextNode: text => ({text}),
-	getElementById: id => {
-		if (id === 'nic-add') return addButton;
-		if (!otherElements.has(id)) otherElements.set(id, new Element());
-		return otherElements.get(id);
-	}
-};
-const ioUringEl = {checked: false}, ioUringDepthEl = {value: '32'};
-const serialConsoleEl = {checked: false};
-const fields = new Map([['uid', document.getElementById('start-uid')], ['vsock', {value: ''}], ['vsock-cid', {value: ''}]]);
-const startFormEl = {elements: {namedItem: key => fields.get(key)}};
-function revealPanel() {}
-function clearProvisionRows() {}
-function clearSSHAccess() {}
-class FormData { get(key) { return key === 'io_uring_queue_depth' ? ioUringDepthEl.value : (fields.get(key)?.value || ''); } }
-` + section("function addNICRow(", "if (serialConsoleEl && cmdlineInputEl)") +
-		section("function guestVSockPortFromCmdline(", "function addProvisionRow(") +
-		section("function collectFormConfig(", "function newConfigID(") +
-		section("function networkLabel(", "function fmtBytes(") + `
-assert.equal(nicRowsEl.children.length, 1);
-let cfg = collectFormConfig();
-assert.deepEqual(cfg.nics, []);
-assert.equal(cfg.nat, false);
-let first = nicRowsEl.children[0];
-assert.equal(first.querySelector('[data-nic="mac"]').value, '');
-first.querySelector('[data-nic="mode"]').value = 'nat';
-first.querySelector('[data-nic="mode"]').events.change();
-const generateMAC = first.querySelector('[data-nic="generate-mac"]');
-assert.equal(generateMAC.type, 'button');
-assert.equal(generateMAC['aria-label'], 'Generate guest MAC address');
-generateMAC.events.click();
-assert.equal(first.querySelector('[data-nic="mac"]').value, 'fe:00:01:02:03:04');
-assert.equal(collectFormConfig().nics[0].mac, 'fe:00:01:02:03:04');
-first.querySelector('[data-nic="mac"]').value = ' 02:AA:bb:00:00:01 ';
-cfg = collectFormConfig();
-assert.equal(cfg.nics[0].mac, '02:AA:bb:00:00:01');
+	runNodeModule(t, `
+import {doc, mockFetch, flush, requests, setValue, findButton, pageContext} from '@shim';
+import create from '@js/pages/create.js';
+import {defaultFormState, collectConfig, formStateFromConfig, normalizeConfigPayload, configSummary} from '@js/vmconfig.js';
+import {vmNetworkLabel} from '@js/pages/common.js';
+
+let random = null;
+const realRandom = crypto.getRandomValues.bind(crypto);
+crypto.getRandomValues = bytes => random ? (bytes.set(random.slice(0, bytes.length)), bytes) : realRandom(bytes);
+const library = [
+  {id: 'macs', name: 'macs', source: 'saved', payload: {kernel: 'k', mem: '1024', cpu: '1', nics: [{tap: '', nat: true, vhost: false}, {tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]}},
+  {id: 'auto2', name: 'auto2', source: 'saved', payload: {kernel: 'k', mem: '1024', cpu: '1', uid: 'myvm', nics: [{tap: 'myvm-1', auto_tap: true}, {tap: 'myvm-2', auto_tap: true}]}},
+  {id: 'sw', name: 'sw', source: 'saved', payload: {kernel: 'k', mem: '1024', cpu: '1', nics: [{tap: 'tap0', mac: '02:00:00:00:00:01', switch: true}]}}
+];
+mockFetch(req => {
+  if (req.path === '/api/v1/vms/start') return {ok: true, uid: 'nic-vm'};
+  if (req.path === '/api/v1/configs/global' && req.method === 'POST') return {ok: true, config: {...req.body, id: req.body.id || 'gen'}};
+  if (req.path === '/api/v1/configs/global') return {ok: true, configs: library};
+  return {ok: true, disks: [], vms: []};
+});
+
+const ctx = pageContext({config: {switchEnabled: true}});
+const page = create(ctx);
+doc.body.appendChild(page.el);
+await flush();
+const $ = sel => page.el.querySelector(sel);
+const rows = () => page.el.querySelectorAll('.nic-row');
+const nic = i => rows()[i];
+const q = (i, label) => nic(i).querySelector('[aria-label="' + label + '"]');
+const modeOf = i => nic(i).querySelector('select');
+const launchBtn = findButton(page.el, 'Launch machine');
+const starts = () => requests.filter(r => r.path === '/api/v1/vms/start');
+const recents = () => requests.filter(r => r.path === '/api/v1/configs/global' && r.method === 'POST' && r.body.source === 'recent');
+const launch = async () => { launchBtn.click(); await flush(20); };
+const addNIC = async () => { findButton(page.el, 'Add interface').click(); await flush(); };
+const loader = $('select[aria-label="Start from a library configuration"]');
+
+// No interfaces by default.
+assert.equal(rows().length, 0);
+assert.match($('#sec-network').textContent, /No network interfaces/);
+await launch();
+assert.deepEqual(starts().at(-1).body.nics, []);
+assert.equal('nat' in starts().at(-1).body, false);
+
+// The first interface defaults to NAT; MACs are optional, generated or validated.
+await addNIC();
+assert.equal(rows().length, 1);
+assert.equal(modeOf(0).value, 'nat');
+assert.equal(q(0, 'Guest MAC address').value, '');
+const gen = findButton(nic(0), 'Generate MAC');
+assert.equal(gen.type, 'button');
+random = [0xff, 0, 1, 2, 3, 4];
+gen.click();
+await flush();
+random = null;
+assert.equal(q(0, 'Guest MAC address').value, 'fe:00:01:02:03:04');
+await launch();
+assert.equal(starts().at(-1).body.nics[0].mac, 'fe:00:01:02:03:04');
+setValue(q(0, 'Guest MAC address'), ' 02:AA:bb:00:00:01 ');
+await launch();
+assert.equal(starts().at(-1).body.nics[0].mac, '02:AA:bb:00:00:01');
 for (const invalid of ['bad', '02:00:00:00:00', '02:00:00:00:00:GG', '01:00:00:00:00:01', '00:00:00:00:00:00']) {
-	first.querySelector('[data-nic="mac"]').value = invalid;
-	assert.throws(collectFormConfig, /interface 1 guest MAC/);
+  setValue(q(0, 'Guest MAC address'), invalid);
+  assert.equal(launchBtn.disabled, true, invalid);
+  assert.match($('.alert-warn').textContent, /interface 1 guest MAC/, invalid);
+  const count = starts().length;
+  await launch();
+  assert.equal(starts().length, count, invalid);
 }
-first.querySelector('[data-nic="mac"]').value = '';
-addButton.events.click();
-const second = nicRowsEl.children[1];
-second.querySelector('[data-nic="mode"]').value = 'tap';
-second.querySelector('[data-nic="mode"]').events.change();
-const generatedUID = fields.get('uid').value;
-assert.match(generatedUID, /^[a-z0-9]{6}$/);
-assert.equal(second.querySelector('[data-nic="tap"]').value, generatedUID + '-2');
-assert.equal(second.querySelector('[data-nic="tap"]').dataset.autoTap, 'true');
-cfg = collectFormConfig();
-assert.deepEqual(cfg.nics, [{tap: '', nat: true, vhost: false}, {tap: generatedUID + '-2', nat: false, vhost: false, auto_tap: true}]);
-second.querySelector('[data-nic="switch"]').checked = true;
-assert.throws(collectFormConfig, /needs a guest MAC/);
-second.querySelector('[data-nic="mac"]').value = '02:00:00:00:00:02';
-assert.equal(collectFormConfig().nics[1].switch, true);
-assert.equal(normalizeConfigPayload(collectFormConfig()).nics[1].switch, true);
-second.querySelector('[data-nic="switch"]').checked = false;
-second.querySelector('[data-nic="mac"]').value = '';
-assert.equal(cfg.uid, generatedUID);
-fields.get('uid').value = 'renamed-vm';
-fields.get('uid').events.input();
-assert.equal(second.querySelector('[data-nic="tap"]').value, 'renamed-vm-2');
-fields.get('uid').value = 'very-long-vm-identifier';
-fields.get('uid').events.input();
-assert.ok(second.querySelector('[data-nic="tap"]').value.length <= 15);
-assert.match(second.querySelector('[data-nic="tap"]').value, /-2$/);
-second.querySelector('[data-nic="tap"]').value = ' tap1 ';
-second.querySelector('[data-nic="tap"]').events.input();
-second.querySelector('[data-nic="mode"]').value = 'tap-vhost';
-second.querySelector('[data-nic="mode"]').events.change();
-cfg = collectFormConfig();
-assert.deepEqual(cfg.nics, [{tap: '', nat: true, vhost: false}, {tap: 'tap1', nat: false, vhost: true}]);
-assert.equal(cfg.nat, true);
-assert.match(configSummary(cfg), /nat, tap:tap1 vhost/);
-second.querySelector('[data-nic="mac"]').value = ' 02:00:00:00:00:02 ';
-cfg = collectFormConfig();
-assert.equal(cfg.nics[1].mac, '02:00:00:00:00:02');
-assert.deepEqual(normalizeConfigPayload(JSON.parse(JSON.stringify(cfg))).nics, cfg.nics);
-applyFormConfig(cfg);
-assert.equal(nicRowsEl.children[1].querySelector('[data-nic="mac"]').value, '02:00:00:00:00:02');
-assert.deepEqual(collectFormConfig().nics, cfg.nics);
-first = nicRowsEl.children[0];
-first.querySelector('[data-nic="mode"]').value = 'none';
-first.querySelector('[data-nic="mode"]').events.change();
-assert.equal(first.querySelector('[data-nic="tap"]').disabled, true);
-assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]);
-applyFormConfig(cfg);
-assert.deepEqual(collectFormConfig().nics, cfg.nics);
-nicRowsEl.children[0].children[0].children[4].events.click();
-assert.deepEqual(collectFormConfig().nics, [{tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]);
-nicRowsEl.children[0].children[0].children[4].events.click();
-assert.deepEqual(collectFormConfig().nics, []);
-assert.equal(nicRowsEl.children.length, 0);
-applyFormConfig({tap: 'legacy0', vhost: true});
-assert.deepEqual(collectFormConfig().nics, [{tap: 'legacy0', nat: false, vhost: true}]);
-applyFormConfig({nics: [], tap: 'stale'});
-assert.deepEqual(collectFormConfig().nics, []);
-assert.deepEqual(normalizeConfigPayload({nics: cfg.nics, tap: 'stale'}).nics, cfg.nics);
-applyFormConfig({uid: 'myvm', nics: [{tap: 'myvm-1', nat: false, vhost: false, auto_tap: true}]});
-assert.equal(nicRowsEl.children[0].querySelector('[data-nic="tap"]').value, 'myvm-1');
-assert.equal(collectFormConfig().nics[0].auto_tap, true);
-applyFormConfig({uid: 'myvm', nics: [
-	{tap: 'myvm-1', auto_tap: true}, {tap: 'myvm-2', auto_tap: true}
-]});
-nicRowsEl.children[0].children[0].children[4].events.click();
-assert.equal(nicRowsEl.children[0].querySelector('[data-nic="tap"]').value, 'myvm-1');
-assert.equal(networkLabel({network_interfaces: [{tap: 'tap0', nat: false, vhost: true}, {tap: 'nat1', nat: true, nat_guest_ip: '10.0.0.2'}], nics: [{name: 'counter'}]}), 'tap tap0 vhost, nat ip:10.0.0.2 tap:nat1');
-assert.equal(networkLabel({network_interfaces: [], tap: 'stale'}), 'none');
-assert.match(networkLabel({nat: true, tap: 'legacy0'}), /^nat /);
-switchEnabled = false;
-applyFormConfig({nics: [{tap: 'tap0', mac: '02:00:00:00:00:01', switch: true}]});
-const unavailable = nicRowsEl.children[0].querySelector('[data-nic="switch"]');
-assert.equal(unavailable.checked, true);
-assert.equal(unavailable.disabled, true);
-assert.throws(collectFormConfig, /configured switch socket and VM web token/);
-unavailable.checked = false;
-assert.equal(collectFormConfig().nics[0].switch, undefined);
-const unavailableRow = nicRowsEl.children[0];
-unavailableRow.querySelector('[data-nic="mode"]').value = 'nat';
-unavailableRow.querySelector('[data-nic="mode"]').events.change();
-assert.equal(unavailableRow.querySelector('[data-nic="switch"]').disabled, true);
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("NIC frontend: %v\n%s", err, output)
-	}
-}
+setValue(q(0, 'Guest MAC address'), '');
 
-func TestPauseFrontendPayload(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	start := strings.Index(frontendHTML, "async function pauseVM(")
-	end := strings.Index(frontendHTML, "async function resumeVM(")
-	if start < 0 || end <= start {
-		t.Fatal("pause implementation not found")
-	}
-	script := `
-const assert = require('node:assert/strict');
-const statusEl = {};
-const requests = [];
-const warnings = [];
-let approved = true;
-const window = {confirm(message) { warnings.push(message); return approved; }};
-function clearMemoryEncryptionChoices() {}
-async function api(url, options) { requests.push({url, options}); }
-async function refresh() {}
-` + frontendHTML[start:end] + `
-(async () => {
-	for (const [args, expected] of [
-		[[], {to_disk: false, wake_on_network: false}],
-		[[true, false], {to_disk: true, wake_on_network: false}],
-		[[false, true], {to_disk: false, wake_on_network: true}],
-		[[true, true], {to_disk: true, wake_on_network: true}],
-		[[false, true, true], {to_disk: false, wake_on_network: true}],
-		[[true, true, true], {to_disk: true, wake_on_network: true, no_encryption: true}]
-	]) {
-		await pauseVM('vm &?', ...args);
-		const request = requests.pop();
-		assert.equal(request.url, '/api/v1/vms/pause?uid=vm%20%26%3F');
-		assert.equal(request.options.method, 'POST');
-		assert.equal(request.options.headers['Content-Type'], 'application/json');
-		assert.deepEqual(JSON.parse(request.options.body), expected);
-	}
-	assert.equal(warnings.length, 1);
-	assert.match(warnings[0], /WITHOUT encryption/);
-	approved = false;
-	await pauseVM('vm', true, false, true);
-	assert.equal(requests.length, 0);
-})().catch(err => { console.error(err); process.exit(1); });
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("pause frontend: %v\n%s", err, output)
-	}
-}
+// A second interface becomes an automatically named TAP.
+await addNIC();
+assert.equal(modeOf(1).value, 'tap');
+const uid = $('[name="uid"]').value;
+assert.match(uid, /^[a-z0-9]{6}$/);
+assert.equal(q(1, 'TAP device name').value, uid + '-2');
+await launch();
+assert.deepEqual(starts().at(-1).body.nics, [{tap: '', nat: true, vhost: false}, {tap: uid + '-2', nat: false, vhost: false}]);
+assert.equal(starts().at(-1).body.uid, uid);
+assert.deepEqual(recents().at(-1).body.payload.nics, [{tap: '', nat: true, vhost: false}, {tap: uid + '-2', nat: false, vhost: false, auto_tap: true}]);
 
-func TestMemoryEncryptionActionFrontend(t *testing.T) {
-	section := func(start, end string) string {
-		t.Helper()
-		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
-		if a < 0 || b <= a {
-			t.Fatalf("missing script section %q", start)
-		}
-		return frontendHTML[a:b]
-	}
-	choices := section("const plaintextMemoryWriteVMs =", "function uiElement(")
-	if strings.Contains(choices, "localStorage") || strings.Contains(choices, "sessionStorage") {
-		t.Fatal("plaintext choices must never persist in browser storage")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	script := `
-const assert = require('node:assert/strict');
-const statusEl = {}, consoleStatus = {}, consoleUID = {value: 'vm &?'};
-let consoleSessionID = 'session', closes = 0, refreshes = 0, fail = false;
-let path = '/snap shots/a?b', approved = true;
-const warnings = [], requests = [];
-const window = {prompt: () => path, confirm(message) { warnings.push(message); return approved; }};
-async function api(url, options) { requests.push({url, options}); if (fail) throw new Error('encryption key unavailable'); }
-async function refresh() { refreshes++; }
-async function closeConsole() { closes++; }
-` + choices + section("async function pauseVM(", "let switchPorts =") + `
-const uid = 'vm &?';
-function optOut() { plaintextMemoryWriteVMs.add(uid); plaintextSnapshotInputVMs.add(uid); }
-function assertCleared() { assert.equal(plaintextMemoryWriteVMs.has(uid), false); assert.equal(plaintextSnapshotInputVMs.has(uid), false); }
-(async () => {
-	for (const action of [saveVM, restoreVM]) {
-		const name = action === saveVM ? 'save' : 'restore';
-		const before = warnings.length;
-		await action(uid);
-		let request = requests.pop();
-		assert.equal(request.url, '/api/v1/vms/' + name + '?uid=vm%20%26%3F&path=%2Fsnap%20shots%2Fa%3Fb');
-		assert.deepEqual(request.options, {method: 'POST'});
-		assert.equal(warnings.length - before, name === 'restore' ? 1 : 0);
-		optOut();
-		await action(uid, true);
-		request = requests.pop();
-		assert.equal(request.options.method, 'POST');
-		assert.equal(request.options.headers['Content-Type'], 'application/json');
-		assert.deepEqual(JSON.parse(request.options.body), {no_encryption: true});
-		assertCleared();
-		if (name === 'save') assert.match(warnings.at(-1), /WITHOUT encryption/);
-		else {
-			assert.match(warnings.at(-1), /Replace .* current VM will stop/);
-			assert.match(warnings.at(-1), /PLAINTEXT snapshot input only/);
-			assert.match(warnings.at(-1), /Encrypted input is rejected/);
-			assert.match(warnings.at(-1), /Future memory writes keep/);
-		}
-		approved = false; optOut();
-		const count = refreshes, warningCount = warnings.length;
-		await action(uid, true);
-		assert.equal(requests.length, 0); assert.equal(refreshes, count);
-		assert.equal(plaintextMemoryWriteVMs.has(uid), true);
-		path = null;
-		await action(uid, true);
-		assert.equal(requests.length, 0); assert.equal(warnings.length, warningCount + 1);
-		path = '/snap shots/a?b'; approved = true; fail = true;
-		await assert.rejects(action(uid, true), /key unavailable/);
-		requests.pop();
-		assert.equal(plaintextSnapshotInputVMs.has(uid), true); // Failed requests retain retry choices.
-		fail = false;
-	}
-	assert.equal(closes, 2);
-	assert.match(consoleStatus.textContent, /reconnect/);
-	optOut(); await pauseVM(uid, true, false, true); requests.pop(); assertCleared();
-	optOut(); await resumeVM(uid); assertCleared();
-	assert.deepEqual(requests.pop().options, {method: 'POST'});
-	optOut(); fail = true;
-	await assert.rejects(resumeVM(uid), /key unavailable/);
-	assert.equal(plaintextMemoryWriteVMs.has(uid), true);
-})().catch(err => { console.error(err); process.exit(1); });
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("memory encryption actions frontend: %v\n%s", err, output)
-	}
+// kube-vm-switch registration needs a guest MAC; enabling it generates one.
+assert.throws(() => collectConfig({...defaultFormState(), nics: [{mode: 'tap', tap: 'tap0', mac: '', switch: true}]}, {switchEnabled: true}), /needs a guest MAC/);
+const sw = () => nic(1).querySelectorAll('label.check').find(l => l.textContent.includes('kube-vm-switch')).input;
+assert.equal(sw().disabled, false);
+random = [0, 0, 0, 0, 0, 2];
+sw().click();
+random = null;
+assert.equal(q(1, 'Guest MAC address').value, '02:00:00:00:00:02');
+await launch();
+assert.equal(starts().at(-1).body.nics[1].switch, true);
+assert.equal(starts().at(-1).body.nics[1].mac, '02:00:00:00:00:02');
+assert.equal(normalizeConfigPayload(starts().at(-1).body).nics[1].switch, true);
+sw().click();
+setValue(q(1, 'Guest MAC address'), '');
+
+// Renaming the VM renames automatic TAPs within the 15-character limit.
+setValue($('[name="uid"]'), 'renamed-vm');
+assert.equal(q(1, 'TAP device name').value, 'renamed-vm-2');
+setValue($('[name="uid"]'), 'very-long-vm-identifier');
+assert.ok(q(1, 'TAP device name').value.length <= 15);
+assert.match(q(1, 'TAP device name').value, /-2$/);
+
+// A manual TAP name with vhost-net.
+setValue(q(1, 'TAP device name'), ' tap1 ');
+setValue(modeOf(1), 'tap-vhost', 'change');
+await launch();
+let body = starts().at(-1).body;
+assert.deepEqual(body.nics, [{tap: '', nat: true, vhost: false}, {tap: 'tap1', nat: false, vhost: true}]);
+assert.equal(body.nat, true);
+assert.equal(body.tap, '');
+assert.match($('.summary-text').textContent, /nat, tap:tap1 vhost/);
+assert.match(configSummary(body), /nat, tap:tap1 vhost/);
+setValue(q(1, 'Guest MAC address'), ' 02:00:00:00:00:02 ');
+await launch();
+body = starts().at(-1).body;
+assert.equal(body.nics[1].mac, '02:00:00:00:00:02');
+assert.deepEqual(normalizeConfigPayload(JSON.parse(JSON.stringify(body))).nics, body.nics);
+const multi = body.nics;
+
+// A saved configuration restores MACs.
+setValue(loader, 'macs', 'change');
+assert.equal(q(1, 'Guest MAC address').value, '02:00:00:00:00:02');
+await launch();
+assert.deepEqual(starts().at(-1).body.nics, multi);
+
+// Disabled interfaces are omitted and lock their fields.
+setValue(modeOf(0), 'none', 'change');
+assert.equal(q(0, 'TAP device name').disabled, true);
+assert.equal(q(0, 'Guest MAC address').disabled, true);
+await launch();
+assert.deepEqual(starts().at(-1).body.nics, [{tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]);
+
+// Removing interfaces.
+setValue(loader, '', 'change');
+setValue(loader, 'macs', 'change');
+findButton(page.el, 'Remove interface 1').click();
+await flush();
+await launch();
+assert.deepEqual(starts().at(-1).body.nics, [{tap: 'tap1', nat: false, vhost: true, mac: '02:00:00:00:00:02'}]);
+findButton(page.el, 'Remove interface 1').click();
+await flush();
+assert.equal(rows().length, 0);
+await launch();
+assert.deepEqual(starts().at(-1).body.nics, []);
+
+// Legacy single-interface configurations and stale fields.
+const nicsOf = cfg => collectConfig(formStateFromConfig({mem: '1024', cpu: '1', ...cfg})).nics;
+assert.deepEqual(nicsOf({tap: 'legacy0', vhost: true}), [{tap: 'legacy0', nat: false, vhost: true}]);
+assert.deepEqual(nicsOf({nics: [], tap: 'stale'}), []);
+assert.deepEqual(normalizeConfigPayload({nics: multi, tap: 'stale'}).nics, multi);
+assert.deepEqual(nicsOf({uid: 'myvm', nics: [{tap: 'myvm-1', nat: false, vhost: false, auto_tap: true}]}), [{tap: 'myvm-1', nat: false, vhost: false, auto_tap: true}]);
+
+// Removing the first of two automatic TAPs renumbers the survivor.
+setValue(loader, 'auto2', 'change');
+assert.equal(q(1, 'TAP device name').value, 'myvm-2');
+findButton(page.el, 'Remove interface 1').click();
+await flush();
+await launch();
+assert.deepEqual(starts().at(-1).body.nics, [{tap: 'myvm-1', nat: false, vhost: false}]);
+assert.equal(q(0, 'TAP device name').value, 'myvm-1');
+
+// VM list network labels.
+assert.equal(vmNetworkLabel({network_interfaces: [{tap: 'tap0', nat: false, vhost: true}, {tap: 'nat1', nat: true, nat_guest_ip: '10.0.0.2'}]}), 'TAP tap0 vhost, NAT 10.0.0.2');
+assert.equal(vmNetworkLabel({network_interfaces: []}), 'no network');
+assert.equal(vmNetworkLabel({network_interfaces: [], tap: 'stale'}), 'no network');
+assert.match(vmNetworkLabel({nat: true, tap: 'legacy0'}), /^NAT/);
+
+// Without a configured switch the option is locked and switch configs are rejected.
+const plain = create(pageContext());
+doc.body.appendChild(plain.el);
+await flush();
+setValue(plain.el.querySelector('select[aria-label="Start from a library configuration"]'), 'sw', 'change');
+const prow = plain.el.querySelectorAll('.nic-row')[0];
+const unavailable = prow.querySelectorAll('label.check').find(l => l.textContent.includes('kube-vm-switch'));
+assert.equal(unavailable.input.checked, true);
+assert.equal(unavailable.input.disabled, true);
+assert.match(unavailable.textContent, /Switch not configured/);
+const plainLaunch = findButton(plain.el, 'Launch machine');
+assert.equal(plainLaunch.disabled, true);
+assert.match(plain.el.querySelector('.alert-warn').textContent, /configured switch socket and VM web token/);
+assert.throws(() => collectConfig(formStateFromConfig(library[2].payload)), /configured switch socket and VM web token/);
+const unswitched = formStateFromConfig(library[2].payload);
+unswitched.nics[0].switch = false;
+assert.equal(collectConfig(unswitched).nics[0].switch, undefined);
+setValue(prow.querySelector('select'), 'nat', 'change');
+assert.equal(unavailable.input.disabled, true);
+assert.equal(unavailable.hidden, true);
+assert.equal(plainLaunch.disabled, false);
+`)
 }
 
 func TestDashboardProgressiveDisclosure(t *testing.T) {
-	markup := strings.Split(frontendHTML, "<script>")[0]
-	ids := map[string]bool{}
-	for _, match := range regexp.MustCompile(`\bid="([^"]+)"`).FindAllStringSubmatch(markup, -1) {
-		if ids[match[1]] {
-			t.Errorf("duplicate dashboard ID %q", match[1])
-		}
-		ids[match[1]] = true
-	}
-	for _, id := range []string{"machines-panel", "launch-panel", "statistics-panel", "connection-settings", "saved-config-content", "vm-statistics", "statistics-vm", "console-panel", "stats-history"} {
-		if !ids[id] {
-			t.Errorf("missing workspace element %q", id)
-		}
-	}
-	for _, id := range []string{"launch-panel", "statistics-panel", "connection-settings"} {
-		pattern := regexp.MustCompile(`<details\b[^>]*\bid="` + id + `"[^>]*>`)
-		tag := pattern.FindString(markup)
-		if tag == "" || regexp.MustCompile(`\bopen\b`).MatchString(tag) {
-			t.Errorf("%s should be collapsed by default: %s", id, tag)
-		}
-	}
-	if !strings.Contains(markup, `class="vm-grid" id="vm-rows"`) {
-		t.Error("VM list must use responsive cards rather than a wide table")
-	}
-	if strings.Index(markup, `id="machines-panel"`) > strings.Index(markup, `id="statistics-panel"`) {
-		t.Error("machines should precede detailed statistics")
-	}
-	var panels [][]string
-	for _, panel := range regexp.MustCompile(`<(?:section|details) class="panel" id="([^"]+)"[^>]*>`).FindAllStringSubmatch(markup, -1) {
-		if !regexp.MustCompile(`\bhidden\b`).MatchString(panel[0]) {
-			panels = append(panels, panel)
-		}
-	}
-	if len(panels) < 2 || panels[0][1] != "machines-panel" || panels[1][1] != "console-panel" {
-		t.Error("console must sit directly under virtual machines")
-	}
-	if !strings.Contains(markup, `<details class="panel" id="console-panel" open>`) {
-		t.Error("console should start expanded with a native collapse control")
-	}
+	runNodeModule(t, `
+import {setBodyConfig, mockFetch, flush, doc, setURL} from '@shim';
+setBodyConfig({});
+setURL('http://kube-vm.test/#/');
+let vms = [];
+mockFetch(req => {
+  if (req.path === '/api/v1/vms') return {ok: true, vms, daemon: {state: 'running', uptime_sec: 5, rss_bytes: 1048576, go_routines: 9}};
+  return {ok: true};
+});
+const store = await import('@js/store.js');
+const app = await import('@js/app.js');
+await flush(20);
+const content = doc.getElementById('content');
+const uniqueIDs = where => {
+  const ids = doc.querySelectorAll('[id]').map(el => el.id);
+  assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], where + ': duplicate IDs');
+};
+assert.equal(content.dataset.page, 'dashboard');
+uniqueIDs('dashboard');
+const page = content.querySelector('.page-dashboard');
+assert.ok(page);
+// Summary first: KPIs, then aggregate charts, then machine cards.
+const order = page.children.map(c => c.className);
+assert.deepEqual(order, ['kpis', 'chart-grid', 'section']);
+const kpiLabels = page.querySelector('.kpis').querySelectorAll('.stat-label').map(l => l.textContent);
+assert.deepEqual(kpiLabels, ['Machines', 'Guest CPU', 'Host memory', 'Network', 'Storage I/O', 'Daemon']);
+const section = page.querySelector('.section');
+assert.equal(section.querySelector('h2').textContent, 'Machines');
+assert.equal(section.querySelector('.link-more').getAttribute('href'), '#/machines');
+// No collapsed panels or wide tables on the dashboard: detail lives on routes.
+assert.equal(page.querySelectorAll('details').length, 0);
+assert.equal(page.querySelectorAll('table').length, 0);
+const grid = section.querySelector('.vm-grid');
+assert.ok(grid, 'machines use a responsive card grid');
+assert.match(grid.textContent, /No virtual machines yet/);
+assert.equal(grid.querySelector('.empty a').getAttribute('href'), '#/create');
+
+vms = [{uid: 'vm-a', state: 'running', num_cpu: 2, mem_mib: 512, uptime_sec: 60}, {uid: 'vm-b', state: 'stopped', num_cpu: 1, mem_mib: 256}];
+await store.refresh();
+await flush();
+const cards = grid.querySelectorAll('.vm-card');
+assert.deepEqual(cards.map(c => c.getAttribute('href')), ['#/machines/vm-a']); // live filter hides stopped
+assert.equal(cards[0].tagName, 'A');
+assert.equal(cards[0].querySelectorAll('button').length, 0, 'cards stay summary-only; actions live on the machine page');
+assert.ok(!cards[0].textContent.includes('CPU seconds'));
+assert.equal(page.querySelector('.kpis .stat-value').textContent, '1');
+assert.match(page.querySelector('.kpis .stat-sub').textContent, /2 total · 1 running/);
+
+// Detail is progressively disclosed through the machine route tabs, with the console one tab away.
+app.navigate(cards[0].getAttribute('href').slice(1));
+await flush(20);
+assert.equal(content.dataset.page, 'machine');
+uniqueIDs('machine');
+const tabs = content.querySelectorAll('.tabs .tab');
+assert.deepEqual(tabs.map(t => t.textContent), ['Overview', 'Metrics', 'Console', 'Network', 'Storage', 'Web port', 'Settings']);
+assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
+assert.equal(tabs[2].getAttribute('href'), '#/machines/vm-a/console');
+assert.equal(content.querySelectorAll('details[open]').length, 0);
+`)
 }
 
 func TestWorkspaceCardsAndNavigation(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	start := strings.Index(frontendHTML, "let dashboardVMs =")
-	end := strings.Index(frontendHTML, "async function refresh()")
-	if start < 0 || end <= start {
-		t.Fatal("workspace implementation not found")
-	}
-	configStart := strings.Index(frontendHTML, "function renderConfigRows()")
-	configEnd := strings.Index(frontendHTML, "function setSavedConfigsVisible(")
-	if configStart < 0 || configEnd <= configStart {
-		t.Fatal("configuration library implementation not found")
-	}
-	revealStart := strings.Index(frontendHTML, "function revealConsole()")
-	revealEnd := strings.Index(frontendHTML, "function delay(")
-	if revealStart < 0 || revealEnd <= revealStart {
-		t.Fatal("console reveal implementation not found")
-	}
-	script := `
-const assert = require('node:assert/strict');
-class Element {
-	constructor(tag = 'div') {
-		this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.events = {}; this.value = ''; this.open = false;
-		this.classes = new Set();
-		this.classList = {
-			add: name => this.classes.add(name),
-			toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name)
-		};
-	}
-	set textContent(value) { this.text = value; this.children = []; }
-	get textContent() { return this.text || ''; }
-	appendChild(child) { this.children.push(child); return child; }
-	setAttribute(name, value) { this.attributes[name] = value; }
-	removeAttribute(name) { delete this.attributes[name]; }
-	getAttribute(name) { return this.attributes[name] || null; }
-	addEventListener(name, callback) { this.events[name] = callback; }
-	get options() { return this.children; }
-	querySelector() { return null; }
-	querySelectorAll(selector) {
-		return this.children.flatMap(child => [child, ...child.querySelectorAll(selector)])
-			.filter(child => selector === '[data-vm]' ? child.getAttribute('data-vm') : child.tagName === 'BUTTON');
-	}
-	scrollIntoView() { this.scrolled = true; }
-	closest(selector) { return selector === '.field' ? document.getElementById('statistics-vm-field') : null; }
-	focus() { document.activeElement = this; }
+	runNodeModule(t, `
+import {setBodyConfig, mockFetch, flush, doc, setURL, requests} from '@shim';
+setBodyConfig({});
+setURL('http://kube-vm.test/#/');
+const unsafe = '<script>unsafe</script>';
+const base = {num_cpu: 2, mem_mib: 512, uptime_sec: 60, kernel: '/kernel', nics: [], storage: []};
+let vms = [];
+mockFetch(req => {
+  if (req.path === '/api/v1/vms') return {ok: true, vms, daemon: {state: 'running', uptime_sec: 5}};
+  return {ok: true};
+});
+const store = await import('@js/store.js');
+const {fmtDuration} = await import('@js/util.js');
+const app = await import('@js/app.js');
+await flush(20);
+const content = doc.getElementById('content');
+const grid = () => content.querySelector('.vm-grid');
+const cards = () => grid().querySelectorAll('.vm-card');
+const poll = async () => { await store.refresh(); await flush(); };
+
+// Empty dashboard invites the first machine.
+assert.match(grid().textContent, /No virtual machines yet/);
+assert.equal(grid().querySelector('.empty a').getAttribute('href'), '#/create');
+
+// Machine IDs render as text, cards link to their machine route.
+vms = [{...base, uid: unsafe, state: 'running'}];
+await poll();
+assert.equal(cards().length, 1);
+const card = cards()[0];
+assert.equal(card.tagName, 'A');
+assert.equal(card.querySelector('.vm-card-name strong').textContent, unsafe);
+assert.equal(card.querySelectorAll('script').length, 0);
+assert.equal(card.getAttribute('href'), '#/machines/' + encodeURIComponent(unsafe));
+assert.deepEqual(card.querySelectorAll('.fact').map(f => f.textContent), ['2 vCPU', '512 MiB', fmtDuration(60)]);
+
+// State badges and stopped styling for every state.
+for (const state of ['running', 'idle', 'paused', 'stopped', 'unknown']) {
+  vms = [{...base, uid: 'm', state}];
+  const allTab = content.querySelector('[data-filter="all"]');
+  allTab.click();
+  await poll();
+  const c = cards()[0];
+  const pill = c.querySelector('.pill');
+  assert.equal(pill.textContent, state);
+  assert.equal(pill.className, 'pill pill-' + state);
+  assert.equal(c.classList.contains('is-stopped'), state === 'stopped');
 }
-const elements = new Map();
-const document = {
-	activeElement: null, createElement: tag => new Element(tag),
-	getElementById: id => {
-		if (!elements.has(id)) elements.set(id, new Element(id.endsWith('panel') ? 'details' : 'div'));
-		return elements.get(id);
-	}, querySelectorAll: () => [], querySelector: () => document.getElementById('workspace')
+// Polling reuses card elements so focus survives refreshes.
+vms = [{...base, uid: 'alpha', state: 'running'}, {...base, uid: 'paused-machine', state: 'paused'}, {...base, uid: 'stopped-machine', state: 'stopped'}];
+await poll();
+const before = cards();
+assert.deepEqual(before.map(c => c.getAttribute('href')), ['#/machines/alpha', '#/machines/paused-machine', '#/machines/stopped-machine']);
+before[1].focus();
+await poll();
+assert.equal(cards()[1], before[1]);
+assert.equal(doc.activeElement, before[1]);
+content.querySelector('[data-filter="live"]').click();
+assert.deepEqual(cards().map(c => c.querySelector('strong').textContent), ['alpha', 'paused-machine']);
+content.querySelector('[data-filter="stopped"]').click();
+assert.deepEqual(cards().map(c => c.querySelector('strong').textContent), ['stopped-machine']);
+
+// Selecting a machine opens its own route with machine-scoped actions.
+const machinesLink = doc.querySelector('.nav-link[data-page="machines"]');
+const openMachine = async uid => {
+  app.navigate('/machines/' + encodeURIComponent(uid));
+  await flush(20);
 };
-const rows = new Element();
-const statusEl = new Element();
-const consoleUID = new Element();
-const consoleStatus = new Element();
-let consoleSessionUID = '';
-const storageSamples = new Map();
-const statsHistory = {samples: []};
-let terminalFits = 0;
-const term = {reset() {}, fit() { assert.equal(document.getElementById('console-panel').open, true); terminalFits++; }};
-const consoleTermEl = {closest: () => document.getElementById('console-panel')};
-const fmtBytes = bytes => bytes + ' B';
-const fmtUptime = seconds => seconds + 's';
-const bootLabel = vm => vm.kernel;
-const networkLabel = vm => vm.tap || 'none';
-const blockValueToList = value => Array.isArray(value) ? value : [];
-const storageStatsView = vm => { const el = new Element(); el.textContent = 'disk counters'; return el; };
-const configRowsEl = new Element();
-let savedConfigs = [];
-const loadSavedConfigs = () => savedConfigs;
-const loadRecentConfigs = () => [];
-const normalizeConfigPayload = cfg => cfg;
-const configSummary = cfg => cfg.kernel;
-let consoleCalls = 0, historyVisible = false;
-async function openConsole() { consoleCalls++; }
-async function closeConsole() { consoleSessionUID = ''; }
-const pauseCalls = [];
-const lifecycleCalls = [];
-const activityCalls = [];
-let activityPrompt = '5m', activityRefreshes = 0;
-function prompt(message) { return message.startsWith('Total idle') ? '15m' : activityPrompt; }
-function confirm() { return true; }
-async function api(url, options) { activityCalls.push([url, JSON.parse(options.body)]); return {ok: true}; }
-async function refresh() { activityRefreshes++; }
-async function pauseVM(...args) { pauseCalls.push(args); }
-async function resumeVM(uid) { lifecycleCalls.push(['resume', uid]); }
-async function saveVM(...args) { lifecycleCalls.push(['save', ...args]); }
-async function restoreVM(...args) { lifecycleCalls.push(['restore', ...args]); }
-async function stopVM(uid) { lifecycleCalls.push(['stop', uid]); }
-function setStatsHistoryVisible(value) { historyVisible = value; }
-function renderStatsHistory() {}
-function updateHistorySources() {}
-function setSavedConfigsVisible() {}
-function text(el) { return [el.textContent, ...el.children.map(text)].join('\n'); }
-` + frontendHTML[configStart:configEnd] + frontendHTML[start:end] + frontendHTML[revealStart:revealEnd] + `
-(async () => {
-	savedConfigs = [{id: 'global', source: 'global', name: '<img src=x onerror=alert(1)>', payload: {kernel: '<kernel>'}}];
-	renderConfigRows();
-	assert.equal(configRowsEl.children.length, 1);
-	assert.equal(configRowsEl.children[0].children[0].textContent, savedConfigs[0].name);
-	assert.equal(configRowsEl.children[0].children[2].textContent, '<kernel>');
-	assert.deepEqual(configRowsEl.querySelectorAll('button').map(button => button.textContent), ['Load', 'Start']);
-	savedConfigs[0].source = 'saved';
-	renderConfigRows();
-	assert.deepEqual(configRowsEl.querySelectorAll('button').map(button => button.textContent), ['Load', 'Start', 'Template', 'Delete']);
-	showRows([]);
-	assert.match(text(rows), /Your next machine starts here/);
-	const tree = document.getElementById('instance-tree');
-	assert.equal(tree.children.length, 1);
-	assert.match(text(tree), /No instances/);
-	rows.querySelectorAll('button')[0].events.click();
-	assert.equal(document.getElementById('launch-panel').open, true);
-	const vm = {uid: '<script>unsafe</script>', state: 'running', num_cpu: 2, mem_mib: 512, uptime_sec: 60, kernel: '/kernel', nics: [], storage: []};
-	showRows([vm]);
-	assert.equal(rows.children.length, 1);
-	const card = rows.children[0];
-	assert.equal(card.tagName, 'ARTICLE');
-	assert.ok(text(card).includes(vm.uid)); // Machine IDs are text, not innerHTML.
-	assert.equal(tree.children[0].children[0].children[0].textContent, vm.uid);
-	assert.ok(!text(card).includes('CPU seconds')); // Detailed metrics stay out of cards.
-	let buttons = rows.querySelectorAll('button');
-	assert.deepEqual(buttons.map(button => button.getAttribute('data-action')), ['console', 'statistics', 'activity-timeout', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop']);
-	for (const state of ['running', 'idle', 'paused', 'stopped', 'unknown']) {
-		const stateCard = createVMCard({...vm, state});
-		const badge = stateCard.children[0].children[1];
-		assert.equal(badge.textContent, state);
-		assert.equal(badge.className, 'state ' + state);
-		const stateButtons = stateCard.querySelectorAll('button');
-		assert.equal(stateButtons.find(el => el.getAttribute('data-action') === 'resume').disabled, state !== 'paused');
-		if (state === 'stopped') {
-			for (const button of stateButtons) {
-				assert.equal(button.disabled, button.getAttribute('data-action') !== 'statistics');
-			}
-		}
-		const detail = createVMCard({...vm, state}, true);
-		assert.equal(detail.className, 'instance-details');
-		const controls = detail.querySelectorAll('[data-vm]').filter(el => ['encrypt-memory-writes', 'encrypted-snapshot-input'].includes(el.getAttribute('data-action')));
-		assert.equal(controls.length, 2);
-		for (const control of controls) {
-			assert.equal(control.type, 'checkbox');
-			assert.equal(control.checked, true);
-			assert.equal(control.disabled, state === 'stopped');
-		}
-		assert.equal(detail.children.some(child => child.tagName === 'DETAILS'), false);
-		const detailButtons = detail.querySelectorAll('button');
-		assert.equal(detailButtons.find(button => button.getAttribute('data-action') === 'resume').disabled, state !== 'paused');
-		if (state === 'stopped') {
-			for (const button of detailButtons) {
-				assert.equal(button.disabled, !['statistics', 'refresh'].includes(button.getAttribute('data-action')));
-			}
-		}
-	}
-	const findWake = () => rows.querySelectorAll('[data-vm]').find(el => el.getAttribute('data-action') === 'wake-on-network');
-	const clickPause = async action => {
-		await rows.querySelectorAll('button').find(el => el.getAttribute('data-action') === action).events.click();
-	};
-	await clickPause('activity-timeout');
-	assert.deepEqual(activityCalls.pop(), ['/api/v1/vms/activity-timeout', {uid: vm.uid, activity_timeout: '5m', activity_disk_timeout: '15m', wake_on_network: true}]);
-	assert.equal(activityRefreshes, 1);
-	activityPrompt = null;
-	await clickPause('activity-timeout');
-	assert.equal(activityCalls.length, 0);
-	assert.equal(activityRefreshes, 1);
-	assert.equal(findWake().checked, false);
-	assert.match(text(rows), /Wake on network activity \(optional\)/);
-	await clickPause('pause');
-	assert.deepEqual(pauseCalls.pop(), [vm.uid, false, false]);
-	await clickPause('pause-to-disk');
-	assert.deepEqual(pauseCalls.pop(), [vm.uid, true, false, false]);
-	findWake().checked = true; findWake().events.change();
-	showRows([vm]);
-	assert.equal(findWake().checked, true);
-	await clickPause('pause');
-	assert.deepEqual(pauseCalls.pop(), [vm.uid, false, true]);
-	await clickPause('pause-to-disk');
-	assert.deepEqual(pauseCalls.pop(), [vm.uid, true, true, false]);
-	const encryptionControl = action => rows.querySelectorAll('[data-vm]').find(el => el.getAttribute('data-action') === action);
-	const setEncryption = (action, checked) => { const el = encryptionControl(action); el.checked = checked; el.events.change(); };
-	assert.equal(encryptionControl('encrypt-memory-writes').checked, true);
-	assert.equal(encryptionControl('encrypted-snapshot-input').checked, true);
-	setEncryption('encrypt-memory-writes', false);
-	showRows([vm]); // Polling preserves temporary choices, without browser storage.
-	assert.equal(encryptionControl('encrypt-memory-writes').checked, false);
-	assert.equal(encryptionControl('encrypted-snapshot-input').checked, true);
-	await clickPause('pause');
-	assert.deepEqual(pauseCalls.pop(), [vm.uid, false, true]);
-	await clickPause('pause-to-disk');
-	assert.deepEqual(pauseCalls.pop(), [vm.uid, true, true, true]);
-	await clickPause('save');
-	assert.deepEqual(lifecycleCalls.pop(), ['save', vm.uid, true]);
-	await clickPause('restore');
-	assert.deepEqual(lifecycleCalls.pop(), ['restore', vm.uid, false]);
-	setEncryption('encrypt-memory-writes', true);
-	setEncryption('encrypted-snapshot-input', false);
-	showRows([vm]);
-	await clickPause('save');
-	assert.deepEqual(lifecycleCalls.pop(), ['save', vm.uid, false]);
-	await clickPause('restore');
-	assert.deepEqual(lifecycleCalls.pop(), ['restore', vm.uid, true]);
-	assert.equal(createVMCard({...vm, uid: 'other'}, true).querySelectorAll('[data-vm]').find(el => el.getAttribute('data-action') === 'encrypted-snapshot-input').checked, true);
-	clearMemoryEncryptionChoices(vm.uid);
-	showRows([vm]);
-	assert.equal(encryptionControl('encrypt-memory-writes').checked, true);
-	assert.equal(encryptionControl('encrypted-snapshot-input').checked, true);
-	setEncryption('encrypt-memory-writes', false);
-	setEncryption('encrypted-snapshot-input', false);
-	findWake().checked = false; findWake().events.change();
-	showRows([vm]);
-	assert.equal(findWake().checked, false);
-	findWake().checked = true; findWake().events.change();
-	showRows([]); showRows([vm]);
-	assert.equal(findWake().checked, false);
-	assert.equal(encryptionControl('encrypt-memory-writes').checked, true);
-	assert.equal(encryptionControl('encrypted-snapshot-input').checked, true);
-	await buttons[0].events.click();
-	assert.equal(consoleUID.value, vm.uid); assert.equal(consoleCalls, 1);
-	const more = rows.children[0].children.find(child => child.tagName === 'DETAILS');
-	assert.equal(more.open, false);
-	more.open = true; more.events.toggle();
-	buttons[0].focus();
-	showRows([vm]);
-	assert.equal(rows.children[0].children.find(child => child.tagName === 'DETAILS').open, true);
-	assert.equal(document.activeElement.getAttribute('data-action'), 'console');
-	const source = document.getElementById('stats-history-source');
-	const option = new Element('option'); option.value = 'vm:' + vm.uid; source.appendChild(option);
-	await rows.querySelectorAll('button')[1].events.click();
-	assert.equal(document.getElementById('statistics-panel').open, true);
-	assert.equal(document.getElementById('statistics-vm').value, vm.uid);
-	assert.equal(source.value, 'vm:' + vm.uid); assert.equal(historyVisible, true);
-	assert.match(text(document.getElementById('vm-statistics')), /Host resources/);
-	assert.match(text(document.getElementById('vm-statistics')), /disk counters/);
-	const networkVM = {...vm, nics: [{name: '<tap0>', mode: 'tap', rx_bytes: 4096, tx_bytes: 2048, rx_packets: 10, tx_packets: 5}]};
-	showRows([networkVM]);
-	assert.match(text(rows), /Network totals · RX 4096 B · TX 2048 B/);
-	assert.match(text(rows), /Rates: sampling/);
-	statsHistory.samples.push({series: new Map([
-		['vm:' + vm.uid, {rx: 1024, tx: 512}],
-		['vm:' + vm.uid + ':nic:0', {rx: 1024, tx: 512, rxPackets: 3, txPackets: 2}]
-	])});
-	showRows([networkVM]);
-	assert.match(text(rows), /RX 1024 B\/s · TX 512 B\/s/);
-	const networkButton = rows.querySelectorAll('button').find(button => button.getAttribute('data-action') === 'network');
-	assert.equal(networkButton.getAttribute('aria-label'), 'Network statistics · ' + vm.uid);
-	await networkButton.events.click();
-	assert.equal(document.getElementById('stats-history-metric').value, 'network');
-	assert.match(text(document.getElementById('vm-statistics')), /RX 3.0 packets\/s · TX 2.0 packets\/s/);
-	assert.ok(text(document.getElementById('vm-statistics')).includes('<tap0>'));
-	const navigation = new Element('button'); navigation.setAttribute('data-reveal', 'connection-settings');
-	elements.set('connection-settings', new Element('details'));
-	document.querySelectorAll = () => [navigation];
-	initWorkspace();
-	const consolePanel = document.getElementById('console-panel');
-	consolePanel.open = false; consolePanel.events.toggle.call(consolePanel);
-	assert.equal(terminalFits, 0);
-	consolePanel.open = true; consolePanel.events.toggle.call(consolePanel);
-	assert.equal(terminalFits, 1);
-	consolePanel.open = false;
-	revealConsole();
-	assert.equal(consolePanel.open, true);
-	assert.equal(consolePanel.scrolled, true);
-	assert.equal(terminalFits, 2); // Refit only after exposing the terminal.
-	navigation.events.click();
-	assert.equal(document.getElementById('connection-settings').open, true);
-	const selectedVM = document.getElementById('statistics-vm');
-	source.value = 'all'; selectedVM.events.change.call(selectedVM);
-	assert.equal(source.value, 'vm:' + vm.uid);
-	const statistics = document.getElementById('statistics-panel');
-	statistics.events.toggle.call(statistics);
-	assert.match(text(document.getElementById('vm-statistics')), /Storage activity/);
-	showRows([]);
-	assert.equal(expandedVMs.size, 0);
-	for (const state of ['running', 'idle', 'paused', 'stopped', 'unknown']) {
-		showRows([{...vm, state}]);
-		const link = tree.children[0].children[0];
-		assert.equal(link.children[1].textContent, state);
-		assert.equal(link.children[1].className, 'state ' + state);
-	}
-	showRows([vm, {...vm, uid: 'paused-machine', state: 'paused'}, {...vm, uid: 'stopped-machine', state: 'stopped'}]);
-	assert.equal(tree.children.length, 3);
-	const instanceLinks = () => tree.querySelectorAll('[data-vm]');
-	const instancesNav = document.getElementById('instances-nav');
-	document.querySelectorAll = () => [instancesNav, ...instanceLinks()];
-	instanceLinks()[1].events.click();
-	assert.equal(selectedSidebarVM, 'paused-machine');
-	assert.equal(instanceLinks()[1].getAttribute('aria-current'), 'true');
-	assert.equal(rows.children.length, 1);
-	assert.equal(rows.children[0].getAttribute('data-instance'), 'paused-machine');
-	assert.equal(rows.children[0].scrolled, true);
-	assert.equal(document.activeElement, rows.children[0]);
-	assert.equal(consoleUID.value, 'paused-machine');
-	assert.equal(consoleUID.readOnly, true);
-	assert.equal(document.getElementById('workspace-title').textContent, 'paused-machine');
-	assert.equal(document.getElementById('launch-panel').hidden, true);
-	assert.equal(document.getElementById('saved-configurations').hidden, true);
-	assert.equal(document.getElementById('cards').hidden, true);
-	assert.equal(document.getElementById('instance-configuration-panel').hidden, false);
-	assert.ok(text(document.getElementById('instance-configuration')).includes('paused-machine'));
-	assert.equal(document.getElementById('statistics-vm').value, 'paused-machine');
-	assert.deepEqual(document.getElementById('statistics-vm').options.map(option => option.value), ['paused-machine']);
-	assert.equal(document.getElementById('console-panel').open, true);
-	assert.equal(document.getElementById('statistics-panel').open, true);
-	assert.equal(document.getElementById('machines-panel-head').hidden, true);
-	assert.equal(rows.children[0].className, 'instance-details');
-	assert.equal(rows.children[0].children.some(child => child.tagName === 'DETAILS'), false);
-	const resources = rows.children[0].children[0];
-	assert.equal(resources.tagName, 'DL');
-	assert.deepEqual(resources.children.map(field => field.children.map(child => child.textContent)), [
-		['vCPU', '2'], ['Memory', '536870912 B'], ['Uptime', '60s']
-	]);
-	const directActions = rows.children[0].children.find(child => child.className === 'actions');
-	assert.deepEqual(directActions.children.map(button => button.getAttribute('data-action')),
-		['console', 'statistics', 'activity-timeout', 'pause', 'pause-to-disk', 'resume', 'save', 'restore', 'stop', 'refresh']);
-	findWake().checked = true; findWake().events.change();
-	await clickPause('pause');
-	assert.deepEqual(pauseCalls.pop(), ['paused-machine', false, true]);
-	await clickPause('pause-to-disk');
-	assert.deepEqual(pauseCalls.pop(), ['paused-machine', true, true, false]);
-	for (const action of ['resume', 'save', 'restore', 'stop']) {
-		await directActions.children.find(button => button.getAttribute('data-action') === action).events.click();
-	}
-	assert.deepEqual(lifecycleCalls, [
-		['resume', 'paused-machine'], ['save', 'paused-machine', false],
-		['restore', 'paused-machine', false], ['stop', 'paused-machine']
-	]);
-	showRows([vm, {...vm, uid: 'paused-machine', state: 'running'}]);
-	assert.equal(tree.children.length, 2);
-	assert.equal(instanceLinks()[1].children[1].textContent, 'running');
-	assert.equal(instanceLinks()[1].getAttribute('aria-current'), 'true');
-	assert.equal(document.activeElement, rows.children[0]); // Keep card focus through polling.
-	instanceLinks()[1].focus();
-	showRows([vm, {...vm, uid: 'paused-machine', state: 'paused'}]);
-	assert.equal(document.activeElement, instanceLinks()[1]); // Keep keyboard focus in the tree.
-	assert.equal(instanceLinks()[1].children[1].textContent, 'paused');
-	document.getElementById('all-instances').events.click();
-	assert.equal(rows.children.length, 2);
-	assert.equal(consoleUID.readOnly, false);
-	assert.equal(document.getElementById('instance-configuration-panel').hidden, true);
-	assert.equal(document.getElementById('launch-panel').hidden, false);
-	assert.equal(document.getElementById('machines-panel-head').hidden, false);
-	assert.equal(rows.children[0].className, 'vm-card');
-	assert.equal(document.getElementById('workspace-title').textContent, 'kube-vm');
-	showRows([vm]);
-	assert.equal(selectedSidebarVM, null);
-	assert.equal(instanceLinks()[0].getAttribute('aria-current'), null);
-	instanceLinks()[0].events.click();
-	navigation.events.click();
-	assert.equal(selectedSidebarVM, null);
-	assert.equal(document.getElementById('connection-settings').hidden, false);
-	assert.equal(document.getElementById('connection-settings').open, true);
-	instanceLinks()[0].events.click();
-	showRows([]);
-	assert.equal(selectedSidebarVM, null);
-	assert.equal(instancesNav.getAttribute('aria-current'), 'true');
-	assert.equal(document.activeElement, instancesNav);
-	assert.equal(tree.children.length, 1);
-	assert.match(text(tree), /No instances/);
-})().catch(error => { console.error(error); process.exit(1); });
-`
-	cmd := exec.Command(node, "-e", script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("workspace regression: %v\n%s", err, output)
-	}
+await openMachine('paused-machine');
+assert.equal(content.dataset.page, 'machine');
+assert.equal(doc.querySelector('.page-title').textContent, 'paused-machine');
+assert.equal(machinesLink.getAttribute('aria-current'), 'page');
+assert.equal(content.querySelector('.machine-name h2').textContent, 'paused-machine');
+assert.equal(content.querySelector('.machine-name .pill').textContent, 'paused');
+const actionLabels = () => content.querySelector('.machine-head .btn-row').children.map(b => b.textContent.trim());
+assert.deepEqual(actionLabels(), ['Console', 'Resume', 'Checkpoint', 'Restore', 'Stop']);
+assert.equal(content.querySelector('.machine-head a.btn').getAttribute('href'), '#/machines/paused-machine/console');
+requests.length = 0;
+content.querySelector('.machine-head .btn-row').querySelectorAll('button')[0].click();
+await flush();
+const resume = requests.find(r => r.path === '/api/v1/vms/resume');
+assert.ok(resume, 'resume request sent');
+assert.equal(resume.method, 'POST');
+assert.equal(resume.query.uid, 'paused-machine');
+
+// Polling updates the header state and actions in place.
+vms = vms.map(vm => vm.uid === 'paused-machine' ? {...vm, state: 'running'} : vm);
+await poll();
+assert.equal(content.querySelector('.machine-name .pill').textContent, 'running');
+assert.deepEqual(actionLabels(), ['Console', 'Pause', 'Checkpoint', 'Restore', 'Stop']);
+
+await openMachine('stopped-machine');
+assert.deepEqual(actionLabels(), ['Delete']);
+
+// Tab routes drill into one machine.
+app.navigate('/machines/alpha/metrics');
+await flush(20);
+const active = content.querySelectorAll('.tabs .tab').filter(t => t.classList.contains('active'));
+assert.deepEqual(active.map(t => t.textContent), ['Metrics']);
+
+// Unknown machines show a recoverable empty state.
+await openMachine('ghost');
+assert.match(content.textContent, /Machine not found/);
+assert.equal(content.querySelector('.empty a').getAttribute('href'), '#/machines');
+
+// Machines table lists every VM with links back to their routes.
+app.navigate('/machines');
+await flush(20);
+assert.equal(content.dataset.page, 'machines');
+assert.deepEqual(content.querySelectorAll('a.vm-link').map(a => a.getAttribute('href')), ['#/machines/alpha', '#/machines/paused-machine', '#/machines/stopped-machine']);
+
+// Back to the dashboard (all machines) restores the overview.
+app.navigate('/');
+await flush(20);
+assert.equal(content.dataset.page, 'dashboard');
+assert.equal(doc.querySelector('.page-title').textContent, 'Dashboard');
+assert.equal(doc.querySelector('.nav-link[data-page="dashboard"]').getAttribute('aria-current'), 'page');
+assert.equal(machinesLink.getAttribute('aria-current'), null);
+assert.equal(cards().length, 2);
+vms = [];
+await poll();
+assert.equal(cards().length, 0);
+assert.match(grid().textContent, /No virtual machines yet/);
+`)
 }
 
+// NOTE: TestDashboardThemeAndSidebar was NOT verified end-to-end: running
+// scratch scripts was denied by the permission system after the first
+// attempt (which failed only at the theme.js loop, since fixed below by
+// evaluating the classic script source instead of re-importing it).
 func TestDashboardThemeAndSidebar(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	for _, target := range []string{"machines-panel", "statistics-panel", "console-panel", "port-panel", "launch-panel", "saved-configurations", "connection-settings"} {
-		if !strings.Contains(frontendHTML, `data-reveal="`+target+`"`) || !strings.Contains(frontendHTML, `id="`+target+`"`) {
-			t.Errorf("missing navigation target %s", target)
-		}
-	}
-	workspaceNav := regexp.MustCompile(`(?s)<nav aria-label="Workspace">(.*?)</nav>`).FindString(frontendHTML)
-	manageNav := regexp.MustCompile(`(?s)<nav aria-label="Manage">(.*?)</nav>`).FindString(frontendHTML)
-	if !strings.Contains(workspaceNav, `data-reveal="launch-panel"`) || strings.Contains(manageNav, `data-reveal="launch-panel"`) {
-		t.Fatal("New instance must be under Workspace, not Manage")
-	}
-	if !strings.Contains(workspaceNav, `<details class="instance-branch" open>`) || !strings.Contains(workspaceNav, `id="instance-tree"`) {
-		t.Fatal("Instances must have an expandable navigation tree")
-	}
-	themeStart := strings.Index(frontendHTML, "function applyTheme(")
-	themeEnd := strings.Index(frontendHTML, "function token()")
-	workspaceStart := strings.Index(frontendHTML, "function selectSidebarItem(")
-	workspaceEnd := strings.Index(frontendHTML, "async function refresh()")
-	if themeStart < 0 || themeEnd <= themeStart || workspaceStart < 0 || workspaceEnd <= workspaceStart {
-		t.Fatal("theme or workspace implementation not found")
-	}
-	script := `
-const assert = require('node:assert/strict');
-class Element {
-	constructor(sidebar = false, target = '') {
-		this.sidebar = sidebar; this.target = target; this.events = {}; this.attributes = {};
-		this.classes = new Set();
-		this.classList = {
-			toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name),
-			contains: name => this.classes.has(name)
-		};
-	}
-	addEventListener(name, fn) { this.events[name] = fn; }
-	getAttribute(name) { return name === 'data-reveal' ? this.target : this.attributes[name]; }
-	setAttribute(name, value) { this.attributes[name] = value; }
-	removeAttribute(name) { delete this.attributes[name]; }
-	closest() { return this.sidebar; }
-	focus() { document.activeElement = this; }
-}
-const links = [new Element(true, 'machines-panel'), new Element(true, 'statistics-panel')];
-links[0].tagName = 'SUMMARY';
-const toolbar = new Element(false, 'launch-panel');
-const document = {
-	body: new Element(),
-	querySelectorAll: selector => selector === '[data-reveal]' ? [...links, toolbar] : links,
-	getElementById: () => new Element()
-};
-const themeToggleEl = new Element();
-const preferences = new Map();
-const localStorage = {getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value)};
-const term = null;
-let selectedSidebarVM = null;
-const revealed = [];
-function revealPanel(target) { revealed.push(target); }
-` + frontendHTML[themeStart:themeEnd] + frontendHTML[workspaceStart:workspaceEnd] + `
+	runNodeModule(t, `
+import {setBodyConfig, mockFetch, flush, doc, setURL, toasts, Event} from '@shim';
+import {readFileSync} from 'node:fs';
+const root = doc.documentElement;
+// theme.js is a classic pre-paint script (CommonJS-cached if imported), so evaluate its source each time.
+const themeScript = new Function(readFileSync(new URL('@js/theme.js'), 'utf8'));
 for (const saved of [undefined, 'invalid', 'dark', 'light']) {
-	preferences.set('kubevm_web_theme', saved);
-	initTheme();
-	assert.equal(document.body.classList.contains('dark'), saved !== 'light');
-}
-themeToggleEl.events.click();
-assert.equal(preferences.get('kubevm_web_theme'), 'dark');
-assert.equal(themeToggleEl.textContent, 'Light mode');
-themeToggleEl.events.click();
-assert.equal(preferences.get('kubevm_web_theme'), 'light');
-assert.equal(document.body.classList.contains('dark'), false);
-initWorkspace();
-links[0].events.click();
-assert.equal(document.activeElement, links[0]);
-links[1].events.click();
-assert.equal(links[0].classes.has('active'), false);
-assert.equal(links[0].attributes['aria-current'], undefined);
-assert.equal(links[1].classes.has('active'), true);
-assert.equal(links[1].attributes['aria-current'], 'true');
-toolbar.events.click();
-assert.equal(links[1].classes.has('active'), true);
-assert.deepEqual(revealed, ['machines-panel', 'statistics-panel', 'launch-panel']);
-`
-	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
-		t.Fatalf("dashboard theme and sidebar regression: %v\n%s", err, output)
-	}
+  if (saved === undefined) localStorage.removeItem('kubevm_web_theme');
+  else localStorage.setItem('kubevm_web_theme', saved);
+  root.removeAttribute('data-theme');
+  themeScript();
+  assert.equal(root.getAttribute('data-theme'), saved === 'light' ? 'light' : 'dark', String(saved));
 }
 
+setBodyConfig({builder: false});
+setURL('http://kube-vm.test/#/');
+mockFetch(req => {
+  if (req.path === '/api/v1/vms') return {ok: true, vms: [{uid: 'vm1', state: 'running', num_cpu: 1, mem_mib: 128}], daemon: {state: 'running', uptime_sec: 5}};
+  return {ok: true};
+});
+localStorage.setItem('kubevm_web_theme', 'light');
+root.setAttribute('data-theme', 'dark');
+const app = await import('@js/app.js');
+const {THEME_KEY} = await import('@js/api.js');
+await flush(20);
+assert.equal(THEME_KEY, 'kubevm_web_theme');
+assert.equal(root.getAttribute('data-theme'), 'light', 'boot applies the saved theme');
+const toggle = doc.querySelector('[data-theme-toggle]');
+assert.ok(toggle);
+assert.equal(toggle.getAttribute('aria-label'), 'Switch to dark theme');
+toggle.click();
+assert.equal(localStorage.getItem(THEME_KEY), 'dark');
+assert.equal(root.getAttribute('data-theme'), 'dark');
+assert.equal(toggle.getAttribute('aria-label'), 'Switch to light theme');
+assert.equal(toggle.title, 'Switch to light theme');
+toggle.click();
+assert.equal(localStorage.getItem(THEME_KEY), 'light');
+assert.equal(root.getAttribute('data-theme'), 'light');
+app.setTheme('bogus');
+assert.equal(root.getAttribute('data-theme'), 'dark', 'unknown themes fall back to dark');
+
+// Sidebar groups: New machine is under Provision, not Overview.
+const nav = doc.querySelector('nav.nav');
+assert.equal(nav.getAttribute('aria-label'), 'Primary');
+const groups = {};
+let group = null;
+for (const child of nav.children) {
+  if (child.classList.contains('nav-group')) groups[group = child.textContent] = [];
+  else groups[group].push(child);
+}
+assert.deepEqual(Object.keys(groups), ['Overview', 'Provision', 'Infrastructure', 'Tools']);
+const labels = g => groups[g].map(a => a.querySelector('.nav-label').textContent);
+assert.deepEqual(labels('Overview'), ['Dashboard', 'Machines']);
+assert.deepEqual(labels('Provision'), ['New machine', 'Library', 'Automation']);
+assert.deepEqual(labels('Infrastructure'), ['Network switch', 'Guest web ports', 'Memory keys']);
+assert.deepEqual(labels('Tools'), ['Image builder']);
+// Every sidebar link targets a real route.
+const links = nav.querySelectorAll('a.nav-link[data-page]');
+for (const link of links) {
+  const r = app.parseRoute(link.getAttribute('href'));
+  assert.equal(r.page, link.dataset.page, link.getAttribute('href'));
+}
+const settings = doc.querySelector('.sidebar-actions a[data-page="settings"]');
+assert.equal(app.parseRoute(settings.getAttribute('href')).page, 'settings');
+
+const current = () => doc.querySelectorAll('[aria-current="page"]').map(a => a.dataset.page);
+const activeLinks = () => links.filter(a => a.classList.contains('active')).map(a => a.dataset.page);
+assert.deepEqual(current(), ['dashboard']);
+for (const link of links) {
+  location.hash = link.getAttribute('href');
+  await flush(20);
+  assert.deepEqual(current(), [link.dataset.page]);
+  assert.deepEqual(activeLinks(), [link.dataset.page]);
+  assert.equal(doc.getElementById('content').dataset.page, link.dataset.page);
+}
+// Machine detail routes keep Machines highlighted; toolbar actions do not move the highlight.
+location.hash = '#/machines/vm1/console';
+await flush(20);
+assert.deepEqual(current(), ['machines']);
+location.hash = '#/';
+await flush(20);
+const newMachine = doc.querySelector('.topbar-actions a[href="#/create"]');
+assert.ok(newMachine, 'dashboard toolbar offers New machine');
+assert.deepEqual(current(), ['dashboard']);
+location.hash = newMachine.getAttribute('href');
+await flush(20);
+assert.deepEqual(current(), ['create']);
+location.hash = '#/nowhere';
+await flush(20);
+assert.equal(doc.querySelector('.page-title').textContent, 'Not found');
+assert.deepEqual(current(), []);
+
+// Mobile navigation drawer closes after routing.
+doc.querySelector('.menu-btn').click();
+assert.equal(doc.body.classList.contains('nav-open'), true);
+location.hash = '#/machines';
+await flush(20);
+assert.equal(doc.body.classList.contains('nav-open'), false);
+doc.querySelector('.menu-btn').click();
+doc.querySelector('.scrim').click();
+assert.equal(doc.body.classList.contains('nav-open'), false);
+
+// Unconfigured image builder stays disabled.
+const builder = doc.getElementById('builder-nav');
+assert.equal(builder.getAttribute('aria-disabled'), 'true');
+const ev = new Event('click', {cancelable: true});
+builder.dispatchEvent(ev);
+assert.equal(ev.defaultPrevented, true);
+assert.ok(toasts().some(t => t.includes('image builder needs')));
+`)
+}
+
+// TestInstanceConsoleSwitching checks that console sessions are bound to the
+// instance that opened them: concurrent and late opens attach only to their own
+// machine, reopening closes and stops polling the superseded session, and the
+// machine page console tab shows and auto-connects only the selected instance.
 func TestInstanceConsoleSwitching(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	openStart := strings.Index(frontendHTML, "async function openConsole()")
-	openEnd := strings.Index(frontendHTML, "async function attachSharedConsole(")
-	closeStart := strings.Index(frontendHTML, "async function closeConsole()")
-	closeEnd := strings.Index(frontendHTML, "let startPending = false;")
-	if openStart < 0 || openEnd <= openStart || closeStart < 0 || closeEnd <= closeStart {
-		t.Fatal("console lifecycle implementation not found")
-	}
-	script := `
-const assert = require('node:assert/strict');
-let selectedSidebarVM = null, consoleSessionID = '', consoleSessionUID = '', consoleOpenGeneration = 0, consoleShared = false;
-const consoleUID = {value: 'one'}, consoleStatus = {}, consoleTermEl = {};
-const lines = [], polled = [], requests = [], pending = [];
-const term = {reset() { lines.length = 0; }, writeln(line) { lines.push(line); }, focus() {}};
-function ensureTerminal() {}
-function resetConsoleSessionState() {}
-function setConsoleMode() {}
-function revealConsole() {}
-function pollConsole(id) { polled.push(id); }
-let waitForClose = null;
-async function api(path) {
-	requests.push(path);
-	if (path.startsWith('/api/v1/console/open?')) {
-		return new Promise(resolve => pending.push(resolve));
-	}
-	if (waitForClose) {
-		const wait = waitForClose;
-		waitForClose = null;
-		await wait;
-	}
-	return {ok: true};
-}
-const tick = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-` + frontendHTML[openStart:openEnd] + frontendHTML[closeStart:closeEnd] + `
-(async () => {
-	const one = openConsole();
-	await tick();
-	assert.equal(pending.length, 1);
-	// Switching instances cancels the old in-flight open, even before a session exists.
-	await closeConsole();
-	selectedSidebarVM = 'two'; consoleUID.value = 'two';
-	const two = openConsole();
-	await tick();
-	pending[0]({session_id: 'late-one'});
-	await one;
-	assert.equal(consoleSessionID, '');
-	assert.ok(requests.includes('/api/v1/console/close?id=late-one'));
-	pending[1]({session_id: 'session-two'});
-	await two;
-	assert.equal(consoleSessionID, 'session-two');
-	assert.equal(consoleSessionUID, 'two');
-	assert.deepEqual(polled, ['session-two']);
-	assert.ok(lines.every(line => !line.includes('connected to one')));
-	// A mismatched target must not open another VM from a dedicated workspace.
-	consoleUID.value = 'one';
-	await assert.rejects(openConsole(), /selected instance/);
-	assert.equal(pending.length, 2);
-	assert.equal(consoleSessionID, 'session-two');
-	// A slow disconnect cannot replace a newer console or overwrite its status.
-	let finishClose;
-	waitForClose = new Promise(resolve => { finishClose = resolve; });
-	selectedSidebarVM = null;
-	const slowOne = openConsole();
-	await tick();
-	consoleUID.value = 'three';
-	const three = openConsole();
-	await tick();
-	pending[2]({session_id: 'session-three'});
-	await three;
-	finishClose();
-	await slowOne;
-	assert.equal(pending.length, 3); // Superseded request never opens VM one.
-	assert.equal(consoleSessionID, 'session-three');
-	assert.equal(consoleSessionUID, 'three');
-	assert.equal(consoleStatus.textContent, 'console opened for three');
-	await closeConsole();
-	assert.equal(consoleSessionID, '');
-	assert.equal(consoleSessionUID, '');
-	assert.ok(requests.includes('/api/v1/console/close?id=session-three'));
-	// A target edit during an open must still respect the eventual instance context.
-	consoleUID.value = 'one';
-	const editedTarget = openConsole();
-	await tick();
-	selectedSidebarVM = 'two';
-	pending[3]({session_id: 'edited-one'});
-	await editedTarget;
-	assert.equal(consoleSessionID, '');
-	assert.ok(requests.includes('/api/v1/console/close?id=edited-one'));
-})().catch(error => { console.error(error); process.exit(1); });
-`
-	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
-		t.Fatalf("instance console switching regression: %v\n%s", err, output)
-	}
+	runNodeModule(t, `
+import {doc, mockFetch, requests, flush, sleep, pageContext, mount, setURL} from '@shim';
+import {openConsole, closeConsole, consoleView, hasConsole, connectedConsoles} from '@js/console.js';
+import * as store from '@js/store.js';
+import machine from '@js/pages/machine.js';
+const pending = [];
+const output = {'s-one': 'connected to one\r\n', 's-two': 'connected to two\r\n', 's-one-b': 'one again\r\n', 'shared-x': 'shared view\r\n'};
+mockFetch(req => {
+  if (req.path === '/api/v1/console/open') {
+    if (req.query.uid === 'broken') return {status: 500, body: {ok: false, error: 'console unavailable'}};
+    return new Promise(resolve => pending.push({uid: req.query.uid, resolve: id => resolve({ok: true, session_id: id})}));
+  }
+  if (req.path === '/api/v1/console/poll') {
+    const data = output[req.query.id] || '';
+    const offset = Number(req.query.offset) || 0;
+    if (offset >= data.length) return {ok: true, offset};
+    return {ok: true, offset: data.length, data_b64: Buffer.from(data.slice(offset)).toString('base64')};
+  }
+  return {ok: true};
+});
+const opens = uid => requests.filter(r => r.path === '/api/v1/console/open' && r.query.uid === uid).length;
+const polls = id => requests.filter(r => r.path === '/api/v1/console/poll' && r.query.id === id).length;
+const closed = id => requests.some(r => r.path === '/api/v1/console/close' && r.method === 'POST' && r.query.id === id);
+
+// Concurrent opens for one machine share a single server session request.
+const one = openConsole('one');
+assert.equal(openConsole('one'), one);
+await flush();
+assert.equal(opens('one'), 1);
+// Switching to another instance while the first open is still in flight.
+const two = openConsole('two');
+await flush();
+assert.deepEqual(pending.map(p => p.uid), ['one', 'two']);
+pending[1].resolve('s-two');
+assert.equal(await two, consoleView('two'));
+pending[0].resolve('s-one');
+assert.equal(await one, consoleView('one'));
+await sleep(80);
+await flush();
+// Each late response attaches only to its own machine's console.
+assert.equal(consoleView('two').session.id, 's-two');
+assert.equal(consoleView('two').session.uid, 'two');
+assert.equal(consoleView('one').session.id, 's-one');
+assert.match(consoleView('two').term.text(), /connected to two/);
+assert.ok(!consoleView('two').term.text().includes('connected to one'));
+assert.match(consoleView('one').term.text(), /connected to one/);
+assert.ok(requests.filter(r => r.path === '/api/v1/console/poll').every(r => ['s-one', 's-two'].includes(r.query.id)));
+assert.deepEqual(connectedConsoles().sort(), ['one', 'two']);
+assert.equal(consoleView('two').modeBadge.textContent, 'read-write');
+
+// Reopening a machine replaces its session and closes the superseded one.
+const again = openConsole('one');
+await flush();
+pending[2].resolve('s-one-b');
+await again;
+assert.ok(closed('s-one'));
+assert.equal(consoleView('one').session.id, 's-one-b');
+const oldPolls = polls('s-one');
+await sleep(300);
+assert.equal(polls('s-one'), oldPolls); // The superseded session stops polling.
+assert.ok(polls('s-one-b') > 0);
+assert.match(consoleView('one').term.text(), /one again/);
+assert.ok(!consoleView('one').term.text().includes('connected to one'));
+
+// Disconnecting one machine leaves the other console untouched.
+await closeConsole('two');
+assert.ok(closed('s-two'));
+assert.equal(hasConsole('two'), false);
+assert.equal(hasConsole('one'), true);
+assert.deepEqual(connectedConsoles(), ['one']);
+assert.equal(consoleView('two').statusText.textContent, 'Disconnected');
+assert.equal(consoleView('two').modeBadge.textContent, 'disconnected');
+const twoPolls = polls('s-two');
+await sleep(300);
+assert.equal(polls('s-two'), twoPolls);
+assert.ok(!closed('s-one-b'));
+
+// A failed open reports the error on that machine's console only.
+await assert.rejects(openConsole('broken'), /console unavailable/);
+assert.equal(consoleView('broken').session, null);
+assert.equal(consoleView('broken').statusText.textContent, 'console unavailable');
+assert.equal(consoleView('one').session.id, 's-one-b');
+
+// The machine page console tab shows the selected instance's console and
+// auto-connects only that instance.
+store.state.vms = [{uid: 'one', state: 'running'}, {uid: 'two', state: 'running'}, {uid: 'off', state: 'stopped'}];
+store.state.loaded = true;
+const pageTwo = machine(pageContext({params: {uid: 'two', tab: 'console'}, query: {connect: '1'}}));
+mount(pageTwo.el);
+pageTwo.update(store.state);
+await flush();
+assert.equal(opens('two'), 2);
+assert.ok(pageTwo.el.contains(consoleView('two').el));
+assert.ok(!pageTwo.el.contains(consoleView('one').el));
+pending[3].resolve('s-two-b');
+await flush();
+assert.equal(consoleView('two').session.id, 's-two-b');
+pageTwo.dispose();
+assert.equal(hasConsole('two'), true); // Navigating away keeps the session alive.
+const pageOne = machine(pageContext({params: {uid: 'one', tab: 'console'}, query: {connect: '1'}}));
+mount(pageOne.el);
+pageOne.update(store.state);
+await flush();
+assert.equal(opens('one'), 2); // Already connected: no duplicate session.
+assert.ok(pageOne.el.contains(consoleView('one').el));
+assert.ok(!pageOne.el.contains(consoleView('two').el));
+assert.equal(consoleView('one').session.id, 's-one-b');
+const pageOff = machine(pageContext({params: {uid: 'off', tab: 'console'}, query: {connect: '1'}}));
+mount(pageOff.el);
+pageOff.update(store.state);
+await flush();
+assert.equal(opens('off'), 0); // Stopped machines never auto-connect.
+assert.equal(consoleView('off').connectBtn.disabled, true);
+
+// The standalone shared console attaches read-only without owning the session.
+setURL('http://kube-vm.test/console?console_session=shared-x&console_mode=ro&console_uid=one');
+doc.getElementById('app').replaceChildren();
+await import('@js/console-page.js');
+await sleep(80);
+await flush();
+assert.equal(doc.title, 'one console · kube-vm');
+const shared = requests.filter(r => r.path === '/api/v1/console/poll' && r.query.id === 'shared-x');
+assert.ok(shared.length > 0);
+assert.ok(shared.every(r => r.query.console_mode === 'ro'));
+assert.match(doc.getElementById('app').textContent, /read-only/);
+assert.ok(!doc.getElementById('app').textContent.includes('one again'));
+`)
 }
 
+// TestFrontendJavaScriptSyntax parses every embedded script with node --check:
+// ES modules as modules and the classic scripts loaded by the HTML shells as
+// scripts. The shells must load scripts only by URL (the CSP blocks inline code).
 func TestFrontendJavaScriptSyntax(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
-	start := strings.Index(frontendHTML, "<script>")
-	end := strings.LastIndex(frontendHTML, "</script>")
-	if start < 0 || end <= start {
-		t.Fatal("dashboard script not found")
+	scriptTag := regexp.MustCompile(`<script\b([^>]*)>([\s\S]*?)</script>`)
+	srcAttr := regexp.MustCompile(`\bsrc="/assets/([^"]+)"`)
+	pages, err := fs.Glob(staticFiles, "static/*.html")
+	if err != nil || len(pages) == 0 {
+		t.Fatalf("no HTML shells embedded: %v", err)
 	}
-	cmd := exec.Command(node, "--check")
-	cmd.Stdin = strings.NewReader(frontendHTML[start+len("<script>") : end])
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("invalid dashboard JavaScript: %v\n%s", err, output)
+	classic := map[string]bool{}
+	for _, page := range pages {
+		data, err := staticFiles.ReadFile(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags := scriptTag.FindAllStringSubmatch(string(data), -1)
+		if len(tags) == 0 {
+			t.Errorf("%s loads no scripts", page)
+		}
+		for _, tag := range tags {
+			if strings.TrimSpace(tag[2]) != "" {
+				t.Errorf("%s contains an inline script", page)
+			}
+			src := srcAttr.FindStringSubmatch(tag[1])
+			if src == nil {
+				t.Errorf("%s has a script without an /assets/ src: %s", page, tag[0])
+				continue
+			}
+			name := "static/" + src[1]
+			if _, err := fs.Stat(staticFiles, name); err != nil {
+				t.Errorf("%s references missing script %s", page, src[1])
+			}
+			if !strings.Contains(tag[1], `type="module"`) {
+				classic[name] = true
+			}
+		}
+	}
+	dir := t.TempDir()
+	checked := map[string]bool{}
+	err = fs.WalkDir(staticFiles, "static", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		ext := path.Ext(name)
+		if d.IsDir() || (ext != ".js" && ext != ".mjs") {
+			return nil
+		}
+		data, err := staticFiles.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		// node picks the parse goal from the extension: .mjs module, .cjs script.
+		target := filepath.Join(dir, fmt.Sprintf("script-%03d.mjs", len(checked)))
+		if classic[name] {
+			target = strings.TrimSuffix(target, ".mjs") + ".cjs"
+		}
+		if err := os.WriteFile(target, data, 0o644); err != nil {
+			return err
+		}
+		if output, err := exec.Command(node, "--check", target).CombinedOutput(); err != nil {
+			t.Errorf("invalid JavaScript in %s: %v\n%s", name, err, output)
+		}
+		checked[name] = true
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"static/js/app.js", "static/js/console-page.js"} {
+		if !checked[want] {
+			t.Errorf("%s was not checked", want)
+		}
+	}
+	for name := range classic {
+		if !checked[name] {
+			t.Errorf("classic script %s was not checked", name)
+		}
 	}
 }
 
+// TestByteFormattingAndNetworkRates checks the byte and rate formatters and that
+// network rates derived from cumulative NIC counters are shown only once a
+// baseline exists, in the machine list and the machine overview.
 func TestByteFormattingAndNetworkRates(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	bytesStart := strings.Index(frontendHTML, "function fmtBytes(")
-	bytesEnd := strings.Index(frontendHTML, "function nicStatsLabel(")
-	rateStart := strings.Index(frontendHTML, "function networkRateText(")
-	rateEnd := strings.Index(frontendHTML, "function createVMCard(")
-	if bytesStart < 0 || bytesEnd <= bytesStart || rateStart < 0 || rateEnd <= rateStart {
-		t.Fatal("byte and network rate formatters not found")
-	}
-	script := `const assert = require('node:assert/strict');` + frontendHTML[bytesStart:bytesEnd] + frontendHTML[rateStart:rateEnd] + `
-for (const [value, expected] of [[0, '0 B'], [0.4, '0 B'], [0.5, '1 B'], [706.9035123132822, '707 B'], [1023, '1023 B'], [1024, '1.0 KiB'], [1536, '1.5 KiB'], [1048576, '1.0 MiB'], [1073741824, '1.0 GiB']]) {
-	assert.equal(fmtBytes(value), expected);
+	runNodeModule(t, `
+import {mount, pageContext} from '@shim';
+import {fmtBytes, fmtRate} from '@js/util.js';
+import * as store from '@js/store.js';
+import machines from '@js/pages/machines.js';
+import machine from '@js/pages/machine.js';
+for (const [value, expected] of [[0, '0 B'], [0.4, '0 B'], [0.5, '1 B'], [706.9035123132822, '707 B'], [1023, '1023 B'],
+  [1024, '1.0 KiB'], [1536, '1.5 KiB'], [102400, '100 KiB'], [1048576, '1.0 MiB'], [1073741824, '1.0 GiB'], [1099511627776, '1.0 TiB']]) {
+  assert.equal(fmtBytes(value), expected, String(value));
 }
-assert.equal(networkRateText({rx: 706.9035123132822, tx: 0}), 'RX 707 B/s · TX 0 B/s');
-assert.equal(networkRateText({rx: 0, tx: 0.6}), 'RX 0 B/s · TX 1 B/s');
-assert.equal(networkRateText({rx: 1536, tx: 1048576}), 'RX 1.5 KiB/s · TX 1.0 MiB/s');
-assert.equal(networkRateText(null), 'Rates: sampling…');
-`
-	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
-		t.Fatalf("byte formatting regression: %v\n%s", err, output)
-	}
+assert.equal(fmtBytes(1536, 2), '1.50 KiB');
+assert.equal(fmtBytes(8 * 1048576, 0), '8 MiB');
+for (const invalid of [-1, NaN, Infinity, undefined, 'abc']) assert.equal(fmtBytes(invalid), '—', String(invalid));
+for (const [value, expected] of [[706.9035123132822, '707 B/s'], [0, '0 B/s'], [0.6, '1 B/s'], [1536, '1.5 KiB/s'], [1048576, '1.0 MiB/s']]) {
+  assert.equal(fmtRate(value), expected, String(value));
+}
+for (const invalid of [-1, NaN, Infinity]) assert.equal(fmtRate(invalid), '—');
+
+// Rates are derived from cumulative NIC counters; the machine list shows no
+// rate until a baseline exists, then the formatted per-second rates.
+const vmAt = (rx, tx) => ({uid: 'one', state: 'running', started_at: 'boot', nics: [{name: 'tap0', rx_bytes: rx, tx_bytes: tx}]});
+const list = machines(pageContext());
+mount(list.el);
+const rateText = () => list.el.querySelector('tbody tr').querySelectorAll('td')[4].textContent;
+store.state.vms = [vmAt(0, 0)];
+store.state.loaded = true;
+store.history.record(store.state.vms, null, 1000);
+list.update(store.state);
+assert.ok(!rateText().includes('B/s'), rateText()); // still sampling
+store.state.vms = [vmAt(706.9035123132822, 0)];
+store.history.record(store.state.vms, null, 2000);
+list.update(store.state);
+assert.match(rateText(), /↓ 707 B\/s ↑ 0 B\/s$/);
+store.state.vms = [vmAt(706.9035123132822 + 1536, 1048576)];
+store.history.record(store.state.vms, null, 3000);
+list.update(store.state);
+assert.match(rateText(), /↓ 1\.5 KiB\/s ↑ 1\.0 MiB\/s$/);
+
+// The machine overview shows the same rates in its network stat.
+const page = machine(pageContext({params: {uid: 'one', tab: 'overview'}}));
+mount(page.el);
+page.update(store.state);
+const net = page.el.querySelectorAll('.stat').find(s => s.querySelector('.stat-label').textContent === 'Network');
+assert.equal(net.querySelector('.stat-value').textContent, '1.0 MiB/s');
+assert.equal(net.querySelector('.stat-sub').textContent, '↓ 1.5 KiB/s · ↑ 1.0 MiB/s');
+page.dispose();
+`)
 }
 
+// TestStorageStatsDashboardRendering checks the machine storage tab: device
+// rows keep untrusted specs as text, show per-device rates, IOPS, latency,
+// totals and errors once sampled, and reset rates after a VM restart.
 func TestStorageStatsDashboardRendering(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	bytesStart := strings.Index(frontendHTML, "function fmtBytes(")
-	bytesEnd := strings.Index(frontendHTML, "function nicStatsLabel(")
-	statsStart := strings.Index(frontendHTML, "const storageSamples =")
-	statsEnd := strings.Index(frontendHTML, "function showCards(")
-	if bytesStart < 0 || bytesEnd <= bytesStart || statsStart < 0 || statsEnd <= statsStart {
-		t.Fatal("storage rendering helpers not found")
-	}
-	script := `
-const assert = require('node:assert/strict');
-let now = 0;
-const performance = {now: () => now};
-const document = {createElement: () => ({
-  textContent: '', style: {}, children: [],
-  appendChild(child) { this.children.push(child); }
-})};
-function text(node) { return [node.textContent, ...node.children.map(text)].join('\n'); }
-` + frontendHTML[bytesStart:bytesEnd] + frontendHTML[statsStart:statsEnd] + `
-assert.equal(text(storageStatsView({uid: 'empty'})).trim(), 'n/a');
-const disk = {spec: '<img src=x onerror=alert(1)>', capacity_bytes: 4096,
-  read_only: true, read_bytes: 0, write_bytes: 0, read_ops: 0, write_ops: 0,
-  completed_ops: 0, io_time_ns: 0, max_io_time_ns: 0};
-let output = text(storageStatsView({uid: 'vm', started_at: 'first', storage: [disk]}));
-assert.match(output, /Disk 1 · RO · 4.0 KiB/);
-assert.match(output, /Throughput: sampling/);
-assert.ok(output.includes(disk.spec)); // Spec remains a text node, not HTML.
-now = 1000;
-const next = {...disk, read_bytes: 1024, read_ops: 2, completed_ops: 2,
-  io_time_ns: 4000000, max_io_time_ns: 3000000, in_flight: 1, errors: 1};
-output = text(storageStatsView({uid: 'vm', started_at: 'first', storage: [next]}));
-assert.match(output, /R 1.0 KiB\/s/);
-assert.match(output, /2.0 IOPS/);
-assert.match(output, /Pending 1 · Errors 1/);
-assert.match(output, /avg 2.00 ms · max 3.00 ms/);
-now = 2000;
-output = text(storageStatsView({uid: 'vm', started_at: 'second', storage: [disk]}));
-assert.match(output, /Throughput: sampling/);
-`
-	cmd := exec.Command(node, "-e", script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("storage dashboard regression: %v\n%s", err, output)
-	}
+	runNodeModule(t, `
+import {mount, pageContext} from '@shim';
+import * as store from '@js/store.js';
+import machine from '@js/pages/machine.js';
+store.state.loaded = true;
+const storagePage = uid => {
+  const page = machine(pageContext({params: {uid, tab: 'storage'}}));
+  mount(page.el);
+  page.update(store.state);
+  return page;
+};
+const cells = page => page.el.querySelectorAll('tbody tr').map(tr => tr.querySelectorAll('td').map(td => td.textContent));
+
+store.state.vms = [{uid: 'empty', state: 'running'}];
+store.history.record(store.state.vms, null, 500);
+let page = storagePage('empty');
+assert.deepEqual(cells(page), [['No block devices attached.']]);
+page.dispose();
+
+const disk = {spec: '<img src=x onerror=alert(1)>', capacity_bytes: 4096, read_only: true, read_bytes: 0, write_bytes: 0,
+  read_ops: 0, write_ops: 0, completed_ops: 0, io_time_ns: 0, max_io_time_ns: 0};
+store.state.vms = [{uid: 'vm', state: 'running', started_at: 'first', storage: [disk]}];
+store.history.record(store.state.vms, null, 1000);
+page = storagePage('vm');
+let row = cells(page)[0];
+assert.equal(row[0], 'vda · ' + disk.spec + 'read-only');
+assert.equal(page.el.querySelector('tbody .badge').textContent, 'read-only');
+assert.equal(row[1], '4.0 KiB');
+assert.equal(row[2], '0 B/s');
+assert.equal(row[5], '—max 0 µs'); // latency is still sampling
+assert.equal(page.el.querySelector('tbody img'), null); // the spec stays text, never markup
+
+const next = {...disk, read_bytes: 1024, read_ops: 2, completed_ops: 2, io_time_ns: 4000000, max_io_time_ns: 3000000, in_flight: 1, errors: 1};
+store.state.vms = [{uid: 'vm', state: 'running', started_at: 'first', storage: [next]}];
+store.history.record(store.state.vms, null, 2000);
+page.update(store.state);
+row = cells(page)[0];
+assert.equal(row[2], '1.0 KiB/s');
+assert.equal(row[3], '0 B/s');
+assert.equal(row[4], '2');
+assert.equal(row[5], '2.0 ms' + 'max 3.0 ms');
+assert.equal(row[6], 'R 1.0 KiB / 2 opsW 0 B / 0 opsflush 0 · 1 in flight');
+assert.equal(row[7], '1');
+assert.ok(page.el.querySelectorAll('tbody td')[7].classList.contains('text-danger'));
+const legends = page.el.querySelectorAll('.legend-value').map(v => v.textContent);
+assert.deepEqual(legends, ['1.0 KiB/s', '0 B/s', '2.0 ms']);
+
+// A restarted VM (new started_at) never derives rates from the old counters.
+store.state.vms = [{uid: 'vm', state: 'running', started_at: 'second', storage: [disk]}];
+store.history.record(store.state.vms, null, 3000);
+page.update(store.state);
+row = cells(page)[0];
+assert.equal(row[2], '0 B/s');
+assert.equal(row[4], '0');
+assert.equal(row[5], '—max 0 µs');
+assert.equal(row[7], '0');
+assert.ok(!page.el.querySelectorAll('tbody td')[7].classList.contains('text-danger'));
+page.dispose();
+`)
 }
 
+// TestStatisticsHistorySamplingAndVisibility checks the client-side metrics
+// history (rates, baselines across restarts/removals/invalid counters, bounded
+// retention), chart rendering of that history, and the store refresh cadence
+// while the browser tab is visible or hidden.
 func TestStatisticsHistorySamplingAndVisibility(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	start := strings.Index(frontendHTML, "function createStatsHistory()")
-	end := strings.Index(frontendHTML, "async function stopVM(")
-	if start < 0 || end <= start {
-		t.Fatal("statistics history implementation not found")
-	}
-	script := `
-const assert = require('node:assert/strict');
-class Element {
-  constructor() {
-    this.children = []; this.attributes = {}; this.value = ''; this.hidden = false;
-    this.events = {}; this.classes = new Set();
-    this.style = {setProperty() {}};
-    this.classList = {toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name)};
-  }
-  set textContent(text) { this.text = text; this.children = []; }
-  get textContent() { return this.text || ''; }
-  appendChild(child) { this.children.push(child); }
-  setAttribute(key, value) { this.attributes[key] = value; }
-  addEventListener(event, callback) { this.events[event] = callback; }
-  get options() { return this.children; }
-  get selectedIndex() { return this.children.findIndex(child => child.value === this.value); }
-}
-const elements = new Map();
-const document = {
-  createElement: () => new Element(), createElementNS: () => new Element(),
-  getElementById: id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); }
-};
-const preferences = new Map();
-const localStorage = {
-  setItem: (key, value) => preferences.set(key, value),
-  getItem: key => preferences.get(key)
-};
-const fmtBytes = value => value.toFixed(1) + ' B';
-let dashboardVMs = [], selectedSidebarVM = null;
-document.getElementById('stats-history-source').value = 'all';
-document.getElementById('stats-history-metric').value = 'throughput';
-document.getElementById('stats-history-window').value = '15';
-const option = new Element(); option.value = 'all'; option.textContent = 'Server / all VMs';
-document.getElementById('stats-history-source').appendChild(option);
-` + frontendHTML[start:end] + `
-const history = createStatsHistory();
-const disk = {spec: 'disk.img', read_bytes: 0, write_bytes: 0, completed_ops: 0, errors: 0, io_time_ns: 0, in_flight: 1};
-const nic = {name: 'tap0', mode: 'tap', rx_bytes: 1000, tx_bytes: 2000, rx_packets: 10, tx_packets: 20};
-const vm = {uid: 'one', started_at: 'first', host_cpu_pct: 20, host_mem_bytes: 4096, storage: [disk], nics: [nic]};
-const daemon = {host_cpu_pct: 63.5, rss_bytes: 8192, heap_alloc_bytes: 2048};
-history.record(daemon, [vm], 1000);
-assert.equal(history.samples[0].series.get('all').read, null);
-assert.equal(history.samples[0].series.get('all').cpu, 63.5);
-assert.equal(history.samples[0].series.get('all').memory, 8192);
-assert.equal(history.samples[0].series.get('vm:one').memory, 4096);
-assert.equal(history.samples[0].series.get('vm:one:disk:0').pending, 1);
-const next = {...disk, read_bytes: 10240, write_bytes: 5120, completed_ops: 10, errors: 2, io_time_ns: 20000000};
-history.record(daemon, [{...vm, storage: [next]}], 6000);
-const sample = history.samples[1].series.get('all');
-assert.equal(sample.read, 2048); assert.equal(sample.write, 1024);
-assert.equal(sample.iops, 2); assert.equal(sample.errors, 0.4); assert.equal(sample.latency, 2);
-history.record(daemon, [{...vm, started_at: 'restart', storage: [next]}], 11000);
-assert.equal(history.samples[2].series.get('all').read, null);
-history.record(daemon, [{...vm, started_at: 'restart', storage: [disk]}], 16000);
-assert.equal(history.samples[3].series.get('all').read, null); // Counter rollback.
-history.record(daemon, [], 21000);
-assert.equal(history.samples[4].series.has('vm:one'), false);
-history.record(daemon, [vm], 26000);
-assert.equal(history.samples[5].series.get('all').read, null); // No stale baseline after removal.
-history.record(daemon, [vm], 26000);
-assert.equal(history.samples.length, 6); // Duplicate timestamps ignored.
-const bounded = createStatsHistory();
-for (let i = 0; i < 1000; i++) bounded.record(daemon, [], i * 5000);
-assert.equal(bounded.samples.length, 720);
-bounded.record(daemon, [], 10000000);
-assert.equal(bounded.samples.length, 1); // Old history expires after a gap.
+	runNodeModule(t, `
+import {doc, Event, mockFetch, requests, flush, sleep} from '@shim';
+import {MetricsHistory} from '@js/metrics.js';
+import {LineChart} from '@js/charts.js';
+import {fmtRate} from '@js/util.js';
+import * as store from '@js/store.js';
 
-// Network rates share the same bounded history and aggregate interfaces and VMs.
-const network = createStatsHistory();
+const disk = {spec: 'disk.img', read_bytes: 0, write_bytes: 0, read_ops: 0, write_ops: 0, completed_ops: 0, errors: 0, io_time_ns: 0, in_flight: 1};
+const nic = {name: 'tap0', rx_bytes: 1000, tx_bytes: 2000, rx_packets: 10, tx_packets: 20};
+const vm = {uid: 'one', state: 'running', started_at: 'first', host_cpu_pct: 20, host_mem_bytes: 4096, storage: [disk], nics: [nic]};
+const daemon = {host_cpu_pct: 63.5, rss_bytes: 8192, heap_alloc_bytes: 2048, go_routines: 12};
+
+const history = new MetricsHistory();
+history.record([vm], daemon, 1000);
+let p = history.latest('one');
+assert.equal(p.read, null); // no baseline yet
+assert.equal(p.rx, null);
+assert.equal(p.cpu, 20);
+assert.equal(p.hostMem, 4096);
+assert.equal(p.inflight, 1);
+assert.deepEqual(history.daemon()[0], {t: 1000, cpu: 63.5, rss: 8192, heap: 2048, goroutines: 12});
+assert.equal(history.fleet()[0].running, 1);
+const next = {...disk, read_bytes: 10240, write_bytes: 5120, read_ops: 6, write_ops: 4, completed_ops: 10, errors: 2, io_time_ns: 20000000};
+history.record([{...vm, storage: [next]}], daemon, 6000);
+p = history.latest('one');
+assert.equal(p.read, 2048);
+assert.equal(p.write, 1024);
+assert.equal(p.riops, 1.2);
+assert.equal(p.wiops, 0.8);
+assert.equal(p.errors, 0.4);
+assert.equal(p.latency, 2);
+assert.equal(p.disks['0:disk.img'].read, 2048);
+assert.equal(history.fleet()[1].read, 2048);
+history.record([{...vm, started_at: 'restart', storage: [next]}], daemon, 11000);
+assert.equal(history.latest('one').read, null); // restart resets the baseline
+assert.equal(history.vm('one').filter(point => point.gap).length, 1); // and breaks the line
+history.record([{...vm, started_at: 'restart', storage: [disk]}], daemon, 16000);
+assert.equal(history.latest('one').read, null); // counter rollback
+history.record([], daemon, 21000);
+assert.deepEqual(history.vm('one'), []);
+assert.equal(history.fleet()[4].running, 0);
+history.record([vm], daemon, 26000);
+assert.equal(history.vm('one').length, 1);
+assert.equal(history.latest('one').read, null); // no stale baseline after removal
+history.record([vm], daemon, 26000);
+history.record([vm], daemon, 25000);
+assert.equal(history.fleet().length, 6); // duplicate and out-of-order refreshes are ignored
+assert.equal(history.daemon().length, 6);
+history.record([{...vm, state: 'stopped'}], daemon, 31000);
+assert.equal(history.vm('one').length, 1); // stopped machines are not sampled
+assert.equal(history.fleet()[6].running, 0);
+history.record([vm], daemon, 36000);
+assert.equal(history.latest('one').rx, null); // and need a new baseline after stopping
+
+// Retention is bounded by age (1h default) and by sample count.
+const bounded = new MetricsHistory();
+for (let i = 0; i < 1000; i++) bounded.record([vm], daemon, i * 5000);
+assert.equal(bounded.fleet().length, 721);
+assert.equal(bounded.fleet()[0].t, 4995000 - 3600000);
+assert.equal(bounded.vm('one').length, 721);
+assert.equal(bounded.daemon().length, 721);
+bounded.record([vm], daemon, 10000000);
+assert.equal(bounded.fleet().length, 1); // old history expires after a gap
+assert.equal(bounded.vm('one').length, 1);
+const capped = new MetricsHistory({maxSamples: 50});
+for (let i = 0; i < 100; i++) capped.record([], null, i * 1000);
+assert.equal(capped.fleet().length, 50);
+assert.equal(capped.fleet()[0].t, 50000);
+assert.equal(capped.daemon().length, 0);
+
+// Network rates aggregate interfaces per VM and VMs for the fleet.
+const network = new MetricsHistory();
 const nic2 = {...nic, name: '<tap1>'};
 const initialVM = {...vm, nics: [nic, nic2]};
 const otherVM = {...vm, uid: 'two', nics: [nic]};
-network.record(daemon, [initialVM, otherVM], 1000);
-assert.equal(network.samples[0].series.get('all').rx, null);
-assert.equal(network.samples[0].series.get('vm:one:nic:0').rxPackets, null);
-assert.equal(network.samples[0].series.get('vm:one:nic:0').pending, null);
-assert.ok(network.samples[0].series.get('vm:one:nic:1').label.includes('<tap1>'));
+network.record([initialVM, otherVM], daemon, 1000);
+assert.equal(network.fleet()[0].rx, 0);
+assert.equal(network.latest('one').rx, null);
+assert.equal(network.latest('one').nics['0:tap0'].rxp, null);
+assert.ok('1:<tap1>' in network.latest('one').nics);
 const nextNIC = {...nic, rx_bytes: 11240, tx_bytes: 7120, rx_packets: 20, tx_packets: 40};
 const nextNIC2 = {...nic2, rx_bytes: 6120, tx_bytes: 12240, rx_packets: 30, tx_packets: 30};
 const nextOther = {...nic, rx_bytes: 3560, rx_packets: 15};
 const nextVM = {...vm, nics: [nextNIC, nextNIC2]};
-network.record(daemon, [nextVM, {...otherVM, nics: [nextOther]}], 6000);
-const networkSample = network.samples[1].series;
-assert.equal(networkSample.get('vm:one:nic:0').rx, 2048);
-assert.equal(networkSample.get('vm:one:nic:0').tx, 1024);
-assert.equal(networkSample.get('vm:one:nic:0').rxPackets, 2);
-assert.equal(networkSample.get('vm:one:nic:0').txPackets, 4);
-assert.equal(networkSample.get('vm:one').rx, 3072);
-assert.equal(networkSample.get('vm:one').tx, 3072);
-assert.equal(networkSample.get('all').rx, 3584);
-assert.equal(networkSample.get('all').tx, 3072);
-assert.equal(networkSample.get('all').rxPackets, 7);
-assert.equal(networkSample.get('all').txPackets, 6);
-assert.equal(networkSample.get('vm:one:disk:0').rx, null);
-network.record(daemon, [{...nextVM, started_at: 'restart'}], 11000);
-assert.equal(network.samples[2].series.get('vm:one').rx, null);
+network.record([nextVM, {...otherVM, nics: [nextOther]}], daemon, 6000);
+const one = network.latest('one');
+assert.deepEqual(one.nics['0:tap0'], {rx: 2048, tx: 1024, rxp: 2, txp: 4});
+assert.deepEqual(one.nics['1:<tap1>'], {rx: 1024, tx: 2048, rxp: 4, txp: 2});
+assert.equal(one.rx, 3072);
+assert.equal(one.tx, 3072);
+assert.equal(one.rxp, 6);
+assert.equal(one.txp, 6);
+assert.equal(network.latest('two').rx, 512);
+assert.equal(network.latest('two').rxp, 1);
+assert.equal(network.fleet()[1].rx, 3584);
+assert.equal(network.fleet()[1].tx, 3072);
+network.record([{...nextVM, started_at: 'restart'}], daemon, 11000);
+assert.equal(network.latest('one').rx, null);
 const resetVM = {...nextVM, started_at: 'restart', nics: [{...nextNIC, rx_bytes: 0}]};
-network.record(daemon, [resetVM], 16000);
-assert.equal(network.samples[3].series.get('all').rx, null);
-network.record(daemon, [resetVM], 21000);
-assert.equal(network.samples[4].series.get('all').rx, 0); // Idle is zero, not missing.
-network.record(daemon, [{...resetVM, nics: []}], 26000);
-assert.equal(network.samples[5].series.has('vm:one:nic:0'), false);
-network.record(daemon, [resetVM], 31000);
-assert.equal(network.samples[6].series.get('all').rx, null); // Reattached NIC needs a baseline.
-network.record(daemon, [{...resetVM, nics: [{...resetVM.nics[0], name: 'replacement'}]}], 36000);
-assert.equal(network.samples[7].series.get('all').rx, null);
-network.record(daemon, [], 41000);
-network.record(daemon, [resetVM], 46000);
-assert.equal(network.samples[9].series.get('all').rx, null); // Removed VM cannot reuse its baseline.
-for (const invalid of [undefined, null, NaN, Infinity, -1]) {
-	const invalidHistory = createStatsHistory();
-	invalidHistory.record(daemon, [vm], 1000);
-	invalidHistory.record(daemon, [{...vm, nics: [{...nic, rx_bytes: invalid}]}], 6000);
-	assert.equal(invalidHistory.samples[1].series.get('all').rx, null);
-	invalidHistory.record(daemon, [vm], 11000);
-	assert.equal(invalidHistory.samples[2].series.get('all').rx, null);
-	invalidHistory.record(daemon, [vm], 16000);
-	assert.equal(invalidHistory.samples[3].series.get('all').rx, 0);
+network.record([resetVM], daemon, 16000);
+assert.equal(network.latest('one').rx, null); // counter reset
+network.record([resetVM], daemon, 21000);
+assert.equal(network.latest('one').rx, 0); // idle is zero, not missing
+network.record([{...resetVM, nics: []}], daemon, 26000);
+assert.deepEqual(network.latest('one').nics, {});
+network.record([resetVM], daemon, 31000);
+assert.equal(network.latest('one').rx, null); // a reattached NIC needs a baseline
+network.record([{...resetVM, nics: [{...resetVM.nics[0], name: 'replacement'}]}], daemon, 36000);
+assert.equal(network.latest('one').rx, null);
+network.record([], daemon, 41000);
+network.record([resetVM], daemon, 46000);
+assert.equal(network.latest('one').rx, null); // a removed VM cannot reuse its baseline
+for (const invalid of [undefined, null, '', NaN, Infinity, -1, 'x']) {
+  const h = new MetricsHistory();
+  h.record([vm], null, 1000);
+  h.record([{...vm, nics: [{...nic, rx_bytes: invalid}]}], null, 6000);
+  assert.equal(h.latest('one').rx, null, String(invalid));
+  assert.equal(h.latest('one').tx, 0);
+  h.record([vm], null, 11000);
+  assert.equal(h.latest('one').rx, null, String(invalid)); // an invalid sample is never a baseline
+  h.record([vm], null, 16000);
+  assert.equal(h.latest('one').rx, 0);
 }
 
-// Visibility preferences and chart rendering work without a browser chart library.
-initStatsHistory();
-assert.equal(document.getElementById('stats-history').hidden, true);
-assert.equal(document.getElementById('stats-history-toggle').attributes['aria-expanded'], 'false');
-statsHistory.record(daemon, [vm], 1000);
-statsHistory.record(daemon, [{...vm, storage: [next]}], 6000);
-statsHistory.record(daemon, [{...vm, storage: [next]}], 11000);
-updateHistorySources();
-assert.equal(document.getElementById('stats-history-source').options.length, 4);
-document.getElementById('stats-history-toggle').events.click();
-assert.equal(document.getElementById('stats-history').hidden, false);
-assert.equal(document.getElementById('stats-history-toggle').textContent, 'Hide History');
-assert.equal(document.getElementById('stats-history-toggle').classes.has('toggle-on'), true);
-assert.equal(preferences.get(statsHistoryVisibilityKey), '1');
-const svg = document.getElementById('stats-history-chart').children[0];
-assert.equal(svg.attributes.role, 'img');
-assert.ok(svg.children.some(child => child.attributes.class === 'chart-series'));
-const areas = svg.children.filter(child => child.attributes.class === 'chart-area');
-assert.equal(areas.length, 2);
-for (const area of areas) {
-	assert.match(area.attributes.points, /,245 [\d.]+,245$/);
-	assert.match(area.attributes.style, /--series-color: var\(--accent/);
-}
-assert.ok(svg.children.every(child => !JSON.stringify(child.attributes).includes('NaN')));
-assert.equal(document.getElementById('stats-history-legend').children.length, 2);
-document.getElementById('stats-history-source').value = 'vm:one:nic:0';
-for (const metric of ['network', 'packets']) {
-	document.getElementById('stats-history-metric').value = metric;
-	renderStatsHistory();
-	const networkSVG = document.getElementById('stats-history-chart').children[0];
-	assert.match(networkSVG.attributes['aria-label'], /Network .*NIC 1/);
-	assert.ok(networkSVG.children.some(child => child.attributes.class === 'chart-series'));
-	assert.ok(networkSVG.children.every(child => !JSON.stringify(child.attributes).includes('NaN')));
-	assert.deepEqual(document.getElementById('stats-history-legend').children.map(child => child.textContent), ['Receive (RX)', 'Transmit (TX)']);
-	assert.match(document.getElementById('stats-history-summary').textContent, metric === 'network' ? /B\/s/ : /packets\/s/);
-}
-// A dedicated instance workspace cannot select server totals or another VM.
-dashboardVMs = [vm, {...vm, uid: 'two'}];
-statsHistory.samples[1].series.set('vm:two', {label: 'VM two'});
-statsHistory.samples[1].series.set('vm:one:nic:0:other', {label: 'Unrelated source'});
-selectedSidebarVM = 'one';
-updateHistorySources();
-assert.deepEqual(document.getElementById('stats-history-source').options.map(option => option.value), ['vm:one', 'vm:one:nic:0', 'vm:one:disk:0']);
-document.getElementById('stats-history-source').value = 'vm:one:disk:0';
-updateHistorySources();
-assert.equal(document.getElementById('stats-history-source').value, 'vm:one:disk:0');
-selectedSidebarVM = 'two';
-updateHistorySources();
-assert.deepEqual(document.getElementById('stats-history-source').options.map(option => option.value), ['vm:two']);
-assert.equal(document.getElementById('stats-history-source').value, 'vm:two');
-selectedSidebarVM = null;
-updateHistorySources();
-assert.ok(document.getElementById('stats-history-source').options.some(option => option.value === 'all'));
-setStatsHistoryVisible(false);
-statsHistory.record(daemon, [], 16000);
-assert.equal(statsHistory.samples.length, 4); // Sampling continues while hidden.
-assert.equal(preferences.get(statsHistoryVisibilityKey), '0');
-// Restricted localStorage must not break the dashboard.
-localStorage.setItem = () => { throw new Error('blocked'); };
-localStorage.getItem = () => { throw new Error('blocked'); };
-initStatsHistory();
-assert.equal(statsHistoryVisible, false);
-`
-	cmd := exec.Command(node, "-e", script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("statistics history regression: %v\n%s", err, output)
-	}
+// Charts render the sampled history as SVG, break the line at restarts and
+// never emit NaN coordinates.
+const charted = new MetricsHistory();
+let reads = 0;
+const at = (startedAt, t) => charted.record([{...vm, started_at: startedAt, storage: [{...disk, read_bytes: reads}]}], null, t);
+at('a', 1000);
+for (const t of [6000, 11000]) { reads += 10240; at('a', t); }
+reads += 10240; at('b', 16000);
+for (const t of [21000, 26000]) { reads += 10240; at('b', t); }
+const chart = new LineChart({title: 'Storage', series: [{key: 'read', label: 'Read', color: 3}, {key: 'write', label: 'Write', color: 4}], format: fmtRate, windowMs: 60000});
+chart.update(charted.vm('one'));
+const svg = chart.svgEl;
+assert.equal(svg.getAttribute('role'), 'img');
+const line = svg.querySelectorAll('path.chart-line')[0].getAttribute('d');
+assert.equal(line.match(/M/g).length, 2); // two segments around the restart gap
+assert.equal(svg.querySelectorAll('path.chart-area').length, 4);
+assert.ok(svg.querySelectorAll('*').every(el => el.getAttributeNames().every(name => !String(el.getAttribute(name)).includes('NaN'))));
+assert.deepEqual(chart.legendValues.map(v => v.textContent), ['2.0 KiB/s', '0 B/s']);
+assert.equal(svg.querySelector('.chart-empty'), null);
+const empty = new LineChart({title: 'Empty', series: [{key: 'read', label: 'Read'}], format: fmtRate});
+empty.update([]);
+assert.equal(empty.svgEl.querySelector('.chart-empty').textContent, 'Collecting samples…');
+assert.equal(empty.legendValues[0].textContent, '—');
+
+// The store samples on every refresh: every 2s while visible, every 10s while
+// the tab is hidden (sampling continues), and immediately when it is shown.
+const realSetTimeout = globalThis.setTimeout;
+const timers = [];
+globalThis.setTimeout = (fn, ms, ...args) => {
+  if (ms >= 1000) {
+    timers.push({fn, ms});
+    return 1e9 + timers.length;
+  }
+  return realSetTimeout(fn, ms, ...args);
+};
+let counter = 0;
+mockFetch(req => {
+  if (req.path !== '/api/v1/vms') return {ok: true};
+  counter += 1024;
+  return {ok: true, vms: [{...vm, storage: [{...disk, read_bytes: counter}]}], daemon};
+});
+const polls = () => requests.filter(r => r.path === '/api/v1/vms').length;
+let emitted = 0;
+store.subscribe(() => emitted++);
+store.start();
+await flush();
+assert.equal(polls(), 1);
+assert.equal(emitted, 1);
+assert.equal(store.history.fleet().length, 1);
+assert.deepEqual(timers.map(t => t.ms), [2000]);
+await sleep(5);
+await timers[0].fn();
+assert.equal(polls(), 2);
+assert.equal(store.history.fleet().length, 2);
+assert.deepEqual(timers.map(t => t.ms), [2000, 2000]);
+doc.hidden = true;
+doc.visibilityState = 'hidden';
+doc.dispatchEvent(new Event('visibilitychange'));
+await flush();
+assert.equal(polls(), 2); // hiding does not trigger a refresh
+await sleep(5);
+await timers[1].fn();
+assert.equal(polls(), 3);
+assert.equal(store.history.fleet().length, 3); // sampling continues while hidden
+assert.deepEqual(timers.map(t => t.ms), [2000, 2000, 10000]); // at a slower cadence
+await sleep(5);
+await timers[2].fn();
+assert.equal(timers[3].ms, 10000);
+assert.equal(store.history.fleet().length, 4);
+doc.hidden = false;
+doc.visibilityState = 'visible';
+await sleep(5);
+doc.dispatchEvent(new Event('visibilitychange'));
+await flush();
+assert.equal(polls(), 5); // showing the tab refreshes immediately
+assert.equal(store.history.fleet().length, 5);
+assert.equal(timers[timers.length - 1].ms, 2000);
+assert.ok(store.history.latest('one').read > 0);
+store.stop();
+globalThis.setTimeout = realSetTimeout;
+`)
 }

@@ -19,5 +19,13 @@ RUN <<EOF cat >> /home/ubuntu/.copilot/settings.json
   "remoteSessions": true
 }
 EOF
+RUN <<EOF cat >> /home/ubuntu/.copilot/config.json
+{
+  "trustedFolders": [
+    "/home/ubuntu"
+  ]
+}
+EOF
+RUN chown -R ubuntu /home/ubuntu/.copilot
 RUN curl -fsSL https://gh.io/copilot-install | bash
 CMD ["/lib/systemd/systemd"]

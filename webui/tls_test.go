@@ -15,8 +15,7 @@ import (
 )
 
 func TestServeGeneratedTLS(t *testing.T) {
-	base, _ := os.Getwd()
-	dir, err := os.MkdirTemp(filepath.Dir(base), ".web-tls-")
+	dir, err := os.MkdirTemp(secureTestBase(t, ".."), ".web-tls-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,4 +86,26 @@ func TestServeGeneratedTLS(t *testing.T) {
 	if err := Serve(ctx, addr, Service{TLSCert: *cfg.KubeVM.TLSCert}, ""); err == nil {
 		t.Fatal("incomplete TLS configuration accepted")
 	}
+}
+
+// secureTestBase returns preferred, or the user's home directory, when its
+// ancestors pass the protected-configuration checks (which reject group or
+// world writable directories such as /tmp and some shared checkouts).
+func secureTestBase(t *testing.T, preferred string) string {
+	t.Helper()
+	candidates := []string{preferred}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, home)
+	}
+	for _, candidate := range candidates {
+		candidate, err := filepath.Abs(candidate)
+		if err != nil {
+			continue
+		}
+		if _, err := sharedconfig.Load(filepath.Join(candidate, ".secure-test-probe"), false, false); err == nil {
+			return candidate
+		}
+	}
+	t.Skip("no directory with operator-owned, non-writable ancestors for protected configuration tests")
+	return ""
 }

@@ -16,7 +16,7 @@ RUN systemctl enable ssh
 RUN mkdir /home/ubuntu/.copilot
 RUN <<EOF cat >> /home/ubuntu/.copilot/settings.json
 {
-  "remoteSessions": true,
+  "remoteSessions": true
 }
 EOF
 RUN <<EOF cat >> /home/ubuntu/.copilot/config.json

@@ -1437,14 +1437,10 @@ func newSSHPasswordProvider(invocation sshInvocation) func() (string, error) {
 }
 
 func resolveSSHPassword(invocation sshInvocation) (string, error) {
-	return identity.ResolvePassword(identity.Invocation{
-		Host:         invocation.Host,
-		User:         invocation.User,
-		Port:         invocation.Port,
-		Command:      invocation.Command,
-		IdentityFile: invocation.IdentityFile,
-		PrivateKey:   invocation.PrivateKey,
-	})
+	if password := os.Getenv("KUBEVM_SSH_PASSWORD"); password != "" {
+		return password, nil
+	}
+	return sshPasswordPrompter(invocation)
 }
 
 func promptSSHPassword(invocation sshInvocation) (string, error) {

@@ -112,9 +112,10 @@ export function vmActionButtons(vm, {compact = false, onDeleted} = {}) {
 }
 
 export function vmNetworkLabel(vm) {
-  const ifaces = Array.isArray(vm.network_interfaces) && vm.network_interfaces.length ? vm.network_interfaces : (vm.nat || vm.tap ? [{nat: vm.nat, tap: vm.tap, nat_guest_ip: vm.nat_guest_ip}] : []);
+  // An explicit interface list (even empty) wins over stale legacy top-level fields.
+  const ifaces = Array.isArray(vm.network_interfaces) ? vm.network_interfaces.filter(Boolean) : (vm.nat || vm.tap ? [{nat: vm.nat, tap: vm.tap, nat_guest_ip: vm.nat_guest_ip}] : []);
   if (!ifaces.length) return 'no network';
-  return ifaces.map(n => (n.nat ? 'NAT ' + (n.nat_guest_ip || '') : 'TAP ' + (n.tap || ''))).join(', ').replace(/\s+,/g, ',').trim();
+  return ifaces.map(n => (n.nat ? 'NAT ' + (n.nat_guest_ip || '') : 'TAP ' + (n.tap || '') + (n.vhost || n.vhost_net ? ' vhost' : ''))).join(', ').replace(/\s+,/g, ',').trim();
 }
 
 export function vmGuestIP(vm) {
@@ -152,11 +153,11 @@ export function kv(rows) {
   return h('dl', {class: 'kv'}, rows.filter(Boolean).map(([k, v]) => [h('dt', null, k), h('dd', null, v === undefined || v === null || v === '' ? '—' : v)]));
 }
 
-export function balloonStatus(b) {
+export function balloonStatus(b, now = Date.now()) {
   if (!b || !b.enabled) return 'disabled';
   if (b.error) return 'suspended';
   if (!b.ready) return 'waiting for guest driver';
   const at = Date.parse(b.stats_updated_at || '');
-  if (!at || Date.now() - at > 15000) return 'stale';
+  if (!at || now - at >= 15000) return 'stale';
   return 'ready';
 }

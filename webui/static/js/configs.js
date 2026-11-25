@@ -57,11 +57,8 @@ export function listConfigs() {
   return pending;
 }
 
+// Rejects on API errors so callers can report them and keep their last list.
 export async function listBaseDisks() {
-  try {
-    const body = await api('/api/v1/disks/base');
-    return Array.isArray(body.disks) ? body.disks : [];
-  } catch (_) {
-    return [];
-  }
+  const body = await api('/api/v1/disks/base');
+  return Array.isArray(body.disks) ? body.disks : [];
 }

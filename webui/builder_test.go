@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +39,10 @@ func TestBuilderUIRoutes(t *testing.T) {
 				}
 			} else if w.Code != http.StatusNotFound {
 				t.Fatal("disabled builder route redirected")
+			}
+			appCSS, err := staticAsset("app.css")
+			if err != nil {
+				t.Fatal(err)
 			}
 			for _, path := range []string{"/builder/", "/builder/app.js", "/builder/style.css", "/builder/dockerfiles.json"} {
 				w = httptest.NewRecorder()
@@ -70,7 +74,7 @@ func TestBuilderUIRoutes(t *testing.T) {
 					}
 					if path == "/builder/style.css" {
 						for _, text := range []string{"#f4f6fa", "#17243b", `"Sora"`, `"IBM Plex Mono"`} {
-							if !strings.Contains(body, text) || !strings.Contains(strings.ReplaceAll(frontendHTML, " ", ""), strings.ReplaceAll(text, " ", "")) {
+							if !strings.Contains(body, text) || !strings.Contains(string(appCSS), text) {
 								t.Fatalf("shared VM style missing %s", text)
 							}
 						}
@@ -79,7 +83,7 @@ func TestBuilderUIRoutes(t *testing.T) {
 			}
 			w = httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
-			if !strings.Contains(w.Body.String(), "const builderEnabled = "+map[bool]string{true: "true", false: "false"}[tc.enabled]) || strings.Contains(w.Body.String(), "__BUILDER_ENABLED__") {
+			if !strings.Contains(w.Body.String(), `data-builder="`+strconv.FormatBool(tc.enabled)+`"`) || strings.Contains(w.Body.String(), "__BUILDER_ENABLED__") {
 				t.Fatal("incorrect VM navigation capability")
 			}
 		})
@@ -99,12 +103,12 @@ func TestBuilderDockerfilePresetsMatchExamples(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &presets); err != nil {
 		t.Fatal(err)
 	}
-	files, err := filepath.Glob("../Dockerfiles/Dockerfile_*")
+	files, err := filepath.Glob("../Dockerfiles/*")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != len(presets) || len(presets) != 2 {
-		t.Fatalf("expected two example presets, got %d files and %d presets", len(files), len(presets))
+	if len(files) == 0 || len(files) != len(presets) {
+		t.Fatalf("expected one preset per example, got %d files and %d presets", len(files), len(presets))
 	}
 	for i, file := range files {
 		content, err := os.ReadFile(file)
@@ -118,36 +122,47 @@ func TestBuilderDockerfilePresetsMatchExamples(t *testing.T) {
 }
 
 func TestBuilderNavigationSavesCurrentToken(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	start := strings.Index(frontendHTML, "const builderEnabled =")
-	if start < 0 {
-		t.Fatal("missing builder navigation")
-	}
-	end := strings.Index(frontendHTML[start:], "updateBuilderNavigation();") + start + len("updateBuilderNavigation();")
-	if start < 0 || end <= start {
-		t.Fatal("missing builder navigation")
-	}
-	section := strings.Replace(frontendHTML[start:end], "__BUILDER_ENABLED__", "true", 1)
-	section = strings.Replace(section, "__SWITCH_ENABLED__", "false", 1)
-	source := `
-const assert=require("node:assert/strict"),handlers={},saved={};
-const tokenEl={value:"",addEventListener:(event,fn)=>handlers[event]=fn};
-const button={addEventListener:(event,fn)=>handlers[event]=fn};
-const document={getElementById:()=>button},localStorage={setItem:(k,v)=>saved[k]=v};
-let destination;const window={location:{assign:path=>destination=path}};
-` + section + `
-assert.equal(button.disabled,true);
-tokenEl.value="  current-vm-token  ";handlers.input();assert.equal(button.disabled,false);
-handlers.click();assert.equal(saved.kubevm_web_token,"current-vm-token");assert.equal(destination,"/builder/");
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(source)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("navigation: %v\n%s", err, output)
-	}
+	// Signing in stores the trimmed token under kubevm_web_token, which the
+	// integrated builder reads; the enabled link then navigates to /builder/.
+	runNodeModule(t, `import {setBodyConfig, mockFetch, flush, doc, setValue, setURL} from '@shim';
+setBodyConfig({builder: true, switchEnabled: false, auth: true});
+setURL('http://kube-vm.test/#/');
+mockFetch(req => {
+  if (req.headers.Authorization !== 'Bearer current-vm-token') return {status: 401, body: {ok: false, error: 'unauthorized'}};
+  if (req.path === '/api/v1/vms') return {ok: true, vms: [], daemon: {state: 'running', uptime_sec: 1}};
+  return {ok: true};
+});
+await import('@js/app.js');
+await flush(20);
+assert.equal(doc.getElementById('builder-nav'), null, 'builder link must not be offered before a token is entered');
+setValue(doc.getElementById('login-token'), '  current-vm-token  ');
+doc.querySelector('.login-form button[type="submit"]').click();
+await flush(20);
+const link = doc.getElementById('builder-nav');
+assert.ok(link, 'builder link missing after sign-in');
+assert.equal(link.getAttribute('href'), '/builder/');
+assert.equal(link.getAttribute('aria-disabled'), 'false');
+assert.equal(localStorage.getItem('kubevm_web_token'), 'current-vm-token', 'trimmed token must be shared with the builder');
+const ev = new Event('click', {bubbles: true, cancelable: true});
+link.dispatchEvent(ev);
+assert.equal(ev.defaultPrevented, false, 'enabled builder link must navigate to /builder/');
+assert.equal(localStorage.getItem('kubevm_web_token'), 'current-vm-token');
+`)
+	// Without builder support the link is inert and explains why.
+	runNodeModule(t, `import {setBodyConfig, mockFetch, flush, doc, setURL, toasts} from '@shim';
+setBodyConfig({builder: false, switchEnabled: false, auth: true});
+setURL('http://kube-vm.test/#/');
+localStorage.setItem('kubevm_web_token', 'current-vm-token');
+mockFetch(req => req.path === '/api/v1/vms' ? {ok: true, vms: []} : {ok: true});
+await import('@js/app.js');
+await flush(20);
+const link = doc.getElementById('builder-nav');
+assert.equal(link.getAttribute('aria-disabled'), 'true');
+const ev = new Event('click', {bubbles: true, cancelable: true});
+link.dispatchEvent(ev);
+assert.equal(ev.defaultPrevented, true, 'disabled builder link must not navigate');
+assert.ok(toasts().some(t => /builder/i.test(t)), toasts().join('|'));
+`)
 }
 
 func TestBuilderProxyAccessAndPaths(t *testing.T) {

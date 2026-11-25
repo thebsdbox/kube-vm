@@ -4,8 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
-	"strings"
 	"testing"
 )
 
@@ -50,42 +48,59 @@ func TestDeleteVMEndpoint(t *testing.T) {
 }
 
 func TestDeleteVMFrontendConfirmation(t *testing.T) {
-	for _, want := range []string{
-		"if (vm.state === 'stopped') button(actions, 'Delete VM', 'delete'",
-		"name === 'delete' ? vm.state !== 'stopped'",
-	} {
-		if !strings.Contains(frontendHTML, want) {
-			t.Fatalf("stopped-only button guard missing: %s", want)
-		}
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is unavailable")
-	}
-	start := strings.Index(frontendHTML, "async function deleteVM(uid)")
-	end := strings.Index(frontendHTML, "async function pauseVM(")
-	if start < 0 || end <= start {
-		t.Fatal("delete action missing")
-	}
-	script := `const assert = require('node:assert/strict');
-	let confirmed = false, calls = [], refreshes = 0;
-	const window = {confirm(message) { assert.match(message, /Permanently delete/); return confirmed; }};
-	const statusEl = {textContent: ''};
-	async function api(path, options) { calls.push([path, options.method]); }
-	async function refresh() { refreshes++; }
-	` + frontendHTML[start:end] + `
-	(async () => {
-		await deleteVM('guest & name');
-		assert.equal(calls.length, 0); assert.equal(refreshes, 0);
-		confirmed = true;
-		await deleteVM('guest & name');
-		assert.deepEqual(calls, [['/api/v1/vms/delete?uid=guest%20%26%20name', 'DELETE']]);
-		assert.equal(refreshes, 1); assert.equal(statusEl.textContent, 'deleted guest & name');
-		api = async () => { throw new Error('VM is running'); };
-		await assert.rejects(() => deleteVM('guest'), /VM is running/);
-		assert.equal(refreshes, 1);
-	})().catch(err => { console.error(err); process.exitCode = 1; });`
-	if output, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
-		t.Fatalf("delete frontend: %v\n%s", err, output)
-	}
+	runNodeModule(t, `import {mockFetch, requests, flush, mount, findButton, lastDialog, answerDialog, toasts} from '@shim';
+import {vmActionButtons, deleteVM} from '@js/pages/common.js';
+
+let failDelete = '';
+mockFetch(req => {
+  if (req.path === '/api/v1/vms/delete') return failDelete ? {status: 409, body: {ok: false, error: failDelete}} : {ok: true};
+  if (req.path === '/api/v1/vms') return {ok: true, vms: []};
+  return {status: 404, body: {ok: false, error: 'unexpected ' + req.path}};
+});
+const labels = vm => vmActionButtons(vm).map(b => b.getAttribute('aria-label'));
+for (const state of ['running', 'idle', 'paused']) {
+  assert.ok(!labels({uid: 'guest', state}).some(l => l.startsWith('Delete')), state + ' VM offers delete');
+}
+const uid = 'guest & name';
+let deleted = 0;
+const host = mount(document.createElement('div'));
+host.append(...vmActionButtons({uid, state: 'stopped'}, {onDeleted: () => deleted++}));
+const del = findButton(host, 'Delete ' + uid);
+assert.ok(del, 'stopped VM must offer delete');
+
+del.click();
+await flush();
+assert.match(lastDialog().textContent, /Permanently delete stopped VM guest & name/);
+await answerDialog(false);
+assert.equal(requests.length, 0, 'cancel must not send any request');
+assert.equal(deleted, 0);
+
+del.click();
+await flush();
+await answerDialog(true);
+await flush();
+const sent = requests.filter(r => r.path === '/api/v1/vms/delete');
+assert.equal(sent.length, 1);
+assert.equal(sent[0].method, 'DELETE');
+assert.equal(sent[0].query.uid, uid);
+assert.ok(sent[0].url.startsWith('/api/v1/vms/delete?uid=guest'), sent[0].url);
+assert.ok(!sent[0].url.includes('&name'), 'uid must be URL-encoded: ' + sent[0].url);
+assert.equal(requests.filter(r => r.path === '/api/v1/vms' && r.method === 'GET').length, 1, 'VM list refreshed after delete');
+assert.equal(deleted, 1);
+assert.ok(toasts().some(t => t.includes('Deleted ' + uid)), toasts().join('|'));
+
+failDelete = 'VM is running';
+const before = requests.filter(r => r.path === '/api/v1/vms').length;
+const rejected = assert.rejects(deleteVM({uid: 'guest', state: 'stopped'}), /VM is running/);
+await answerDialog(true);
+await rejected;
+assert.equal(requests.filter(r => r.path === '/api/v1/vms').length, before, 'failed delete must not refresh');
+
+del.click();
+await flush();
+await answerDialog(true);
+await flush();
+assert.ok(toasts().some(t => t.includes('VM is running')), 'delete error surfaced: ' + toasts().join('|'));
+assert.equal(deleted, 1);
+`)
 }

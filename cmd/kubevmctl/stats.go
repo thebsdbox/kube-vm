@@ -305,7 +305,10 @@ func renderStatsChart(h *statsHistory, source string, metric statsMetric, width,
 	if metric.unit == "%" { opts = append(opts, asciigraph.UpperBound(100)) }
 	if color { opts = append(opts, asciigraph.SeriesColors(asciigraph.Cyan, asciigraph.Yellow, asciigraph.Green)) }
 	if !color { opts = append(opts, asciigraph.SeriesChars(asciigraph.DefaultCharSet, asciigraph.CreateCharSet("+"), asciigraph.CreateCharSet("*"))) }
-	out.WriteString(asciigraph.PlotMany(data, opts...)); out.WriteString("\n")
+	plot := asciigraph.PlotMany(data, opts...)
+	// Legends always emit an SGR reset, even without series colours.
+	if !color { plot = statsStripANSI(plot) }
+	out.WriteString(plot); out.WriteString("\n")
 	fmt.Fprintf(&out, "  %s -> %s (%d samples)\n", h.samples[0].at.Format("15:04:05"), latest.at.Format("15:04:05"), len(h.samples))
 	return out.String()
 }
@@ -398,12 +401,16 @@ func statsScreenRows(text string, width int) int {
 
 func statsVisibleWidth(s string) int {
 	// ANSI sequences from series colours occupy no terminal columns.
+	return utf8.RuneCountInString(statsStripANSI(s))
+}
+
+func statsStripANSI(s string) string {
 	var plain bytes.Buffer
 	for i := 0; i < len(s); {
 		if s[i] == 27 && i+1 < len(s) && s[i+1] == '[' { i += 2; for i < len(s) && !(s[i] >= '@' && s[i] <= '~') { i++ }; if i < len(s) { i++ }; continue }
 		r, n := utf8.DecodeRuneInString(s[i:]); plain.WriteRune(r); i += n
 	}
-	return utf8.RuneCount(plain.Bytes())
+	return plain.String()
 }
 
 // A separate terminal descriptor lets cleanup interrupt the keyboard reader.

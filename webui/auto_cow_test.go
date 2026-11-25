@@ -4,7 +4,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -168,69 +167,136 @@ func TestParseStartRequestAutoCOWRejectsInvalidForms(t *testing.T) {
 }
 
 func TestAutoCOWFrontendContract(t *testing.T) {
-	tag := regexp.MustCompile(`<input\b[^>]*\bid="start-auto-cow"[^>]*>`).FindString(frontendHTML)
-	if tag == "" || !strings.Contains(tag, `name="auto_cow"`) || !strings.Contains(tag, `type="checkbox"`) || strings.Contains(tag, "checked") {
-		t.Fatalf("automatic CoW must have an unchecked opt-in checkbox: %s", tag)
-	}
-	section := func(start, end string) string {
-		t.Helper()
-		a, b := strings.Index(frontendHTML, start), strings.Index(frontendHTML, end)
-		if a < 0 || b <= a {
-			t.Fatalf("missing frontend section %q through %q", start, end)
-		}
-		return frontendHTML[a:b]
-	}
-	for _, tc := range []struct {
-		name, start, end string
-		want             []string
-	}{
-		{
-			name:  "collect strict boolean and allow automatic overlay",
-			start: "function collectFormConfig(", end: "function applyFormConfig(",
-			want: []string{
-				"auto_cow: startFormEl.elements.namedItem('auto_cow')?.checked === true",
-				"if (config.auto_cow && config.snapshot)",
-				"if (config.auto_cow && !(config.base_disk || config.cow_base || blockValueToList(config.block).length))",
-			},
-		},
-		{
-			name:  "reusable configuration preserves boolean and base",
-			start: "function normalizeConfigPayload(", end: "function normalizeBlockFields(",
-			want: []string{"auto_cow: cfg.auto_cow === true", "cow_base: extracted.cow_base", "cow_overlay: extracted.cow_overlay", "block: extracted.block"},
-		},
-		{
-			name:  "save global configuration with normalized payload",
-			start: "async function saveConfigToServer(", end: "async function promoteConfigOnServer(",
-			want: []string{"payload: normalizeConfigPayload(cfg)", "JSON.stringify("},
-		},
-		{
-			name:  "save recent configuration with normalized payload",
-			start: "function saveRecentConfigs(", end: "function guestVSockPortFromCmdline(",
-			want: []string{"payload: normalizeConfigPayload(item.payload || {})", "localStorage.setItem("},
-		},
-		{
-			name:  "reload checkbox including resetting absent option",
-			start: "function applyFormConfig(", end: "function configSummary(",
-			want: []string{"const autoCOWInput = startFormEl.elements.namedItem('auto_cow')", "if (autoCOWInput) autoCOWInput.checked = cfg.auto_cow === true"},
-		},
-		{
-			name:  "load and restart saved configuration through the form",
-			start: "function renderConfigRows(", end: "function setSavedConfigsVisible(",
-			want: []string{"const cfg = normalizeConfigPayload(rec.item.payload || {})", "applyFormConfig(cfg)", "startFormEl.requestSubmit()"},
-		},
-		{
-			name:  "send strict boolean instead of native checkbox string",
-			start: "startFormEl.addEventListener('submit'", end: "const refreshBtn =",
-			want: []string{"const runConfig = collectFormConfig()", "payload.auto_cow = runConfig.auto_cow", "body: JSON.stringify(payload)"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			text := section(tc.start, tc.end)
-			for _, want := range tc.want {
-				if !strings.Contains(text, want) {
-					t.Errorf("missing frontend contract %q", want)
-				}
-			}
-		})
-	}
+	runNodeModule(t, `
+import {doc, mockFetch, flush, requests, setValue, findButton, pageContext, answerDialog, lastDialog} from '@shim';
+import create from '@js/pages/create.js';
+import library from '@js/pages/library.js';
+import {normalizeConfigPayload, formStateFromConfig, collectConfig, buildStartPayload} from '@js/vmconfig.js';
+const library0 = [
+  {id: 'auto', name: 'auto', source: 'saved', payload: {kernel: 'k', mem: '1024', cpu: '1', auto_cow: true, cow_base: '/images/base.raw'}},
+  {id: 'plain', name: 'plain', source: 'saved', payload: {kernel: 'k', mem: '1024', cpu: '1', block: '/images/base.raw'}}
+];
+let uidN = 0;
+mockFetch(req => {
+  if (req.path === '/api/v1/vms/start') return {ok: true, uid: req.body.uid || 'vm' + (++uidN)};
+  if (req.path === '/api/v1/configs/global' && req.method === 'POST') return {ok: true, config: {id: req.body.id || 'new', name: req.body.name, source: req.body.source, payload: req.body.payload}};
+  return {ok: true, configs: library0, disks: [], vms: []};
+});
+const starts = () => requests.filter(r => r.path === '/api/v1/vms/start');
+const saves = source => requests.filter(r => r.path === '/api/v1/configs/global' && r.method === 'POST' && r.body.source === source);
+
+// Strict boolean normalisation for reusable library payloads.
+const manual = 'cow:/images/base%20image.raw?overlay=%2Fvms%2Fmanual%20overlay';
+let n = normalizeConfigPayload({auto_cow: 'true', block: [manual, 'mem:8192']});
+assert.equal(n.auto_cow, false);
+assert.equal(n.cow_base, '/images/base image.raw');
+assert.equal(n.cow_overlay, '/vms/manual overlay');
+assert.equal(n.block, 'mem:8192');
+n = normalizeConfigPayload({auto_cow: true, cow_base: ' /images/base.raw '});
+assert.equal(n.auto_cow, true);
+assert.equal(n.cow_base, '/images/base.raw');
+assert.equal(n.cow_overlay, '');
+assert.equal(normalizeConfigPayload({}).auto_cow, false);
+assert.equal(buildStartPayload(collectConfig(formStateFromConfig({mem: '1024', cpu: '1', auto_cow: 'on', block: '/b.raw'}))).auto_cow, false);
+
+const ctx = pageContext();
+const page = create(ctx);
+doc.body.appendChild(page.el);
+await flush();
+const storage = page.el.querySelector('#sec-storage');
+const label = storage.querySelectorAll('label').find(l => l.textContent.includes('Automatic copy-on-write'));
+assert.ok(label, 'automatic CoW opt-in');
+const autoCOW = label.querySelector('input');
+assert.equal(autoCOW.type, 'checkbox');
+assert.equal(autoCOW.checked, false);
+const launchBtn = findButton(page.el, 'Launch machine');
+const problem = page.el.querySelector('.create-summary .alert');
+
+// Disabled option is sent as a strict boolean, never a checkbox string.
+launchBtn.click();
+await flush(20);
+assert.equal(starts().length, 1);
+assert.equal(starts()[0].body.auto_cow, false);
+
+// Automatic CoW requires an image and cannot resume a checkpoint.
+autoCOW.click();
+assert.equal(autoCOW.checked, true);
+assert.equal(problem.hidden, false);
+assert.match(problem.textContent, /Automatic CoW requires a base disk, CoW base or local block image/);
+assert.equal(launchBtn.disabled, true);
+setValue(storage.querySelector('[name="cow_base"]'), ' /images/base image.raw ');
+assert.equal(problem.hidden, true);
+assert.equal(launchBtn.disabled, false);
+setValue(storage.querySelector('[name="snapshot"]'), '/checkpoint');
+assert.match(problem.textContent, /Automatic CoW cannot be combined with a checkpoint/);
+assert.equal(launchBtn.disabled, true);
+setValue(storage.querySelector('[name="snapshot"]'), '');
+assert.match(page.el.querySelector('.create-summary .summary-text').textContent, /cow \/images\/base image.raw -> automatic per-VM overlay.*automatic CoW/);
+
+// A custom base without an overlay launches with the automatic option.
+setValue(page.el.querySelector('[name="uid"]'), 'test');
+launchBtn.click();
+await flush(20);
+let start = starts().at(-1).body;
+assert.equal(start.uid, 'test');
+assert.equal(start.auto_cow, true);
+assert.equal(start.cow_base, '/images/base image.raw');
+assert.equal('cow_overlay' in start, false);
+assert.equal('snapshot' in start, false);
+// The run is recorded in the library with the normalised boolean and base.
+let recent = saves('recent').at(-1).body;
+assert.equal(recent.name, 'run:test');
+assert.equal(recent.payload.auto_cow, true);
+assert.equal(recent.payload.cow_base, '/images/base image.raw');
+assert.equal(recent.payload.cow_overlay, '');
+
+// Saving to the library preserves the boolean, base and remaining block devices.
+setValue(storage.querySelector('[name="block"]'), 'mem:8192\n/installer.iso:ro');
+findButton(page.el, 'Save to library').click();
+await flush();
+assert.ok(lastDialog());
+await answerDialog('Save');
+await flush(10);
+const saved = saves('saved').at(-1).body;
+assert.equal(saved.name, 'test');
+assert.equal(saved.payload.auto_cow, true);
+assert.equal(saved.payload.cow_base, '/images/base image.raw');
+assert.equal(saved.payload.cow_overlay, '');
+assert.equal(saved.payload.block, 'mem:8192\n/installer.iso:ro');
+
+// Loading configurations reloads the checkbox, including resetting an absent option.
+const loader = page.el.querySelector('select[aria-label="Start from a library configuration"]');
+setValue(loader, 'plain', 'change');
+assert.equal(autoCOW.checked, false);
+assert.equal(storage.querySelector('[name="cow_base"]').value, '');
+setValue(loader, 'auto', 'change');
+assert.equal(autoCOW.checked, true);
+assert.equal(storage.querySelector('[name="cow_base"]').value, '/images/base.raw');
+setValue(loader, 'plain', 'change');
+assert.equal(autoCOW.checked, false);
+autoCOW.click();
+launchBtn.click();
+await flush(20);
+start = starts().at(-1).body;
+assert.equal(start.auto_cow, true);
+assert.equal(start.block, '/images/base.raw');
+assert.equal('cow_base' in start, false);
+
+// Library launch restarts a saved configuration with the strict boolean.
+const lctx = pageContext();
+const lib = library(lctx);
+doc.body.appendChild(lib.el);
+await flush();
+const card = lib.el.querySelectorAll('.lib-card').find(c => c.querySelector('h3').textContent === 'auto');
+assert.match(card.textContent, /auto CoW/);
+const before = starts().length;
+findButton(card, 'Launch').click();
+await flush(20);
+assert.equal(starts().length, before + 1);
+start = starts().at(-1).body;
+assert.equal(start.auto_cow, true);
+assert.equal(start.cow_base, '/images/base.raw');
+assert.equal('cow_overlay' in start, false);
+assert.equal(lctx.navigations.at(-1), '/machines/' + encodeURIComponent(start.uid || 'vm' + uidN));
+`)
 }
