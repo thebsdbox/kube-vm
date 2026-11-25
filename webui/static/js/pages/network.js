@@ -34,6 +34,21 @@ export default function network(ctx) {
   ctx.setActions(status, refreshBtn);
 
   const chassisHost = h('div', {class: 'switch-stage'});
+  // Tilt follows the pointer across the stage; vars live on the stage so they survive chassis re-renders.
+  chassisHost.addEventListener('pointermove', ev => {
+    if (ev.pointerType === 'touch' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const r = chassisHost.getBoundingClientRect();
+    const x = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+    const y = Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height));
+    chassisHost.classList.add('tilting');
+    chassisHost.style.setProperty('--sw-ry', ((0.5 - x) * 64).toFixed(1) + 'deg');
+    chassisHost.style.setProperty('--sw-rx', (-28 + y * 20).toFixed(1) + 'deg');
+  });
+  chassisHost.addEventListener('pointerleave', () => {
+    chassisHost.classList.remove('tilting');
+    chassisHost.style.removeProperty('--sw-ry');
+    chassisHost.style.removeProperty('--sw-rx');
+  });
   const inspector = h('div', {class: 'switch-inspector'});
   const nicSelect = h('select', {'aria-label': 'VM TAP interface'});
   const macInput = h('input', {type: 'text', class: 'mono', placeholder: '02:00:00:00:00:01', 'aria-label': 'Actual guest MAC'});
@@ -95,6 +110,8 @@ export default function network(ctx) {
     }
     const chassis = h('div', {class: 'sw-chassis', role: 'group', 'aria-label': 'Logical network switch with ' + count + ' ports'},
       h('div', {class: 'sw-top', 'aria-hidden': 'true'}),
+      h('div', {class: 'sw-side sw-side-left', 'aria-hidden': 'true'}),
+      h('div', {class: 'sw-side sw-side-right', 'aria-hidden': 'true'}),
       h('div', {class: 'sw-front'},
         h('div', {class: 'sw-brand'}, h('span', {class: 'sw-power', 'aria-hidden': 'true'}), h('div', null, h('strong', null, 'kube-vm-switch'), h('small', null, ports.length + ' registered · ' + count + ' logical ports')), leds),
         banks),
