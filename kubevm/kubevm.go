@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -220,7 +221,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	go func() {
 		if err := control.Serve(ctx, opts.SocketPath, server); err != nil {
-			fmt.Fprintf(os.Stderr, "kube-vm: control server: %v\n", err)
+			slog.Error("Control server stopped", "socket", opts.SocketPath, "error", err)
 		}
 	}()
 	go server.balanceMemory(ctx)
@@ -232,7 +233,7 @@ func Run(ctx context.Context, opts Options) error {
 			if opts.TLSCert != "" {
 				scheme = "https"
 			}
-			fmt.Fprintf(os.Stderr, "kube-vm: web frontend listening on %s://%s\n", scheme, addr)
+			slog.Info("Web frontend listening", "url", scheme+"://"+addr)
 			svc := webui.Service{
 				Automations: automations,
 				TLSCert:     opts.TLSCert, TLSKey: opts.TLSKey,
@@ -276,19 +277,24 @@ func Run(ctx context.Context, opts Options) error {
 				},
 			}
 			if err := webui.Serve(ctx, addr, svc, opts.WebToken); err != nil {
-				fmt.Fprintf(os.Stderr, "kube-vm: web frontend: %v\n", err)
+				slog.Error("Web frontend stopped", "addr", addr, "error", err)
 			}
 		}()
 	}
 
+	slog.Info("kube-vm server ready", "socket", opts.SocketPath, "web_port", opts.WebPort, "switch_socket", opts.SwitchSocket)
 	<-ctx.Done()
+	slog.Info("kube-vm server shutting down; stopping VMs")
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	for _, vm := range server.vms {
 		if vm != nil {
-			_ = vm.Shutdown()
+			if err := vm.Shutdown(); err != nil && !errors.Is(err, vmm.ErrVMClosed) {
+				vm.logger().Error("VM shutdown failed during server stop", "error", err)
+			}
 		}
 	}
+	slog.Info("kube-vm server stopped")
 	return nil
 }
 
@@ -325,16 +331,9 @@ func runLocalVM(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if netCfg.NAT {
-		fmt.Fprintf(os.Stderr, "kube-vm: NAT enabled on %s (guest route via %s, guest IP hint %s)\n", netCfg.TapName, netCfg.NATGateway, netCfg.NATGuestIP)
-	} else if netCfg.TapName != "" {
-		if netCfg.VhostNet {
-			fmt.Fprintf(os.Stderr, "kube-vm: using tap backend %s with vhost-net\n", netCfg.TapName)
-		} else {
-			fmt.Fprintf(os.Stderr, "kube-vm: using tap backend %s\n", netCfg.TapName)
-		}
-	}
+	log := vmLogger("local")
 
+	cfg.Logger = log
 	m, err := vmm.New(cfg)
 	if err != nil {
 		return err
@@ -354,9 +353,16 @@ func runLocalVM(ctx context.Context, opts Options) error {
 		defer term.Restore(int(os.Stdin.Fd()), old)
 	}
 
+	log.Info("VM started", "cpus", cfg.NumCPU, "mem_mib", cfg.MemSize>>20, "snapshot", opts.SnapshotPath, "tap", netCfg.TapName, "guest_ip", netCfg.NATGuestIP)
 	err = m.Run(ctx)
 	if errors.Is(err, context.Canceled) {
+		log.Info("VM stopped")
 		return nil
+	}
+	if err != nil {
+		log.Error("VM exited with error", "error", err)
+	} else {
+		log.Info("VM stopped")
 	}
 	return err
 }
@@ -375,9 +381,9 @@ type vmServer struct {
 	provisionSSH  provisionSSHFunc
 }
 
-func logVM(uid, phase, format string, args ...any) {
-	msg := fmt.Sprintf(format, args...)
-	fmt.Fprintf(os.Stderr, "kube-vm: vm %s: %s: %s\n", uid, phase, msg)
+// vmLogger returns the structured logger used for events about one VM.
+func vmLogger(uid string) *slog.Logger {
+	return slog.With("vm", uid)
 }
 
 func (s *vmServer) Status(uid string) string {
@@ -626,7 +632,8 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 			cleanupOverlay()
 		}
 	}()
-	logVM(uid, "start", "request payload keys=%v", sortedPayloadKeys(payload))
+	log := vmLogger(uid)
+	log.Debug("VM start requested", "payload_keys", sortedPayloadKeys(payload))
 	var privateKeyPEM, publicKeyPEM, sshUser string
 	if sshAccess != nil {
 		privateKeyPEM, publicKeyPEM, err = generateVMSSHKeyPair()
@@ -645,6 +652,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		log.Debug("Prepared copy-on-write overlays", "block", blocks)
 		payload["block"] = blocks
 		cleanupOverlay = cleanupAutoCOW
 	}
@@ -667,8 +675,10 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		var cleanupProvision func()
 		cleanupProvision, err = prepareProvisioningStorage(uid, payload, entries, provision, true)
 		if err != nil {
+			log.Error("VM disk provisioning failed", "error", err)
 			return "", err
 		}
+		log.Info("VM disk provisioned", "entries", len(entries), "ssh_access", sshAccess != nil)
 		cleanupOverlay = func() {
 			cleanupProvision()
 			cleanupAutoCOW()
@@ -676,7 +686,6 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		entries = nil
 	} else if asString(payload, "snapshot", "") == "" {
 		if err := normalizeBaseDiskPayload(uid, payload); err != nil {
-			logVM(uid, "start", "base disk normalization failed: %v", err)
 			return "", err
 		}
 	}
@@ -695,6 +704,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}
 
 	consoleSession := control.NewConsoleSession()
+	consoleSession.SetLogger(log)
 	vmCtx, cancel := context.WithCancel(s.ctx)
 	defer func() {
 		if !started {
@@ -730,13 +740,12 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		activityWakeOnNetwork: activityOptions.WakeOnNetwork,
 	}
 	consoleSession.SetOnClose(func() {
-		logVM(uid, "console", "session closed; requesting shutdown")
+		log.Info("Console session closed; stopping VM")
 		if err := vmc.Shutdown(); err != nil && !errors.Is(err, vmm.ErrVMClosed) {
-			fmt.Fprintf(os.Stderr, "kube-vm: shutdown vm %s on console close: %v\n", uid, err)
+			log.Error("VM shutdown after console close failed", "error", err)
 		}
 	})
 	payload["uid"] = uid
-	logVM(uid, "start", "building VM configuration")
 	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
 		UID:                  uid,
 		SnapshotPath:         asString(payload, "snapshot", ""),
@@ -773,7 +782,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		}
 	}()
 	if err != nil {
-		logVM(uid, "start", "config build failed: %v", err)
+		log.Error("VM configuration failed", "error", err)
 		cancel()
 		consoleSession.SetOnClose(nil)
 		_ = consoleSession.Close()
@@ -829,18 +838,18 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		}
 	}
 
-	logVM(uid, "start", "creating VMM instance")
+	cfg.Logger = log
 	m, err := vmm.New(cfg)
 	if err != nil {
-		logVM(uid, "start", "VMM create failed: %v", err)
+		log.Error("VMM creation failed", "error", err)
 		return "", fmt.Errorf("vm: start failed: %w", err)
 	}
-	logVM(uid, "start", "VMM instance created")
 
 	vmc.vm = m
 	if err := vmc.registerSwitchPorts(func(name string) error {
 		return exec.Command("ip", "link", "set", "dev", name, "up").Run()
 	}); err != nil {
+		log.Error("Switch port registration failed", "error", err)
 		if cleanupErr := vmc.Shutdown(); cleanupErr != nil {
 			// Keep failed removals reachable through the control socket for retry.
 			close(vmc.runDone)
@@ -854,17 +863,16 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	consolePath := s.socketPath + "." + uid + ".console"
 	consoleErrC := make(chan error, 1)
 	go func() {
-		logVM(uid, "console", "serving console socket %s", consolePath)
 		if err := control.ServeConsole(vmCtx, consolePath, consoleSession); err != nil {
 			select {
 			case consoleErrC <- err:
 			default:
 			}
-			fmt.Fprintf(os.Stderr, "kube-vm: console server %s: %v\n", consolePath, err)
+			log.Error("Console server stopped", "socket", consolePath, "error", err)
 		}
-		logVM(uid, "console", "console server exited")
 	}()
 	if err := waitForConsoleSocket(vmCtx, consolePath, consoleErrC, 2*time.Second); err != nil {
+		log.Error("Console startup failed", "socket", consolePath, "error", err)
 		_ = vmc.Shutdown()
 		return "", fmt.Errorf("vm: console startup failed: %w", err)
 	}
@@ -876,19 +884,25 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	go func() {
 		defer close(vmc.runDone)
 		defer func() {
-			logVM(uid, "cleanup", "run goroutine cleanup begin")
 			_ = consoleSession.Close()
 			if err := os.Remove(consolePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				fmt.Fprintf(os.Stderr, "kube-vm: remove console socket %s: %v\n", consolePath, err)
+				log.Warn("Failed to remove console socket", "socket", consolePath, "error", err)
 			}
-			logVM(uid, "cleanup", "run goroutine cleanup complete")
 		}()
 
-		logVM(uid, "run", "starting VM run loop")
 		vmc.finishRun(m.Run(vmCtx))
 	}()
 
 	started = true
+	log.Info("VM started",
+		"cpus", vmc.numCPU,
+		"mem_mib", vmc.memMiB,
+		"snapshot", asString(payload, "snapshot", ""),
+		"tap", vmc.tap,
+		"nat", vmc.nat,
+		"guest_ip", vmc.natGuestIP,
+		"console", consolePath,
+	)
 	go vmc.monitorActivity(vmCtx)
 	return uid, nil
 }
@@ -919,7 +933,11 @@ func (s *vmServer) ProtectMemory(uid string) error {
 	if vm.vm == nil || vm.shuttingDown {
 		return errors.New("vm: instance is not running")
 	}
-	return vm.vm.ProtectMemory()
+	if err := vm.vm.ProtectMemory(); err != nil {
+		return err
+	}
+	vm.logger().Info("VM memory protected")
+	return nil
 }
 
 func (s *vmServer) PauseWithOptions(uid string, options control.PauseOptions) error {
@@ -936,7 +954,12 @@ func (s *vmServer) PauseWithOptions(uid string, options control.PauseOptions) er
 	}
 	vm.activity = activityTracker{}
 	vm.autoPausedSince = time.Time{}
-	return vm.vm.Pause(vmm.PauseOptions{ToDisk: options.ToDisk, WakeOnNetwork: options.WakeOnNetwork, NoEncryption: options.NoEncryption})
+	if err := vm.vm.Pause(vmm.PauseOptions{ToDisk: options.ToDisk, WakeOnNetwork: options.WakeOnNetwork, NoEncryption: options.NoEncryption}); err != nil {
+		vm.logger().Error("VM pause failed", "to_disk", options.ToDisk, "error", err)
+		return err
+	}
+	vm.logger().Info("VM paused", "to_disk", options.ToDisk, "wake_on_network", options.WakeOnNetwork)
+	return nil
 }
 
 func (s *vmServer) Resume(uid string) error {
@@ -953,7 +976,15 @@ func (s *vmServer) Resume(uid string) error {
 	}
 	vm.activity = activityTracker{}
 	vm.autoPausedSince = time.Time{}
-	return vm.vm.Resume()
+	wasPaused := vm.vm.IsPaused()
+	if err := vm.vm.Resume(); err != nil {
+		vm.logger().Error("VM resume failed", "error", err)
+		return err
+	}
+	if wasPaused {
+		vm.logger().Info("VM resumed")
+	}
+	return nil
 }
 
 func (s *vmServer) Save(uid, path string) error {
@@ -972,7 +1003,13 @@ func (s *vmServer) SaveWithOptions(uid, path string, options control.SnapshotOpt
 	if !ok || vm == nil || vm.vm == nil {
 		return errors.New("vm: instance is not running")
 	}
-	return vm.vm.SaveState(path, vmm.SnapshotOptions{NoEncryption: options.NoEncryption})
+	started := time.Now()
+	if err := vm.vm.SaveState(path, vmm.SnapshotOptions{NoEncryption: options.NoEncryption}); err != nil {
+		vm.logger().Error("VM snapshot save failed", "path", path, "error", err)
+		return err
+	}
+	vm.logger().Info("VM snapshot saved", "path", path, "encrypted", !options.NoEncryption, "duration", time.Since(started))
+	return nil
 }
 
 func (s *vmServer) Restore(uid, path string) error {
@@ -1010,6 +1047,7 @@ func (s *vmServer) RestoreWithOptions(uid, path string, options control.Snapshot
 			return errors.New("protected memory cannot be replaced from a plaintext snapshot")
 		}
 	}
+	vm.logger().Info("Restoring VM from snapshot", "path", path)
 	if err := s.Shutdown(uid); err != nil {
 		return fmt.Errorf("stop VM before checkpoint restore: %w", err)
 	}
@@ -1028,7 +1066,12 @@ func (s *vmServer) RestoreWithOptions(uid, path string, options control.Snapshot
 	vm.mu.Unlock()
 	_, err = s.Start(uid, map[string]any{"snapshot": path, "activity_timeout": timeout.String(),
 		"activity_disk_timeout": diskTimeout.String(), "wake_on_network": wake, "no_encryption": options.NoEncryption})
-	return err
+	if err != nil {
+		vm.logger().Error("VM snapshot restore failed", "path", path, "error", err)
+		return err
+	}
+	vm.logger().Info("VM restored from snapshot", "path", path)
+	return nil
 }
 
 func (s *vmServer) Shutdown(uid string) error {
@@ -1037,20 +1080,13 @@ func (s *vmServer) Shutdown(uid string) error {
 	if !ok || vm == nil {
 		delete(s.vms, uid)
 		s.mu.Unlock()
-		logVM(uid, "shutdown", "requested but VM not found")
+		vmLogger(uid).Debug("VM stop requested for unknown VM")
 		return nil
 	}
 	s.mu.Unlock()
 
-	logVM(uid, "shutdown", "control shutdown requested")
-	err := vm.Shutdown()
-	if err != nil {
-		logVM(uid, "shutdown", "shutdown failed: %v", err)
-	} else {
-		logVM(uid, "shutdown", "shutdown completed")
-	}
-
-	return err
+	vm.logger().Info("VM stop requested")
+	return vm.Shutdown()
 }
 
 func sortedPayloadKeys(payload map[string]any) []string {
@@ -1307,13 +1343,17 @@ func (c *vmController) Connect() error {
 func (c *vmController) finishRun(err error) {
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, vmm.ErrVMClosed) {
 		c.setLastError(err)
-		fmt.Fprintf(os.Stderr, "kube-vm: vm %s exited: %v\n", c.uid, err)
+		c.logger().Error("VM exited with error", "error", err)
+	} else {
+		c.logger().Debug("VM run loop exited")
 	}
-	logVM(c.uid, "run", "run loop exited; invoking shutdown")
 	if err := c.Shutdown(); err != nil && !errors.Is(err, vmm.ErrVMClosed) {
-		fmt.Fprintf(os.Stderr, "kube-vm: shutdown vm %s: %v\n", c.uid, err)
+		c.logger().Error("VM cleanup after exit failed", "error", err)
 	}
-	logVM(c.uid, "run", "shutdown after run loop complete")
+}
+
+func (c *vmController) logger() *slog.Logger {
+	return vmLogger(c.uid)
 }
 
 func (c *vmController) Shutdown() error {
@@ -1338,6 +1378,7 @@ func (c *vmController) registerSwitchPorts(prepareTAP func(string) error) error 
 			return fmt.Errorf("vm: register switch port %s: %w", port.ID, err)
 		}
 		c.switchPorts = append(c.switchPorts, port.ID)
+		c.logger().Info("Switch port registered", "port", port.ID, "tap", port.Interface, "mac", port.MAC)
 	}
 	return nil
 }
@@ -1350,7 +1391,6 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	}
 	if c.shuttingDown {
 		c.mu.Unlock()
-		logVM(c.uid, "shutdown", "already shutting down")
 		return nil
 	}
 	c.shuttingDown = true
@@ -1359,17 +1399,15 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 		c.cancel()
 	}
 	c.mu.Unlock()
-	logVM(c.uid, "shutdown", "begin controller shutdown")
+	c.logger().Debug("VM stopping")
 
 	if c.consoleSession != nil {
 		c.consoleSession.SetOnClose(nil)
 		_ = c.consoleSession.Close()
-		logVM(c.uid, "shutdown", "console session closed")
 	}
 
 	var err error
 	if vm != nil {
-		logVM(c.uid, "shutdown", "calling vmm.Close")
 		err = closeVM(vm)
 		if errors.Is(err, vmm.ErrVMClosed) {
 			err = nil
@@ -1385,6 +1423,8 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 			if removeErr := switchclient.Remove(context.Background(), c.switchSocket, id); removeErr != nil {
 				remaining = append(remaining, id)
 				err = errors.Join(err, fmt.Errorf("remove switch port %s: %w", id, removeErr))
+			} else {
+				c.logger().Info("Switch port removed", "port", id)
 			}
 		}
 		c.switchPorts = remaining
@@ -1403,7 +1443,7 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 			if err == nil {
 				err = tapErr
 			} else {
-				logVM(c.uid, "shutdown", "tap cleanup error: %v", tapErr)
+				c.logger().Warn("TAP cleanup failed", "tap", c.tap, "error", tapErr)
 			}
 		}
 	}
@@ -1423,10 +1463,10 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 				c.nics[i] = frozenNICStats(nic.Snapshot())
 			}
 		}
-		logVM(c.uid, "shutdown", "controller shutdown complete")
+		c.logger().Info("VM stopped", "uptime", c.stoppedAt.Sub(c.startedAt).Round(time.Second))
 	} else {
 		c.lastError = err.Error()
-		logVM(c.uid, "shutdown", "controller shutdown error: %v", err)
+		c.logger().Error("VM stop failed", "error", err)
 	}
 	return err
 }
@@ -1614,7 +1654,7 @@ func (s *vmServer) loadSavedConfigs() []map[string]any {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		fmt.Fprintf(os.Stderr, "kube-vm: config store read failed: %v\n", err)
+		slog.Error("Saved VM configuration store read failed", "path", s.configsPath, "error", err)
 		return nil
 	}
 	if len(data) == 0 {
@@ -1622,7 +1662,7 @@ func (s *vmServer) loadSavedConfigs() []map[string]any {
 	}
 	var items []map[string]any
 	if err := json.Unmarshal(data, &items); err != nil {
-		fmt.Fprintf(os.Stderr, "kube-vm: config store parse failed: %v\n", err)
+		slog.Error("Saved VM configuration store is malformed", "path", s.configsPath, "error", err)
 		return nil
 	}
 	for _, item := range items {
@@ -1753,7 +1793,11 @@ func normalizeBaseDiskPayload(uid string, payload map[string]any) error {
 func (s *vmServer) saveConfig(item map[string]any) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.saveConfigLocked(item)
+	saved, err := s.saveConfigLocked(item)
+	if err == nil {
+		slog.Info("VM configuration saved", "config", asString(saved, "id", ""), "source", asString(saved, "source", ""))
+	}
+	return saved, err
 }
 
 func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error) {
@@ -1871,7 +1915,13 @@ func (s *vmServer) deleteConfig(id string) error {
 			filtered = append(filtered, cfg)
 		}
 	}
-	return s.storeSavedConfigs(filtered)
+	if err := s.storeSavedConfigs(filtered); err != nil {
+		return err
+	}
+	if len(filtered) != len(items) {
+		slog.Info("VM configuration deleted", "config", id)
+	}
+	return nil
 }
 
 func (s *vmServer) defaultConfigs() []map[string]any {
@@ -1930,7 +1980,11 @@ func (s *vmServer) PromoteConfig(id string) (map[string]any, error) {
 	for _, cfg := range s.loadSavedConfigs() {
 		if cfg["id"] == id {
 			cfg["source"] = "template"
-			return s.saveConfigLocked(cfg)
+			promoted, err := s.saveConfigLocked(cfg)
+			if err == nil {
+				slog.Info("VM configuration promoted to template", "config", id)
+			}
+			return promoted, err
 		}
 	}
 	return nil, fmt.Errorf("configuration %q not found", id)
@@ -1969,7 +2023,7 @@ func safeCloseVM(vm *vmm.VM) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic during vmm.Close: %v", r)
-			fmt.Fprintf(os.Stderr, "kube-vm: panic during vmm.Close: %v\n%s", r, debug.Stack())
+			slog.Error("Panic during VMM close", "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
 	return vm.Close()

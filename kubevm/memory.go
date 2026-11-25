@@ -3,6 +3,7 @@ package kubevm
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -72,7 +73,7 @@ func (s *vmServer) balanceMemoryTick(ctx context.Context, now time.Time) {
 	}
 	total, available, err := readMemoryHeadroom()
 	if err != nil {
-		logVM("daemon", "memory-balancing", "read host memory: %v", err)
+		slog.Warn("Memory balancing skipped: host memory unavailable", "error", err)
 		return
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].uid < candidates[j].uid })
@@ -88,9 +89,10 @@ func (s *vmServer) balanceMemoryTick(ctx context.Context, now time.Time) {
 			continue
 		}
 		if err := c.vm.SetMemoryTarget(target); err != nil {
-			logVM(c.uid, "memory-balancing", "set target: %v", err)
+			vmLogger(c.uid).Warn("Memory balancing target update failed", "target_bytes", target, "error", err)
 			continue
 		}
+		vmLogger(c.uid).Debug("Memory balloon target updated", "previous_bytes", c.status.TargetMemory, "target_bytes", target, "host_available_bytes", available)
 		if target > c.status.TargetMemory {
 			available -= target - c.status.TargetMemory
 		}

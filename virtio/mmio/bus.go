@@ -422,7 +422,7 @@ func (d *device) HandleMMIO(off int, data []byte, isWrite bool) (err error) {
 				d.mu.Lock()
 				if notifyErr != nil {
 					slog.Error("virtio config change notification failed",
-						"irq", d.info.IRQ, "err", notifyErr)
+						"irq", d.info.IRQ, "error", notifyErr)
 				}
 			}
 		}

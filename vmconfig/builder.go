@@ -3,6 +3,7 @@ package vmconfig
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -428,6 +429,7 @@ func readURL(s string) (body []byte, err error) {
 	case "", "file":
 		return os.ReadFile(u.Path)
 	case "http", "https":
+		slog.Info("Downloading boot asset", "url", u.Redacted())
 		res, err := http.Get(u.String())
 		if err != nil {
 			return nil, err
@@ -437,7 +439,11 @@ func readURL(s string) (body []byte, err error) {
 			return nil, fmt.Errorf("response status %d != %d", res.StatusCode, http.StatusOK)
 		}
 		defer res.Body.Close()
-		return io.ReadAll(res.Body)
+		body, err := io.ReadAll(res.Body)
+		if err == nil {
+			slog.Debug("Boot asset downloaded", "url", u.Redacted(), "bytes", len(body))
+		}
+		return body, err
 	default:
 		return nil, fmt.Errorf("unsupported URL scheme %q", u.Scheme)
 	}

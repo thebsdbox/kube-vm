@@ -64,7 +64,7 @@ func (h *consoleHandler) QueueReady(num int, q *virtq.Queue, notify <-chan struc
 						if err == io.EOF {
 							return
 						}
-						slog.Error("console tx", "err", err)
+						slog.Error("virtio-console transmit failed", "error", err)
 					}
 				}
 			}()
@@ -116,7 +116,7 @@ func (h *consoleHandler) runRx(q *virtq.Queue, notify <-chan struct{}) {
 			}
 			if err != nil {
 				if err != io.EOF {
-					slog.Error("console input", "err", err)
+					slog.Error("virtio-console input read failed", "error", err)
 				}
 				return
 			}
@@ -148,7 +148,7 @@ func (h *consoleHandler) runRx(q *virtq.Queue, notify <-chan struct{}) {
 			})
 		}
 		if err := q.WithAccess(func() error { return h.drainRx(q) }); err != nil {
-			slog.Error("console rx", "err", err)
+			slog.Error("virtio-console receive failed", "error", err)
 			return
 		}
 	}
