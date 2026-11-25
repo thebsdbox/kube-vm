@@ -351,11 +351,8 @@ func (m *Manager) Start(id string) (Run, error) {
 		if strings.TrimSpace(base) == "" || payloads[i]["snapshot"] != nil && payloads[i]["snapshot"] != "" {
 			return Run{}, fmt.Errorf("template %q needs base_disk and no snapshot", s.Template)
 		}
-		if blocks, ok := payloads[i]["block"]; ok && blocks != nil {
-			data, err := json.Marshal(blocks)
-			if err != nil || string(data) != "[]" {
-				return Run{}, fmt.Errorf("template %q contains block paths; use only base_disk for automation storage", s.Template)
-			}
+		if !emptyBlockPaths(payloads[i]["block"]) {
+			return Run{}, fmt.Errorf("template %q contains block paths; use only base_disk for automation storage", s.Template)
 		}
 		// Every node gets a fresh private overlay; never reuse template block paths.
 		delete(payloads[i], "block")
@@ -375,6 +372,24 @@ func (m *Manager) Start(id string) (Run, error) {
 	m.cancel = cancel
 	go m.run(ctx, r, payloads)
 	return clone(r), nil
+}
+
+func emptyBlockPaths(value any) bool {
+	switch blocks := value.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(blocks) == ""
+	case []any:
+		for _, value := range blocks {
+			if text, ok := value.(string); !ok || strings.TrimSpace(text) != "" {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *Manager) Cancel(id string) error {

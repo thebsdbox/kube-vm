@@ -58,7 +58,7 @@ func TestOrderedClusterAndReuse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "automations.json")
 	var events []string
 	var uids []string
-	catalog := map[string]any{"base_disk": "linux.ext4", "nat": true}
+	catalog := map[string]any{"base_disk": "linux.ext4", "nat": true, "block": "", "cow_base": "", "cow_overlay": ""}
 	backend := testBackend(func(uid string, payload map[string]any) (string, error) {
 		uids = append(uids, uid)
 		events = append(events, "start")
@@ -265,11 +265,56 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+func TestTemplatesWithEmptyBlockPaths(t *testing.T) {
+	for _, blocks := range []any{nil, "", " \n\t", []string{}, []string{"", " \t"}} {
+		t.Run(fmt.Sprintf("%#v", blocks), func(t *testing.T) {
+			catalog := map[string]any{"base_disk": "linux.ext4", "block": blocks}
+			starts := 0
+			backend := testBackend(func(uid string, payload map[string]any) (string, error) {
+				starts++
+				if _, exists := payload["block"]; exists || payload["base_disk"] != "linux.ext4" {
+					t.Errorf("invalid private boot payload: %#v", payload)
+				}
+				return uid, nil
+			})
+			backend.Templates = func() []map[string]any {
+				return []map[string]any{{"id": "linux", "source": "template", "payload": catalog}}
+			}
+			m, err := New(context.Background(), filepath.Join(t.TempDir(), "store"), backend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.execute = func(context.Context, Step, string, control.VMDetails, map[string]string, func(string) error) error {
+				return nil
+			}
+			d, err := m.Save(testDefinition())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := m.Start(d.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result := waitRun(t, m, r.ID); result.Status != "succeeded" || starts != 6 {
+				t.Fatalf("run=%#v starts=%d", result, starts)
+			}
+			if !reflect.DeepEqual(catalog["block"], blocks) {
+				t.Fatal("template block field was mutated")
+			}
+		})
+	}
+}
+
 func TestPreflightAndStoreFailures(t *testing.T) {
 	for _, payload := range []map[string]any{
 		{"base_disk": ""},
 		{"base_disk": "base", "snapshot": "checkpoint"},
 		{"base_disk": "base", "block": []any{"file:/shared"}},
+		{"base_disk": "base", "block": "file:/shared"},
+		{"base_disk": "base", "block": []any{"", "cow:/base?overlay=/shared"}},
+		{"base_disk": "base", "block": []any{nil}},
+		{"base_disk": "base", "block": map[string]any{}},
+		{"base_disk": "base", "block": false},
 	} {
 		backend := testBackend(func(string, map[string]any) (string, error) { t.Fatal("preflight created a VM"); return "", nil })
 		backend.Templates = func() []map[string]any {
