@@ -185,6 +185,21 @@ is `/run/kube-vm-builder/builder.sock`. Explicit socket flags and configured
 socket paths remain supported. `KUBEVM_SOCKET` overrides the CLI's fallback
 control socket path.
 
+### Logging
+
+kube-vm logs structured `log/slog` records to stderr and appends them to
+`kube-vm.log` beside the control socket (stderr only if that file cannot be
+opened). Records carry a `vm` attribute for per-VM events such as start, stop,
+pause, resume, snapshot save/restore and DHCP leases.
+
+```sh
+./bin/kube-vm -server -log-level debug -log-format text
+```
+
+`-log-level` accepts `debug`, `info` (default), `warn` or `error`;
+`-log-format` accepts `json` (default) or `text`. Debug level adds per-packet
+DHCP traces, replacing the former `KUBEVM_DEBUG_DHCP` environment variable.
+
 ## kube-vmctl
 
 ### Memory-encryption keys

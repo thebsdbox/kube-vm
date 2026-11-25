@@ -226,7 +226,7 @@ func (h *balloonHandler) QueueReady(n int, q *virtq.Queue, notify <-chan struct{
 			}
 			if err := h.handleQueue(n, q); err != nil {
 				h.dev.recordError(err)
-				slog.Error("balloon queue", "queue", n, "error", err)
+				slog.Error("virtio-balloon queue handling failed", "queue", n, "error", err)
 				return
 			}
 		}

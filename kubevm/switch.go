@@ -101,11 +101,13 @@ func (c *vmController) setSwitchPort(ctx context.Context, nicIndex int, connecte
 		if registerErr != nil {
 			return errors.Join(registerErr, reconcileErr)
 		}
+		c.logger().Info("Switch port registered", "port", registered.ID, "tap", nic.Tap, "mac", mac)
 	} else {
 		if err := switchclient.Remove(ctx, c.switchSocket, id); err != nil {
 			return err
 		}
 		c.switchPorts = slices.DeleteFunc(c.switchPorts, func(existing string) bool { return existing == id })
+		c.logger().Info("Switch port removed", "port", id, "tap", nic.Tap)
 	}
 	c.mu.Lock()
 	c.networkInterfaces[nicIndex].Switch = connected

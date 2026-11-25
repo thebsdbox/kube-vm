@@ -104,6 +104,16 @@ file reads (the io_uring cases skip when unavailable):</p>
 is <code>/run/kube-vm-builder/builder.sock</code>. Explicit socket flags and configured
 socket paths remain supported. <code>KUBEVM_SOCKET</code> overrides the CLI's fallback
 control socket path.</p>
+<h3 id="logging">Logging</h3>
+<p>kube-vm logs structured <code>log/slog</code> records to stderr and appends them to
+<code>kube-vm.log</code> beside the control socket (stderr only if that file cannot be
+opened). Records carry a <code>vm</code> attribute for per-VM events such as start, stop,
+pause, resume, snapshot save/restore and DHCP leases.</p>
+<pre><code class="language-sh">./bin/kube-vm -server -log-level debug -log-format text
+</code></pre>
+<p><code>-log-level</code> accepts <code>debug</code>, <code>info</code> (default), <code>warn</code> or <code>error</code>;
+<code>-log-format</code> accepts <code>json</code> (default) or <code>text</code>. Debug level adds per-packet
+DHCP traces, replacing the former <code>KUBEVM_DEBUG_DHCP</code> environment variable.</p>
 <h2 id="kube-vmctl">kube-vmctl</h2>
 <p><code>kube-vmctl</code> controls the daemon over the Unix socket.</p>
 <p>General:</p>

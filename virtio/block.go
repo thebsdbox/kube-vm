@@ -259,7 +259,7 @@ func (h *blockHandler) QueueReady(num int, q *virtq.Queue, notify <-chan struct{
 					}
 				}
 				if err := h.handle(q); err != nil {
-					slog.Error("block handler", "error", err)
+					slog.Error("virtio-blk request handling failed", "error", err)
 				}
 			}
 		}()
@@ -420,7 +420,7 @@ func (h *blockHandler) handleRequest(c *virtq.Chain) error {
 	}()
 	if opErr != nil {
 		status[0] = blkSIOErr
-		slog.Error("block io error", "err", opErr)
+		slog.Error("virtio-blk I/O failed", "error", opErr)
 	}
 	// Do not read guest status after publishing completion: the guest may
 	// immediately reuse that memory for another request.

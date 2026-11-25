@@ -4,6 +4,7 @@ package vmnet
 
 import (
 	"errors"
+	"log/slog"
 
 	"kube-vm/nat"
 	"kube-vm/virtio"
@@ -61,5 +62,6 @@ func AttachDevice(cfg *vmm.Config, uid string, nic virtio.NetworkConfig) (Config
 	}
 	countedBackend, nicStats := wrapCountingBackend(tap, name, "tap")
 	cfg.Devices = append(cfg.Devices, &virtio.NetDevice{Backend: countedBackend, MAC: nic.MAC})
+	slog.Info("TAP network interface attached", "vm", uid, "tap", name, "mac", nic.MAC, "switch", nic.Switch)
 	return Config{TapName: name, NICs: []NICStatsSource{nicStats}}, nil
 }

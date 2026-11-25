@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -252,14 +253,16 @@ func handleConn(conn net.Conn, handler Handler) {
 
 	var req Request
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
-		fmt.Fprintf(os.Stderr, "kube-vm: control: invalid request from %s: %v\n", conn.RemoteAddr(), err)
+		slog.Warn("Control request rejected: invalid JSON", "error", err)
 		_ = sendResponse(conn, Response{OK: false, Error: "invalid request"})
 		return
 	}
 
+	uid := uidFromPayload(req.Payload)
+	slog.Debug("Control request received", "action", req.Action, "vm", uid)
 	resp := handleRequest(req, handler)
 	if !resp.OK && resp.Error != "" && !strings.EqualFold(req.Action, "memory-keys") {
-		fmt.Fprintf(os.Stderr, "kube-vm: control: action=%q uid=%q failed: %s\n", req.Action, uidFromPayload(req.Payload), resp.Error)
+		slog.Warn("Control request failed", "action", req.Action, "vm", uid, "error", resp.Error)
 	}
 	_ = sendResponse(conn, resp)
 }
@@ -278,7 +281,14 @@ func handleRequest(req Request, handler Handler) Response {
 		}
 		status, err := memorycrypt.Default.Manage(operation, req.Payload)
 		if err != nil {
+			// Key management errors may describe key material; log only the operation.
+			if operation != "status" {
+				slog.Warn("Memory key operation failed", "operation", operation)
+			}
 			return Response{Error: err.Error()}
+		}
+		if operation != "status" {
+			slog.Info("Memory key operation completed", "operation", operation)
 		}
 		return Response{OK: true, MemoryKeys: &status}
 	case "stats":
@@ -514,12 +524,34 @@ type ConsoleSession struct {
 	dropped bool
 	onClose func()
 	history consoleHistory
+	log     *slog.Logger
 }
 
 func NewConsoleSession() *ConsoleSession {
 	s := &ConsoleSession{}
 	s.cond = sync.NewCond(&s.mu)
 	return s
+}
+
+// SetLogger attaches a logger, typically scoped to the owning VM, for console
+// attach and detach events.
+func (s *ConsoleSession) SetLogger(log *slog.Logger) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.log = log
+}
+
+func (s *ConsoleSession) logger() *slog.Logger {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loggerLocked()
+}
+
+func (s *ConsoleSession) loggerLocked() *slog.Logger {
+	if s.log == nil {
+		return slog.Default()
+	}
+	return s.log
 }
 
 func (s *ConsoleSession) SetConn(conn net.Conn) {
@@ -536,16 +568,18 @@ func (s *ConsoleSession) SetConn(conn net.Conn) {
 	s.active = conn
 	s.dropped = false
 	history := s.history.snapshot()
+	clients := len(s.conns)
+	log := s.loggerLocked()
 	s.cond.Broadcast()
 	s.mu.Unlock()
 
-	fmt.Fprintf(os.Stderr, "kube-vm: console session: client attached %s\n", conn.RemoteAddr())
+	log.Info("Console client attached", "clients", clients)
 	if len(history) == 0 {
 		return
 	}
 	if _, err := writeAll(conn, history); err != nil && isConsoleConnError(err) {
 		s.removeConn(conn)
-		fmt.Fprintf(os.Stderr, "kube-vm: console session: client disconnected while replaying history (%v); waiting for reattach\n", err)
+		log.Info("Console client detached", "during", "history replay", "error", err)
 		_ = conn.Close()
 	}
 }
@@ -565,7 +599,7 @@ func (s *ConsoleSession) Close() error {
 		return nil
 	}
 	s.closed = true
-	fmt.Fprintln(os.Stderr, "kube-vm: console session: closing")
+	s.loggerLocked().Debug("Console session closing")
 	for _, c := range s.conns {
 		_ = c.Close()
 	}
@@ -598,7 +632,7 @@ func (s *ConsoleSession) Read(p []byte) (int, error) {
 			n, err := conn.Read(p)
 			if err != nil && (errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed) || errors.Is(err, syscall.EBADF) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)) {
 				s.removeConn(conn)
-				fmt.Fprintf(os.Stderr, "kube-vm: console session: client disconnected while reading (%v); waiting for reattach\n", err)
+				s.logger().Info("Console client detached", "during", "read", "error", err)
 				continue
 			}
 			return n, err
@@ -620,7 +654,7 @@ func (s *ConsoleSession) Write(p []byte) (int, error) {
 	if len(conns) == 0 {
 		if !s.dropped {
 			s.dropped = true
-			fmt.Fprintln(os.Stderr, "kube-vm: console session: no client attached; buffering console output until a client connects")
+			s.loggerLocked().Debug("No console client attached; buffering console output")
 		}
 		s.mu.Unlock()
 		return len(p), nil
@@ -640,7 +674,7 @@ func (s *ConsoleSession) Write(p []byte) (int, error) {
 	for _, conn := range failed {
 		s.removeConn(conn)
 		_ = conn.Close()
-		fmt.Fprintf(os.Stderr, "kube-vm: console session: client disconnected while writing; waiting for reattach\n")
+		s.logger().Info("Console client detached", "during", "write")
 	}
 	return len(p), nil
 }
@@ -709,7 +743,7 @@ func ServeConsole(ctx context.Context, socketPath string, session *ConsoleSessio
 		return fmt.Errorf("control: chmod console socket %q: %w", socketPath, err)
 	}
 
-	fmt.Fprintf(os.Stderr, "kube-vm: console server: listening on %s\n", socketPath)
+	session.logger().Debug("Console server listening", "socket", socketPath)
 
 	go func() {
 		<-ctx.Done()
@@ -728,7 +762,6 @@ func ServeConsole(ctx context.Context, socketPath string, session *ConsoleSessio
 			}
 		}
 
-		fmt.Fprintf(os.Stderr, "kube-vm: console server: accepted client %s\n", conn.RemoteAddr())
 		session.SetConn(conn)
 		go func(c net.Conn) {
 			<-ctx.Done()

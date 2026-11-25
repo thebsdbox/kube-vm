@@ -179,7 +179,7 @@ func (h *vsockHandler) QueueReady(num int, q *virtq.Queue, notify <-chan struct{
 						case <-h.stop:
 							return
 						default:
-							slog.Error("vsock tx", "error", err)
+							slog.Error("virtio-vsock transmit failed", "error", err)
 							return
 						}
 					}
@@ -545,7 +545,7 @@ func (h *vsockHandler) connectGuest(c *vsockConn, path string) {
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
 	if err != nil {
-		slog.Warn("vsock host forward", "port", c.port, "error", err)
+		slog.Warn("virtio-vsock host forward connect failed", "port", c.port, "path", path, "error", err)
 		h.remove(c, true)
 		return
 	}
@@ -614,7 +614,7 @@ func (h *vsockHandler) receive(q *virtq.Queue, notify <-chan struct{}) {
 				case <-h.stop:
 					return
 				default:
-					slog.Error("vsock rx", "error", err)
+					slog.Error("virtio-vsock receive failed", "error", err)
 					return
 				}
 			}

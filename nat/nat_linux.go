@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -28,12 +29,12 @@ type Config struct {
 	GuestIP    string
 }
 
+const dhcpLeaseSeconds = 3600
+
 type backend struct {
 	io.ReadWriteCloser
 	cleanup []func()
 }
-
-const dhcpDebugLogPath = "/tmp/kube-vm/dhcp.log"
 
 func (n *backend) Close() error {
 	var firstErr error
@@ -52,22 +53,20 @@ func OpenBackend(uid string) (io.ReadWriteCloser, Config, error) {
 	if uid == "" {
 		uid = "vm"
 	}
-	dhcpLogf("kube-vm: nat: OpenBackend uid=%s", uid)
+	log := slog.With("component", "nat", "vm", uid)
 	if _, err := exec.LookPath("ip"); err != nil {
-		dhcpLogf("kube-vm: nat: missing ip command: %v", err)
 		return nil, Config{}, fmt.Errorf("nat mode requires ip command: %w", err)
 	}
 	if _, err := exec.LookPath("iptables"); err != nil {
-		dhcpLogf("kube-vm: nat: missing iptables command: %v", err)
 		return nil, Config{}, fmt.Errorf("nat mode requires iptables command: %w", err)
 	}
 
 	tap, tapName, err := virtio.OpenTAP("")
 	if err != nil {
-		dhcpLogf("kube-vm: nat: tap create failed uid=%s err=%v", uid, err)
 		return nil, Config{}, fmt.Errorf("nat tap create: %w", err)
 	}
-	dhcpLogf("kube-vm: nat: tap created uid=%s tap=%s", uid, tapName)
+	log = log.With("tap", tapName)
+	log.Debug("NAT TAP device created")
 
 	cfg, err := allocateSubnet(uid)
 	if err != nil {
@@ -128,7 +127,6 @@ func OpenBackend(uid string) (io.ReadWriteCloser, Config, error) {
 
 	dhcpCleanup, err := startDHCPServer(uid, tapName, cfg)
 	if err != nil {
-		dhcpLogf("kube-vm: nat: dhcp start failed uid=%s tap=%s err=%v", uid, tapName, err)
 		_ = runCmd("iptables", swapAppendDelete(dhcpOut)...)
 		_ = runCmd("iptables", swapAppendDelete(dhcpIn)...)
 		_ = runCmd("iptables", swapAppendDelete(masq)...)
@@ -137,20 +135,21 @@ func OpenBackend(uid string) (io.ReadWriteCloser, Config, error) {
 		_ = tap.Close()
 		return nil, Config{}, err
 	}
-	dhcpLogf("kube-vm: nat: dhcp started uid=%s tap=%s", uid, tapName)
 
 	n := &backend{ReadWriteCloser: tap}
+	// Cleanups run in reverse order, so the release log is emitted last.
 	n.cleanup = append(n.cleanup,
+		func() { log.Info("NAT backend released") },
 		dhcpCleanup,
-		func() { _ = runCmd("iptables", swapAppendDelete(dhcpOut)...) },
-		func() { _ = runCmd("iptables", swapAppendDelete(dhcpIn)...) },
-		func() { _ = runCmd("iptables", swapAppendDelete(masq)...) },
-		func() { _ = runCmd("iptables", swapAppendDelete(forwardOut)...) },
-		func() { _ = runCmd("iptables", swapAppendDelete(forwardIn)...) },
-		func() { _ = runCmd("ip", "addr", "del", cfg.GatewayIP+"/30", "dev", tapName) },
-		func() { _ = runCmd("ip", "link", "set", "dev", tapName, "down") },
+		func() { cleanupCmd(log, "iptables", swapAppendDelete(dhcpOut)...) },
+		func() { cleanupCmd(log, "iptables", swapAppendDelete(dhcpIn)...) },
+		func() { cleanupCmd(log, "iptables", swapAppendDelete(masq)...) },
+		func() { cleanupCmd(log, "iptables", swapAppendDelete(forwardOut)...) },
+		func() { cleanupCmd(log, "iptables", swapAppendDelete(forwardIn)...) },
+		func() { cleanupCmd(log, "ip", "addr", "del", cfg.GatewayIP+"/30", "dev", tapName) },
+		func() { cleanupCmd(log, "ip", "link", "set", "dev", tapName, "down") },
 	)
-	dhcpLogf("kube-vm: nat: backend ready uid=%s tap=%s", uid, tapName)
+	log.Info("NAT backend ready", "subnet", cfg.SubnetCIDR, "gateway", cfg.GatewayIP, "guest_ip", cfg.GuestIP)
 
 	return n, cfg, nil
 }
@@ -184,6 +183,12 @@ func swapAppendDelete(rule []string) []string {
 	return out
 }
 
+func cleanupCmd(log *slog.Logger, name string, args ...string) {
+	if err := runCmd(name, args...); err != nil {
+		log.Warn("NAT cleanup command failed", "command", name+" "+strings.Join(args, " "), "error", err)
+	}
+}
+
 func runCmd(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	out, err := cmd.CombinedOutput()
@@ -198,21 +203,18 @@ func runCmd(name string, args ...string) error {
 }
 
 func startDHCPServer(uid, tapName string, cfg Config) (func(), error) {
-	dhcpLogf("kube-vm: dhcp[%s]: starting uid=%s gateway=%s guest=%s subnet=%s", tapName, uid, cfg.GatewayIP, cfg.GuestIP, cfg.SubnetCIDR)
+	log := slog.With("component", "dhcp", "vm", uid, "tap", tapName)
 	serverIP := net.ParseIP(cfg.GatewayIP).To4()
 	guestIP := net.ParseIP(cfg.GuestIP).To4()
 	if serverIP == nil || guestIP == nil {
-		dhcpLogf("kube-vm: dhcp[%s]: invalid ip config gateway=%s guest=%s", tapName, cfg.GatewayIP, cfg.GuestIP)
 		return nil, fmt.Errorf("nat dhcp server invalid ip config gateway=%q guest=%q", cfg.GatewayIP, cfg.GuestIP)
 	}
 	_, subnet, err := net.ParseCIDR(cfg.SubnetCIDR)
 	if err != nil {
-		dhcpLogf("kube-vm: dhcp[%s]: invalid subnet=%s err=%v", tapName, cfg.SubnetCIDR, err)
 		return nil, fmt.Errorf("nat dhcp server invalid subnet %q: %w", cfg.SubnetCIDR, err)
 	}
 	bcast := subnetBroadcastIPv4(subnet)
 	if bcast == nil {
-		dhcpLogf("kube-vm: dhcp[%s]: broadcast derivation failed for subnet=%s", tapName, cfg.SubnetCIDR)
 		return nil, fmt.Errorf("nat dhcp server could not derive broadcast for %q", cfg.SubnetCIDR)
 	}
 
@@ -240,16 +242,14 @@ func startDHCPServer(uid, tapName string, cfg Config) (func(), error) {
 
 	pc, err := lc.ListenPacket(context.Background(), "udp4", ":67")
 	if err != nil {
-		dhcpLogf("kube-vm: dhcp[%s]: listen failed err=%v", tapName, err)
 		return nil, fmt.Errorf("nat dhcp server listen on %s: %w", tapName, err)
 	}
 	conn, ok := pc.(*net.UDPConn)
 	if !ok {
 		_ = pc.Close()
-		dhcpLogf("kube-vm: dhcp[%s]: unexpected conn type=%T", tapName, pc)
 		return nil, fmt.Errorf("nat dhcp server internal: unexpected packet conn type %T", pc)
 	}
-	dhcpLogf("kube-vm: dhcp[%s]: listening on udp/67 broadcast=%s", tapName, bcast.String())
+	log.Debug("DHCP server listening", "addr", "udp/67", "broadcast", bcast.String(), "guest_ip", guestIP.String())
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -262,29 +262,29 @@ func startDHCPServer(uid, tapName string, cfg Config) (func(), error) {
 			if err != nil {
 				select {
 				case <-stop:
-					dhcpLogf("kube-vm: dhcp[%s]: read loop stopping", tapName)
 					return
 				default:
-					dhcpLogf("kube-vm: dhcp[%s]: read error err=%v", tapName, err)
+					log.Error("DHCP server read failed; server stopped", "error", err)
 					return
 				}
 			}
-			dhcpLogf("kube-vm: dhcp[%s]: packet n=%d src=%v xid=%08x", tapName, n, src, dhcpXID(buf[:n]))
 			if n < 240 {
-				dhcpLogf("kube-vm: dhcp[%s]: drop short packet n=%d", tapName, n)
+				log.Debug("DHCP packet dropped: too short", "bytes", n, "src", src.String())
 				continue
 			}
 			req := append([]byte(nil), buf[:n]...)
 			if req[0] != 1 {
-				dhcpLogf("kube-vm: dhcp[%s]: drop non-bootrequest op=%d", tapName, req[0])
+				log.Debug("DHCP packet dropped: not a BOOTREQUEST", "op", req[0])
 				continue
 			}
 			msgType, ok := dhcpOptionByte(buf[:n], 53)
 			if !ok {
-				dhcpLogf("kube-vm: dhcp[%s]: drop missing dhcp type option xid=%08x", tapName, dhcpXID(req))
+				log.Debug("DHCP packet dropped: missing message type", "xid", fmt.Sprintf("%08x", dhcpXID(req)))
 				continue
 			}
-			dhcpLogf("kube-vm: dhcp[%s]: recv type=%s(%d) chaddr=%s xid=%08x", tapName, dhcpTypeName(msgType), msgType, dhcpCHAddr(req), dhcpXID(req))
+			mac := dhcpCHAddr(req)
+			xid := fmt.Sprintf("%08x", dhcpXID(req))
+			log.Debug("DHCP request received", "type", dhcpTypeName(msgType), "mac", mac, "xid", xid)
 
 			var replyType byte
 			switch msgType {
@@ -293,7 +293,7 @@ func startDHCPServer(uid, tapName string, cfg Config) (func(), error) {
 			case 3:
 				replyType = 5
 			default:
-				dhcpLogf("kube-vm: dhcp[%s]: ignore type=%s(%d) xid=%08x", tapName, dhcpTypeName(msgType), msgType, dhcpXID(req))
+				log.Debug("DHCP message ignored", "type", dhcpTypeName(msgType), "code", msgType, "mac", mac, "xid", xid)
 				continue
 			}
 
@@ -306,7 +306,7 @@ func startDHCPServer(uid, tapName string, cfg Config) (func(), error) {
 
 			resp, err := buildDHCPReply(req, replyType, serverIP, yiaddr)
 			if err != nil {
-				dhcpLogf("kube-vm: dhcp[%s]: build reply failed xid=%08x err=%v", tapName, dhcpXID(req), err)
+				log.Warn("DHCP reply build failed", "mac", mac, "xid", xid, "error", err)
 				continue
 			}
 
@@ -316,24 +316,24 @@ func startDHCPServer(uid, tapName string, cfg Config) (func(), error) {
 					dst = &net.UDPAddr{IP: ci, Port: 68}
 				}
 			}
-			if _, err := conn.WriteToUDP(resp, dst); err != nil {
-				dhcpLogf("kube-vm: dhcp[%s]: send primary failed dst=%s xid=%08x err=%v", tapName, dst.String(), dhcpXID(req), err)
+			sent := 0
+			var sendErr error
+			for _, target := range dhcpReplyTargets(dst, bcast) {
+				if _, err := conn.WriteToUDP(resp, target); err != nil {
+					sendErr = err
+					log.Debug("DHCP reply send failed", "dst", target.String(), "xid", xid, "error", err)
+					continue
+				}
+				sent++
+			}
+			if sent == 0 {
+				log.Warn("DHCP reply could not be delivered", "type", dhcpTypeName(replyType), "mac", mac, "xid", xid, "error", sendErr)
+				continue
+			}
+			if replyType == 5 {
+				log.Info("DHCP lease granted", "mac", mac, "ip", yiaddr.String(), "gateway", serverIP.String(), "lease_seconds", dhcpLeaseSeconds)
 			} else {
-				dhcpLogf("kube-vm: dhcp[%s]: sent %s to dst=%s yiaddr=%s xid=%08x", tapName, dhcpTypeName(replyType), dst.String(), yiaddr.String(), dhcpXID(req))
-			}
-			if !dst.IP.Equal(bcast) {
-				if _, err := conn.WriteToUDP(resp, &net.UDPAddr{IP: bcast, Port: 68}); err != nil {
-					dhcpLogf("kube-vm: dhcp[%s]: send subnet-bcast failed dst=%s xid=%08x err=%v", tapName, bcast.String(), dhcpXID(req), err)
-				} else {
-					dhcpLogf("kube-vm: dhcp[%s]: sent %s to subnet-bcast=%s yiaddr=%s xid=%08x", tapName, dhcpTypeName(replyType), bcast.String(), yiaddr.String(), dhcpXID(req))
-				}
-			}
-			if !dst.IP.Equal(net.IPv4bcast) {
-				if _, err := conn.WriteToUDP(resp, &net.UDPAddr{IP: net.IPv4bcast, Port: 68}); err != nil {
-					dhcpLogf("kube-vm: dhcp[%s]: send global-bcast failed xid=%08x err=%v", tapName, dhcpXID(req), err)
-				} else {
-					dhcpLogf("kube-vm: dhcp[%s]: sent %s to global-bcast yiaddr=%s xid=%08x", tapName, dhcpTypeName(replyType), yiaddr.String(), dhcpXID(req))
-				}
+				log.Debug("DHCP offer sent", "mac", mac, "ip", yiaddr.String(), "xid", xid)
 			}
 		}
 	}()
@@ -341,7 +341,6 @@ func startDHCPServer(uid, tapName string, cfg Config) (func(), error) {
 	var once sync.Once
 	cleanup := func() {
 		once.Do(func() {
-			dhcpLogf("kube-vm: dhcp[%s]: shutting down", tapName)
 			close(stop)
 			_ = conn.Close()
 			done := make(chan struct{})
@@ -351,14 +350,27 @@ func startDHCPServer(uid, tapName string, cfg Config) (func(), error) {
 			}()
 			select {
 			case <-done:
-				dhcpLogf("kube-vm: dhcp[%s]: stopped", tapName)
+				log.Debug("DHCP server stopped")
 			case <-time.After(2 * time.Second):
-				dhcpLogf("kube-vm: dhcp[%s]: shutdown timeout waiting for reader; continuing", tapName)
+				log.Warn("DHCP server shutdown timed out waiting for reader")
 			}
 		})
 	}
 
 	return cleanup, nil
+}
+
+// dhcpReplyTargets returns the primary reply destination followed by the
+// subnet and global broadcast addresses, skipping duplicates.
+func dhcpReplyTargets(primary *net.UDPAddr, subnetBcast net.IP) []*net.UDPAddr {
+	targets := []*net.UDPAddr{primary}
+	if !primary.IP.Equal(subnetBcast) {
+		targets = append(targets, &net.UDPAddr{IP: subnetBcast, Port: 68})
+	}
+	if !primary.IP.Equal(net.IPv4bcast) {
+		targets = append(targets, &net.UDPAddr{IP: net.IPv4bcast, Port: 68})
+	}
+	return targets
 }
 
 func dhcpOptionByte(pkt []byte, key byte) (byte, bool) {
@@ -480,7 +492,7 @@ func buildDHCPReply(req []byte, msgType byte, serverIP, guestIP net.IP) ([]byte,
 	appendOption(3, []byte(serverIP.To4()))
 	appendOption(6, []byte{1, 1, 1, 1, 8, 8, 8, 8})
 	lease := make([]byte, 4)
-	binary.BigEndian.PutUint32(lease, 3600)
+	binary.BigEndian.PutUint32(lease, dhcpLeaseSeconds)
 	appendOption(51, lease)
 	appendOption(58, []byte{0x00, 0x00, 0x07, 0x08})
 	appendOption(59, []byte{0x00, 0x00, 0x0c, 0xa8})
@@ -534,20 +546,4 @@ func dhcpTypeName(t byte) string {
 	default:
 		return "unknown"
 	}
-}
-
-func dhcpLogf(format string, args ...any) {
-	// Only log if KUBEVM_DEBUG_DHCP is set
-	if os.Getenv("KUBEVM_DEBUG_DHCP") == "" {
-		return
-	}
-	line := fmt.Sprintf(format, args...)
-	timestamp := time.Now().Format(time.RFC3339)
-	msg := fmt.Sprintf("%s %s\n", timestamp, line)
-	f, err := os.OpenFile(dhcpDebugLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	_, _ = f.WriteString(msg)
-	_ = f.Close()
 }

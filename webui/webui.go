@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -212,7 +212,7 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		return func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rv := recover(); rv != nil {
-					fmt.Fprintf(os.Stderr, "kube-vm: webui panic: %v\n%s", rv, debug.Stack())
+					slog.Error("Web API handler panic", "path", r.URL.Path, "method", r.Method, "panic", rv, "stack", string(debug.Stack()))
 					writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "internal server error"})
 				}
 
@@ -481,13 +481,12 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 
 	mux.HandleFunc("/api/v1/vms/start", api(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			fmt.Fprintf(os.Stderr, "kube-vm: webui: /api/v1/vms/start rejected method=%s from %s\n", r.Method, r.RemoteAddr)
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
 			return
 		}
 		uid, payload, err := parseStartRequest(r)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kube-vm: webui: start parse failed remote=%s content-type=%q err=%v\n", r.RemoteAddr, r.Header.Get("Content-Type"), err)
+			slog.Warn("Web start request rejected: invalid body", "remote", r.RemoteAddr, "content_type", r.Header.Get("Content-Type"), "error", err)
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -502,14 +501,13 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "switch registration requires a configured switch socket and web token"})
 			return
 		}
-		fmt.Fprintf(os.Stderr, "kube-vm: webui: start request remote=%s uid=%q\n", r.RemoteAddr, uid)
+		slog.Debug("Web start request received", "remote", r.RemoteAddr, "vm", uid)
 		started, err := svc.Start(uid, payload)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kube-vm: webui: start rejected remote=%s uid=%q err=%v\n", r.RemoteAddr, uid, err)
+			slog.Warn("Web start request failed", "remote", r.RemoteAddr, "vm", uid, "error", err)
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		fmt.Fprintf(os.Stderr, "kube-vm: webui: start accepted remote=%s uid=%q started=%q\n", r.RemoteAddr, uid, started)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": started})
 	}))
 

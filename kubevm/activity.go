@@ -68,6 +68,7 @@ func (s *vmServer) SetActivityOptions(uid string, options control.ActivityOption
 	c.activityTimeout = options.Timeout
 	c.activityDiskTimeout = options.DiskTimeout
 	c.activityWakeOnNetwork = options.WakeOnNetwork
+	c.logger().Info("VM activity policy updated", "idle_timeout", options.Timeout, "disk_timeout", options.DiskTimeout, "wake_on_network", options.WakeOnNetwork)
 	c.activity = activityTracker{}
 	if !c.autoPausedSince.IsZero() {
 		c.autoPausedSince = time.Now()
@@ -121,7 +122,7 @@ func (c *vmController) pollActivity() {
 			message := fmt.Sprintf("read VM activity CPU counters: %v", err)
 			if c.activityError != message {
 				c.activityError, c.lastError = message, message
-				logVM(c.uid, "activity", "%s", message)
+				c.logger().Warn("VM activity monitoring unavailable", "error", err)
 			}
 			return
 		}
@@ -147,11 +148,11 @@ func (c *vmController) pauseIfIdleLocked(now time.Time, pause func() error) {
 	}
 	if err := pause(); err != nil {
 		c.lastError = fmt.Sprintf("automatic idle pause: %v", err)
-		logVM(c.uid, "activity", "%s", c.lastError)
+		c.logger().Error("VM automatic idle pause failed", "error", err)
 	} else {
 		c.autoPausedSince = c.activity.idleSince
 		c.activityDiskAttempted = false
-		logVM(c.uid, "activity", "automatically paused after %s idle", c.activityTimeout)
+		c.logger().Info("VM paused after idle timeout", "idle_timeout", c.activityTimeout, "wake_on_network", c.activityWakeOnNetwork)
 	}
 
 	c.activity = activityTracker{}
@@ -166,9 +167,9 @@ func (c *vmController) spillIfIdleLocked(now time.Time) {
 	paused, err := c.vm.SpillPausedRAM()
 	if err != nil {
 		c.lastError = fmt.Sprintf("automatic idle disk pause: %v", err)
-		logVM(c.uid, "activity", "%s", c.lastError)
+		c.logger().Error("VM automatic RAM spill failed", "error", err)
 	} else if paused {
-		logVM(c.uid, "activity", "spilled RAM to disk after %s idle", c.activityDiskTimeout)
+		c.logger().Info("VM RAM spilled to disk after idle timeout", "disk_timeout", c.activityDiskTimeout)
 	} else {
 		c.autoPausedSince = time.Time{}
 	}

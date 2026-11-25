@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 
 	"kube-vm/pkg/memorycrypt"
@@ -264,7 +263,9 @@ func (m *VM) networkWakeLoop() {
 			m.snapshotMu.Lock()
 			if !isShutdown(m.doneC) && m.wakeEnabled && m.wakeRequested.Swap(false) {
 				if err := m.resumeRAM(); err != nil {
-					slog.Error("network resume", "error", err)
+					m.logger().Error("Failed to resume VM on network activity", "error", err)
+				} else {
+					m.logger().Info("VM resumed by network activity")
 				}
 			}
 			m.snapshotMu.Unlock()

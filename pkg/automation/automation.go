@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -370,6 +371,7 @@ func (m *Manager) Start(id string) (Run, error) {
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancel = cancel
+	slog.Info("Automation run started", "run", r.ID, "automation", r.Definition.Name, "vms", len(payloads))
 	go m.run(ctx, r, payloads)
 	return clone(r), nil
 }
@@ -439,7 +441,15 @@ func (m *Manager) run(ctx context.Context, r Run, payloads []map[string]any) {
 			}
 		}
 		m.mu.Unlock()
-		fmt.Fprintf(os.Stderr, "kube-vm: automation: %s\n", r.Error)
+		slog.Error("Automation run state could not be persisted", "run", r.ID, "error", err)
+	}
+	switch r.Status {
+	case "succeeded":
+		slog.Info("Automation run succeeded", "run", r.ID, "duration", now.Sub(r.StartedAt))
+	case "cancelled":
+		slog.Info("Automation run cancelled", "run", r.ID)
+	default:
+		slog.Warn("Automation run failed", "run", r.ID, "error", r.Error)
 	}
 	m.mu.Lock()
 	m.cancel()

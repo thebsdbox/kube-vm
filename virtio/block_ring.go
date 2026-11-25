@@ -251,7 +251,7 @@ func (h *blockHandler) executeRing(batch []*ringRequest) error {
 		}
 		failed := r.status[0] != blkSOK
 		if failed {
-			slog.Error("block io error", "op", r.io.op, "result", result)
+			slog.Error("virtio-blk io_uring I/O failed", "op", r.io.op, "result", result)
 		}
 		releaseErr = errors.Join(releaseErr, r.chain.Release(used))
 		h.cfg.Metrics.finish(r.started, readBytes, writeBytes, failed)

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"runtime"
@@ -34,9 +35,9 @@ type Config struct {
 	// MemSize is the size of the VM's memory in bytes.
 	// It must be a multiple of the host's page size.
 	// If MemSize is 0, the VM will have 1G of memory.
-	MemSize              int
-	MemoryBalancing      bool
-	MemoryMin            int
+	MemSize         int
+	MemoryBalancing bool
+	MemoryMin       int
 	// NestedVirtualization exposes the host's supported VMX or SVM features.
 	NestedVirtualization bool
 
@@ -60,6 +61,9 @@ type Config struct {
 	// When nil, no userspace serial device is attached.
 	SerialIn  io.Reader
 	SerialOut io.Writer
+
+	// Logger receives VMM diagnostics. When nil, slog.Default() is used.
+	Logger *slog.Logger
 
 	// Arch, if set, is called to do arch-specific setup during VM creation.
 	// If Arch is nil, a default implementation is used. Setting Arch is
@@ -143,6 +147,8 @@ type VM struct {
 	pausedCPU int
 	running   bool
 	runExited bool
+
+	log *slog.Logger
 }
 
 const (
@@ -230,9 +236,13 @@ type vcpuOp struct {
 	C chan error
 }
 
-func vmLogf(m *VM, phase, format string, args ...any) {
-	msg := fmt.Sprintf(format, args...)
-	fmt.Fprintf(os.Stderr, "kube-vm: vmm vm=%p: %s: %s\n", m, phase, msg)
+// logger returns the VM's logger, falling back to the process default for
+// zero-value VMs constructed in tests.
+func (m *VM) logger() *slog.Logger {
+	if m == nil || m.log == nil {
+		return slog.Default()
+	}
+	return m.log
 }
 
 func init() {
@@ -385,7 +395,12 @@ func New(cfg Config) (*VM, error) {
 		cpu[slot] = c
 	}
 
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	m := &VM{
+		log:                  logger.With("component", "vmm"),
 		fd:                   vm,
 		cpu:                  cpu,
 		mem:                  mem,
@@ -523,7 +538,6 @@ func New(cfg Config) (*VM, error) {
 }
 
 func (m *VM) Run(ctx context.Context) error {
-	vmLogf(m, "run", "enter")
 	m.snapshotMu.Lock()
 	m.pauseMu.Lock()
 	if m.running || m.runExited {
@@ -543,7 +557,6 @@ func (m *VM) Run(ctx context.Context) error {
 	}()
 	select {
 	case <-m.doneC:
-		vmLogf(m, "run", "already closed before start")
 		return ErrVMClosed
 
 	default:
@@ -559,11 +572,10 @@ func (m *VM) Run(ctx context.Context) error {
 	go func() {
 		select {
 		case <-m.doneC:
-			vmLogf(m, "run", "done channel closed; requesting immediate exit")
 			requestExit()
 
 		case <-ctx.Done():
-			vmLogf(m, "run", "context canceled; requesting immediate exit")
+			m.logger().Debug("Run context canceled; stopping vCPUs")
 			requestExit()
 		}
 	}()
@@ -672,6 +684,7 @@ func (m *VM) Run(ctx context.Context) error {
 				}
 
 			case kvm.ExitShutdown:
+				m.logger().Info("Guest requested shutdown", "vcpu", slot)
 				return nil
 
 			default:
@@ -691,7 +704,7 @@ func (m *VM) Run(ctx context.Context) error {
 
 	for {
 		res := <-errC
-		vmLogf(m, "run", "vcpu %d returned err=%v", res.slot, res.err)
+		m.logger().Debug("vCPU stopped", "vcpu", res.slot, "error", res.err)
 
 		if res.slot != 0 {
 			if res.err != nil && !errors.Is(res.err, context.Canceled) {
@@ -705,16 +718,13 @@ func (m *VM) Run(ctx context.Context) error {
 		requestExit()
 
 		if res.err != nil && !errors.Is(res.err, context.Canceled) {
-			vmLogf(m, "run", "bsp exit with error: %v", res.err)
 			return res.err
 		}
 
 		if ctx.Err() != nil {
-			vmLogf(m, "run", "exiting due to context cancel: %v", ctx.Err())
 			return ctx.Err()
 		}
 
-		vmLogf(m, "run", "clean exit")
 		return nil
 	}
 }
@@ -731,17 +741,14 @@ func (m *VM) Close() error {
 			<-m.wakeDone
 		}
 	}()
-	vmLogf(m, "close", "begin")
 	m.mu.Lock()
 	select {
 	case <-m.doneC:
 		m.mu.Unlock()
-		vmLogf(m, "close", "already closed")
 		return ErrVMClosed
 	default:
 		m.requestExitLocked()
 		close(m.doneC)
-		vmLogf(m, "close", "signaled immediate exit and closed done channel")
 	}
 	m.mu.Unlock()
 	m.pauseMu.Lock()
@@ -762,7 +769,6 @@ func (m *VM) Close() error {
 	)
 
 	if m.fd != nil {
-		vmLogf(m, "close", "closing vm fd early")
 		if err := m.fd.Close(); err != nil {
 			if !hasErr {
 				firstErr = fmt.Errorf("close vm fd: %w", err)
@@ -777,7 +783,6 @@ func (m *VM) Close() error {
 			continue
 		}
 		close(c.shutdown)
-		vmLogf(m, "close", "signaled shutdown for vcpu tid=%d", atomic.LoadInt32(&c.tid))
 		if tid := int(atomic.LoadInt32(&c.tid)); tid > 0 {
 			_ = tgkill(unix.Getpid(), tid, unix.SIGURG)
 		}
@@ -794,14 +799,13 @@ func (m *VM) Close() error {
 			select {
 			case <-c.doneC:
 				c.fd = nil
-				vmLogf(m, "close", "vcpu %d worker exited", i)
 				goto vcpuClosed
 			case <-time.After(100 * time.Millisecond):
 				if tid := int(atomic.LoadInt32(&c.tid)); tid > 0 {
 					_ = tgkill(unix.Getpid(), tid, unix.SIGURG)
 				}
 			case <-deadline:
-				vmLogf(m, "close", "timeout waiting for vcpu %d worker exit", i)
+				m.logger().Warn("Timed out waiting for vCPU worker to exit", "vcpu", i)
 				if !hasErr {
 					firstErr = fmt.Errorf("timeout waiting for vcpu %d shutdown", i)
 					hasErr = true
@@ -824,7 +828,6 @@ func (m *VM) Close() error {
 	}
 
 	if m.fd != nil {
-		vmLogf(m, "close", "closing vm fd")
 		if err := m.fd.Close(); err != nil {
 			if !hasErr {
 				firstErr = fmt.Errorf("close vm fd: %w", err)
@@ -835,7 +838,6 @@ func (m *VM) Close() error {
 	}
 
 	if m.mmio != nil {
-		vmLogf(m, "close", "closing mmio bus")
 		if err := m.mmio.Close(); err != nil {
 			if !hasErr {
 				firstErr = fmt.Errorf("close mmio: %w", err)
@@ -849,7 +851,6 @@ func (m *VM) Close() error {
 		}
 	}
 	m.irqf = nil
-	vmLogf(m, "close", "closed irqfds")
 
 	if m.serial != nil {
 		if err := m.serial.Close(); err != nil {
@@ -862,7 +863,6 @@ func (m *VM) Close() error {
 	}
 
 	if m.mem != nil {
-		vmLogf(m, "close", "unmapping guest memory")
 		if err := unix.Munmap(m.mem); err != nil {
 			if !hasErr {
 				firstErr = fmt.Errorf("unmap memory: %w", err)
@@ -873,10 +873,9 @@ func (m *VM) Close() error {
 	}
 
 	if firstErr != nil {
-		vmLogf(m, "close", "complete with error: %v", firstErr)
 		return firstErr
 	}
-	vmLogf(m, "close", "complete")
+	m.logger().Debug("VMM resources released")
 	return nil
 }
 

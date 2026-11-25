@@ -61,5 +61,6 @@ func (s *vmServer) Delete(uid string) error {
 		return fmt.Errorf("vm: delete %q storage: %w", uid, err)
 	}
 	delete(s.vms, uid)
+	vmLogger(uid).Info("VM deleted")
 	return nil
 }

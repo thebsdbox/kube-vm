@@ -1,13 +1,13 @@
 package virtio
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,8 +46,6 @@ type netHandler struct {
 	stopCh   chan struct{}
 	stopOnce sync.Once
 
-	txTraceLeft     int32
-	rxTraceLeft     int32
 	hdrLen          int32
 	networkActivity func() func()
 }
@@ -62,10 +60,9 @@ const (
 	netRxQ = 0
 	netTxQ = 1
 
-	virtioNetHdrLen     = 10
-	maxPacketLen        = 64 << 10
-	netDHCPDebugLogPath = "/tmp/kube-vm/dhcp.log"
-	netFMAC             = 1 << 5
+	virtioNetHdrLen = 10
+	maxPacketLen    = 64 << 10
+	netFMAC         = 1 << 5
 )
 
 // ParseMAC validates an optional Ethernet unicast address.
@@ -88,7 +85,7 @@ func (cfg NetDevice) NewHandler() (DeviceHandler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &netHandler{cfg: cfg, mac: mac, stopCh: make(chan struct{}), txTraceLeft: 200, rxTraceLeft: 200, hdrLen: virtioNetHdrLen}, nil
+	return &netHandler{cfg: cfg, mac: mac, stopCh: make(chan struct{}), hdrLen: virtioNetHdrLen}, nil
 }
 
 func (*netHandler) GetType() DeviceID {
@@ -109,27 +106,20 @@ func (*netHandler) Ready(negotiatedFeatures uint64) error {
 func (h *netHandler) QueueReady(num int, q *virtq.Queue, notify <-chan struct{}) error {
 	switch num {
 	case netRxQ:
-		netDHCPLogf("kube-vm: net: rx queue ready")
 		h.rxQ = q
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
-			netDHCPLogf("kube-vm: net: rx loop start")
 			if err := h.handleRx(); err != nil && !errors.Is(err, io.EOF) {
-				slog.Error("net rx", "error", err)
-				netDHCPLogf("kube-vm: net: rx loop error err=%v", err)
+				slog.Error("virtio-net receive loop stopped", "error", err)
 			}
-			netDHCPLogf("kube-vm: net: rx loop stop")
 		}()
 
 	case netTxQ:
-		netDHCPLogf("kube-vm: net: tx queue ready")
 		h.txQ = q
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
-			defer netDHCPLogf("kube-vm: net: tx loop stop")
-			netDHCPLogf("kube-vm: net: tx loop start")
 			for {
 				select {
 				case <-h.stopCh:
@@ -139,8 +129,7 @@ func (h *netHandler) QueueReady(num int, q *virtq.Queue, notify <-chan struct{})
 						return
 					}
 					if err := h.handleTx(q); err != nil {
-						slog.Error("net tx", "error", err)
-						netDHCPLogf("kube-vm: net: tx loop error err=%v", err)
+						slog.Error("virtio-net transmit failed", "error", err)
 					}
 				}
 			}
@@ -173,7 +162,7 @@ func (h *netHandler) Close() error {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		netDHCPLogf("kube-vm: net: close timeout waiting for goroutines")
+		slog.Warn("virtio-net close timed out waiting for queue workers")
 	}
 	return err
 }
@@ -224,13 +213,7 @@ func (h *netHandler) receivePacket(buf []byte) error {
 		return c.Release(0)
 	}
 
-	if msg, ok := dhcpFrameSummary(buf); ok {
-		slog.Info("net dhcp rx", "summary", msg)
-		netDHCPLogf("kube-vm: net dhcp rx: %s", msg)
-	}
-	if h.takeRxTrace() {
-		netDHCPLogf("kube-vm: net rx frame: %s", frameSummary(buf))
-	}
+	logDHCPFrame("rx", buf)
 
 	written, err := writeRxPacket(c, buf, hdrLen)
 	if err != nil {
@@ -343,13 +326,7 @@ func (h *netHandler) drainTx(q *virtq.Queue) error {
 		}
 
 		if len(frame) > 0 {
-			if msg, ok := dhcpFrameSummary(frame); ok {
-				slog.Info("net dhcp tx", "summary", msg)
-				netDHCPLogf("kube-vm: net dhcp tx: %s", msg)
-			}
-			if h.takeTxTrace() {
-				netDHCPLogf("kube-vm: net tx frame: %s", frameSummary(frame))
-			}
+			logDHCPFrame("tx", frame)
 			if _, err := h.cfg.Backend.Write(frame); err != nil {
 				return err
 			}
@@ -446,6 +423,17 @@ func ethernetScoreAt(buf []byte, off int) int {
 	return score
 }
 
+// logDHCPFrame records guest DHCP traffic at debug level. The frame is only
+// parsed when debug logging is enabled to keep the packet path cheap.
+func logDHCPFrame(direction string, frame []byte) {
+	if !slog.Default().Enabled(context.Background(), slog.LevelDebug) {
+		return
+	}
+	if msg, ok := dhcpFrameSummary(frame); ok {
+		slog.Debug("virtio-net DHCP frame", "direction", direction, "summary", msg)
+	}
+}
+
 func dhcpFrameSummary(frame []byte) (string, bool) {
 	// Ethernet II + IPv4 + UDP minimum header length.
 	if len(frame) < 14+20+8 {
@@ -523,90 +511,4 @@ func parseDHCPMessageType(payload []byte) (string, bool) {
 		i += l
 	}
 	return "", false
-}
-
-func (h *netHandler) takeTxTrace() bool {
-	for {
-		v := atomic.LoadInt32(&h.txTraceLeft)
-		if v <= 0 {
-			return false
-		}
-		if atomic.CompareAndSwapInt32(&h.txTraceLeft, v, v-1) {
-			return true
-		}
-	}
-}
-
-func (h *netHandler) takeRxTrace() bool {
-	for {
-		v := atomic.LoadInt32(&h.rxTraceLeft)
-		if v <= 0 {
-			return false
-		}
-		if atomic.CompareAndSwapInt32(&h.rxTraceLeft, v, v-1) {
-			return true
-		}
-	}
-}
-
-func frameSummary(frame []byte) string {
-	if len(frame) < 14 {
-		return fmt.Sprintf("short-eth len=%d", len(frame))
-	}
-	dst := macString(frame[0:6])
-	src := macString(frame[6:12])
-	ethType := binary.BigEndian.Uint16(frame[12:14])
-	off := 14
-	if ethType == 0x8100 && len(frame) >= 18 {
-		ethType = binary.BigEndian.Uint16(frame[16:18])
-		off = 18
-	}
-	switch ethType {
-	case 0x0806:
-		return fmt.Sprintf("src=%s dst=%s eth=arp len=%d", src, dst, len(frame))
-	case 0x0800:
-		if len(frame) < off+20 {
-			return fmt.Sprintf("src=%s dst=%s eth=ipv4 short-ip len=%d", src, dst, len(frame))
-		}
-		ihl := int(frame[off]&0x0f) * 4
-		if ihl < 20 || len(frame) < off+ihl {
-			return fmt.Sprintf("src=%s dst=%s eth=ipv4 bad-ihl=%d len=%d", src, dst, ihl, len(frame))
-		}
-		proto := frame[off+9]
-		srcIP := frame[off+12 : off+16]
-		dstIP := frame[off+16 : off+20]
-		if proto == 17 && len(frame) >= off+ihl+8 {
-			udp := off + ihl
-			sport := binary.BigEndian.Uint16(frame[udp : udp+2])
-			dport := binary.BigEndian.Uint16(frame[udp+2 : udp+4])
-			return fmt.Sprintf("src=%s dst=%s eth=ipv4 udp %d.%d.%d.%d:%d -> %d.%d.%d.%d:%d len=%d", src, dst, srcIP[0], srcIP[1], srcIP[2], srcIP[3], sport, dstIP[0], dstIP[1], dstIP[2], dstIP[3], dport, len(frame))
-		}
-		return fmt.Sprintf("src=%s dst=%s eth=ipv4 proto=%d %d.%d.%d.%d -> %d.%d.%d.%d len=%d", src, dst, proto, srcIP[0], srcIP[1], srcIP[2], srcIP[3], dstIP[0], dstIP[1], dstIP[2], dstIP[3], len(frame))
-	case 0x86dd:
-		return fmt.Sprintf("src=%s dst=%s eth=ipv6 len=%d", src, dst, len(frame))
-	default:
-		return fmt.Sprintf("src=%s dst=%s eth=0x%04x len=%d", src, dst, ethType, len(frame))
-	}
-}
-
-func macString(b []byte) string {
-	if len(b) < 6 {
-		return "00:00:00:00:00:00"
-	}
-	return fmt.Sprintf("%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5])
-}
-
-func netDHCPLogf(format string, args ...any) {
-	// Only log if KUBEVM_DEBUG_DHCP is set
-	if os.Getenv("KUBEVM_DEBUG_DHCP") == "" {
-		return
-	}
-	msg := fmt.Sprintf(format, args...)
-	line := fmt.Sprintf("%s %s\n", time.Now().Format(time.RFC3339), msg)
-	f, err := os.OpenFile(netDHCPDebugLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	_, _ = f.WriteString(line)
-	_ = f.Close()
 }

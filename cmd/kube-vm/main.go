@@ -14,6 +14,7 @@ import (
 	"kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	kubevm "kube-vm/kubevm"
+	"kube-vm/pkg/logging"
 	"kube-vm/switchclient"
 	"kube-vm/vmconfig"
 
@@ -28,7 +29,6 @@ func main() {
 		}
 		return
 	}
-	fmt.Println("kube-vm is starting")
 	opts := kubevm.DefaultOptions()
 	var blkdev flagStrings
 	var cowblk flagStrings
@@ -36,6 +36,9 @@ func main() {
 	vsockPort := uint(opts.VSOCKPort)
 	var configPath string
 	flag.StringVar(&configPath, "config", sharedconfig.DefaultPath, "protected shared JSON configuration")
+	logLevel, logFormat := "info", logging.FormatJSON
+	flag.StringVar(&logLevel, "log-level", logLevel, "minimum log severity: "+logging.Levels)
+	flag.StringVar(&logFormat, "log-format", logFormat, "log output format: json or text")
 
 	flag.IntVar(&opts.MemSize, "mem", opts.MemSize, "set the VM's memory size in MiB")
 	registerMemoryFlags(flag.CommandLine, &opts)
@@ -79,49 +82,59 @@ func main() {
 		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
 		os.Exit(2)
 	}
-	if err := validateMemoryFlags(flag.CommandLine, opts); err != nil {
+	if _, err := logging.Setup(os.Stderr, logLevel, logFormat); err != nil {
 		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
+		os.Exit(2)
+	}
+	if err := validateMemoryFlags(flag.CommandLine, opts); err != nil {
+		slog.Error("Invalid configuration", "error", err)
 		os.Exit(2)
 	}
 	opts.VSOCKPort = uint32(vsockPort)
 	opts.VSOCKForwards = []string(vsockForwards)
 	if err := configureOptions(flag.CommandLine, configPath, &opts); err != nil {
-		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
+		slog.Error("Invalid configuration", "error", err)
 		os.Exit(2)
 	}
 	if opts.NoEncryption && (opts.SnapshotPath == "" || opts.ServerMode) {
-		fmt.Fprintln(os.Stderr, "kube-vm: --no-encryption requires standalone --snapshot restore")
+		slog.Error("Invalid configuration: --no-encryption requires standalone --snapshot restore")
 		os.Exit(2)
 	}
 	if len(opts.VSOCKForwards) > 0 && opts.ServerMode {
-		fmt.Fprintln(os.Stderr, "kube-vm: --vsock-connect requires --server=false")
+		slog.Error("Invalid configuration: --vsock-connect requires --server=false")
 		os.Exit(2)
 	}
 	if err := vmconfig.ValidateIOUringOptions(opts.IOUring, opts.IOUringQueueDepth); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		slog.Error("Invalid configuration", "error", err)
 		os.Exit(2)
 	}
 	blockSpecs, err := vmconfig.MergeBlockSpecs([]string(blkdev), []string(cowblk))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
+		slog.Error("Invalid configuration", "error", err)
 		os.Exit(2)
 	}
 	opts.BlockSpecs = append(opts.BlockSpecs[:0], blockSpecs...)
 
 	if err := os.MkdirAll(filepath.Dir(opts.SocketPath), 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "kube-vm: failed to create runtime dir: %v\n", err)
+		slog.Error("Failed to create runtime directory", "path", filepath.Dir(opts.SocketPath), "error", err)
 		os.Exit(2)
 	}
 
-	setupLogging(filepath.Dir(opts.SocketPath))
+	logFile := setupLogging(filepath.Dir(opts.SocketPath), logLevel, logFormat)
+	mode := "standalone"
+	if opts.ServerMode {
+		mode = "server"
+	}
+	slog.Info("kube-vm starting", "mode", mode, "log_level", logLevel, "log_file", logFile)
 
 	ctx, stop := signal.NotifyContext(context.Background(), unix.SIGINT, unix.SIGTERM)
 	defer stop()
 
 	if err := kubevm.Run(ctx, opts); err != nil {
-		fmt.Fprintf(os.Stderr, "kube-vm: %v\n", err)
+		slog.Error("kube-vm exited with error", "error", err)
 		os.Exit(1)
 	}
+	slog.Info("kube-vm exited")
 }
 
 func registerBlockIOFlags(flags *flag.FlagSet, opts *kubevm.Options) {
@@ -218,15 +231,20 @@ func standaloneArgs(args []string) []string {
 	}
 }
 
-func setupLogging(runtimeDir string) {
+// setupLogging mirrors logs to stderr and kube-vm.log in the runtime directory.
+// Level and format were validated by the caller; it returns the log file path,
+// or "" when only stderr is available.
+func setupLogging(runtimeDir, level, format string) string {
 	logFile := filepath.Join(runtimeDir, "kube-vm.log")
 	f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		slog.Error("failed to open log file", "path", logFile, "err", err)
-		return
+		slog.Warn("Log file unavailable; logging to stderr only", "path", logFile, "error", err)
+		return ""
 	}
-
-	multiWriter := io.MultiWriter(os.Stderr, f)
-	handler := slog.NewJSONHandler(multiWriter, &slog.HandlerOptions{Level: slog.LevelInfo})
-	slog.SetDefault(slog.New(handler))
+	if _, err := logging.Setup(io.MultiWriter(os.Stderr, f), level, format); err != nil {
+		_ = f.Close()
+		slog.Warn("Log file setup failed; logging to stderr only", "path", logFile, "error", err)
+		return ""
+	}
+	return logFile
 }
