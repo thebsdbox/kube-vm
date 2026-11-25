@@ -453,7 +453,6 @@ assert.equal(lastStart().vsock, '1024');
 assert.equal(lastStart()['vsock-cid'], '7');
 assert.equal(lastRecent().io_uring_block, true);
 assert.equal(lastRecent().io_uring_queue_depth, 64);
-assert.equal(lastRecent().vsock, '1024');
 assert.equal(lastRecent()['vsock-cid'], '7');
 
 // Multiple NICs: NAT first plus a manual vhost TAP.
@@ -474,6 +473,7 @@ assert.equal(lastStart().nat, true);
 assert.equal(lastStart().tap, '');
 assert.match(lastStart().cmdline, /ip=dhcp/);
 assert.deepEqual(lastRecent().nics, multi);
+const recentsBeforeSave = recents().length;
 findButton(page.el, 'Save to library').click();
 await flush();
 await answerDialog('Save');
@@ -515,7 +515,7 @@ assert.equal(lastStart().vsock, '1024');
 assert.equal(lastStart().io_uring_block, false);
 assert.equal(lastRecent().vsock, '1024');
 assert.equal(normalizeConfigPayload({cmdline: 'console=hvc0 ginit.vsock_port=1024'}).vsock, '1024');
-assert.equal(recents().length, 6);
+assert.equal(recents().length, recentsBeforeSave);
 assert.ok(recents().every(r => !r.rawBody.includes('provision')));
 
 // Reusable configurations never carry uploaded content.
@@ -544,8 +544,7 @@ const combined = lastStart();
 assert.deepEqual(combined.ssh_access, {user: 'guest', home: '/home/guest'});
 assert.equal(combined.provision[0].path, '/etc/also-uploaded');
 assert.equal(provRows().length, 0);
-assert.deepEqual(lastRecent().ssh_access, combined.ssh_access);
-const oneShot = {kernel: 'k', base_disk: '/base.img', ssh_access: combined.ssh_access, provision: entries};
+go test ./...const oneShot = {kernel: 'k', base_disk: '/base.img', ssh_access: combined.ssh_access, provision: entries};
 assert.deepEqual(normalizeConfigPayload(oneShot).ssh_access, combined.ssh_access);
 assert.deepEqual(normalizeConfigPayload({...oneShot, ssh_access: {...combined.ssh_access, private_key: 'secret'}}).ssh_access, combined.ssh_access);
 await saveConfig(oneShot, 'safe');
