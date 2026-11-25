@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -94,7 +96,7 @@ func TestConsoleSessionKeepsPreviousClientsOnNewAttach(t *testing.T) {
 
 	session := NewConsoleSession()
 
-	serverConn1, clientConn1 := net.Pipe()
+	serverConn1, clientConn1 := unixConnPair(t)
 	defer clientConn1.Close()
 	session.SetConn(serverConn1)
 
@@ -103,7 +105,7 @@ func TestConsoleSessionKeepsPreviousClientsOnNewAttach(t *testing.T) {
 	}
 	readConsoleExact(t, clientConn1, "first\n")
 
-	serverConn2, clientConn2 := net.Pipe()
+	serverConn2, clientConn2 := unixConnPair(t)
 	defer clientConn2.Close()
 	session.SetConn(serverConn2)
 
@@ -112,6 +114,28 @@ func TestConsoleSessionKeepsPreviousClientsOnNewAttach(t *testing.T) {
 	}
 	readConsoleExact(t, clientConn1, "second\n")
 	readConsoleExact(t, clientConn2, "first\nsecond\n")
+}
+
+// unixConnPair returns connected Unix sockets. Unlike net.Pipe they are
+// kernel-buffered like real console clients, so writes to a client that is
+// not reading yet do not block.
+func unixConnPair(t *testing.T) (net.Conn, net.Conn) {
+	t.Helper()
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatalf("socketpair: %v", err)
+	}
+	conns := make([]net.Conn, 2)
+	for i, fd := range fds {
+		f := os.NewFile(uintptr(fd), "console-pair")
+		conn, err := net.FileConn(f)
+		_ = f.Close()
+		if err != nil {
+			t.Fatalf("file conn: %v", err)
+		}
+		conns[i] = conn
+	}
+	return conns[0], conns[1]
 }
 
 func mustDialConsole(t *testing.T, socketPath string) net.Conn {

@@ -15,7 +15,7 @@ import (
 func TestGetMSRIndexList(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -33,7 +33,7 @@ func TestGetMSRIndexList(t *testing.T) {
 func TestGetMSRFeatureIndexList(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -60,7 +60,7 @@ func TestGetMSRFeatureIndexList(t *testing.T) {
 func TestRegs(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -105,7 +105,7 @@ func TestRegs(t *testing.T) {
 func TestSregs(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -150,7 +150,7 @@ func TestSregs(t *testing.T) {
 func TestMSRs(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -200,7 +200,7 @@ func TestMSRs(t *testing.T) {
 func TestSystemMSRs(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -232,7 +232,7 @@ func TestSystemMSRs(t *testing.T) {
 func TestFPU(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -277,7 +277,7 @@ func TestFPU(t *testing.T) {
 func TestClock(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -326,7 +326,7 @@ func TestClock(t *testing.T) {
 func TestSetTSSAddr(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -355,7 +355,7 @@ func TestSetTSSAddr(t *testing.T) {
 func TestSetIdentityMapAddr(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -384,7 +384,7 @@ func TestSetIdentityMapAddr(t *testing.T) {
 func TestCreatePIT2(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -421,7 +421,7 @@ func TestCreatePIT2(t *testing.T) {
 func TestCPUID(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -472,7 +472,7 @@ func TestDeviceClosed_amd64(t *testing.T) {
 
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	if err := sys.Close(); err != nil {
@@ -489,7 +489,7 @@ func TestDeviceClosed_amd64(t *testing.T) {
 func TestVMClosed_amd64(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -522,7 +522,7 @@ func TestVMClosed_amd64(t *testing.T) {
 func TestVCPUClosed_amd64(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()

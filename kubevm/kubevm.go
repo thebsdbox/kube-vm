@@ -117,11 +117,6 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.NoEncryption && (opts.SnapshotPath == "" || opts.ServerMode) {
 		return errors.New("no_encryption requires standalone snapshot restore")
 	}
-	if opts.MemoryKeyDir != "" {
-		if err := memorycrypt.Default.Configure(opts.MemoryKeyDir); err != nil {
-			return fmt.Errorf("memory encryption: %w", err)
-		}
-	}
 	memoryPayload := map[string]any{"mem": opts.MemSize, "memory_balancing": opts.MemoryBalancing}
 	if opts.MemoryMinMiB != 0 {
 		memoryPayload["memory_min"] = opts.MemoryMinMiB
@@ -163,6 +158,14 @@ func Run(ctx context.Context, opts Options) error {
 		}
 		if opts.TapName == "" && !opts.NATMode {
 			return errors.New("-mac requires -tap or -nat")
+		}
+	}
+
+	// The key manager is process-global and can be configured only once, so
+	// configure it after validation to keep rejected launches side-effect free.
+	if opts.MemoryKeyDir != "" {
+		if err := memorycrypt.Default.Configure(opts.MemoryKeyDir); err != nil {
+			return fmt.Errorf("memory encryption: %w", err)
 		}
 	}
 
@@ -1730,11 +1733,9 @@ func normalizeBaseDiskPayload(uid string, payload map[string]any) error {
 		if candidate == "" {
 			continue
 		}
-		baseCandidate, readOnly := strings.CutSuffix(candidate, ":ro")
-		if readOnly {
-			filtered = append(filtered, block)
-			continue
-		}
+		// Catalog base disks are shared and immutable, so even a read-only
+		// reference gets a per-VM overlay; other ":ro" blocks pass through.
+		baseCandidate, _ := strings.CutSuffix(candidate, ":ro")
 		if resolved, err := vmconfig.ResolveBaseDisk(baseCandidate); err == nil && resolved != "" {
 			spec, err := vmconfig.EncodeBaseDiskCOWSpec(resolved, uid)
 			if err != nil {

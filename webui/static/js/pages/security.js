@@ -1,5 +1,5 @@
 // Memory encryption keys: daemon-wide protection for RAM spills and checkpoints.
-import {api} from '../api.js';
+import {api, getToken} from '../api.js';
 import {h, icon, button, toast, confirmDialog, emptyState, errorText} from '../util.js';
 import {card} from './common.js';
 
@@ -59,7 +59,7 @@ export default function security(ctx) {
     refreshBtn.disabled = !c.refresh;
     generateBtn.disabled = !c.generate;
     importBtn.disabled = !c.import;
-    summaryText.textContent = memoryKeySummary(state);
+    summaryText.textContent = getToken() ? memoryKeySummary(state) : 'Memory-key management requires a web token. Sign in with the daemon web token, then refresh.';
     summarySub.textContent = state && state.configured ? (state.keys || []).length + ' retained key' + ((state.keys || []).length === 1 ? '' : 's') + (secure ? '' : ' · imports require HTTPS') : '';
     summaryIcon.className = 'sec-icon ' + (state && state.enabled ? 'sec-ok' : state && state.configured ? 'sec-warn' : 'sec-off');
     const keys = (state && state.keys) || [];
@@ -80,6 +80,12 @@ export default function security(ctx) {
 
   async function run(operation, id) {
     if (busy) return;
+    // The daemon always requires a token here; never send key requests without one.
+    if (!getToken()) {
+      state = null;
+      render();
+      return;
+    }
     let bytes = null;
     let payload = null;
     busy = true;

@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -138,64 +137,53 @@ func TestGuestPortSessionExpires(t *testing.T) {
 }
 
 func TestGuestPortFrontend(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	start := strings.Index(frontendHTML, "let portSession =")
-	end := strings.Index(frontendHTML, "function fmtUptime(")
-	if start < 0 || end <= start {
-		t.Fatal("port controls missing from frontend")
-	}
-	for _, marker := range []string{`id="port-panel"`, `id="port-frame"`, `sandbox="allow-scripts allow-forms"`, `'Web port'`} {
-		if !strings.Contains(frontendHTML, marker) {
-			t.Fatalf("missing port viewer markup: %s", marker)
-		}
-	}
-	parts := strings.SplitN(frontendHTML, "<script>", 2)
-	if len(parts) != 2 {
-		t.Fatal("dashboard script missing")
-	}
-	dashboard := strings.SplitN(parts[1], "</script>", 2)[0]
-	check := exec.Command(node, "--check")
-	check.Stdin = strings.NewReader(strings.ReplaceAll(strings.ReplaceAll(dashboard, "__BUILDER_ENABLED__", "false"), "__SWITCH_ENABLED__", "false"))
-	if output, err := check.CombinedOutput(); err != nil {
-		t.Fatalf("dashboard JavaScript syntax: %v\n%s", err, output)
-	}
-	script := `
-	const assert = require('node:assert/strict');
-	const elements = new Map();
-	const document = {getElementById(id) {
-		if (!elements.has(id)) elements.set(id, {value: '', hidden: true, events: {},
-			addEventListener(name, fn) { this.events[name] = fn; },
-			removeAttribute(name) { if (name === 'src') this.src = ''; }});
-		return elements.get(id);
-	}};
-	const calls = [];
-	async function api(path, options) {
-		calls.push({path, options});
-		return {url: '/vm-port/opaque-session/'};
-	}
-	function revealPanel() {}
-	` + frontendHTML[start:end] + `
-	(async () => {
-		document.getElementById('port-uid').value = 'vm-a';
-		document.getElementById('port-number').value = '8080';
-		await openPort();
-		assert.equal(calls.at(-1).path, '/api/v1/vms/port?uid=vm-a&port=8080');
-		assert.equal(document.getElementById('port-frame').src, '/vm-port/opaque-session/');
-		assert.equal(document.getElementById('port-frame').hidden, false);
-		await closePort();
-		assert.equal(calls.at(-1).path, '/api/v1/vms/port?id=opaque-session');
-		assert.equal(calls.at(-1).options.method, 'DELETE');
-		assert.equal(document.getElementById('port-frame').hidden, true);
-		document.getElementById('port-number').value = '65536';
-		await assert.rejects(openPort(), /TCP port/);
-	})().catch(err => { console.error(err); process.exit(1); });
-	`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("guest port frontend: %v\n%s", err, output)
-	}
+	runNodeModule(t, `
+import {mockFetch, requests, flush, setValue, findButton, toasts, mount} from '@shim';
+import * as store from '@js/store.js';
+import {portPanel} from '@js/pages/ports.js';
+store.state.vms = [{uid: 'vm-a', state: 'running', network_interfaces: [{nat: true, nat_guest_ip: '10.0.0.2'}]}];
+mockFetch(req => {
+  if (req.path === '/api/v1/vms/port' && req.method === 'POST') return {ok: true, url: '/vm-port/opaque-session/'};
+  if (req.path === '/api/v1/vms/port' && req.method === 'DELETE') return {ok: true};
+  return {status: 404, body: {ok: false, error: 'unexpected'}};
+});
+const panel = portPanel('vm-a');
+mount(panel.el);
+const input = panel.el.querySelector('input[type="number"]');
+assert.ok(input);
+assert.equal(panel.el.querySelector('iframe'), null);
+setValue(input, '8080');
+findButton(panel.el, 'Open port').click();
+await flush();
+const open = requests.at(-1);
+assert.equal(open.method, 'POST');
+assert.equal(open.path, '/api/v1/vms/port');
+assert.deepEqual(open.query, {uid: 'vm-a', port: '8080'});
+const frame = panel.el.querySelector('iframe');
+assert.ok(frame, 'preview frame shown after opening');
+assert.equal(frame.src, '/vm-port/opaque-session/');
+assert.equal(frame.getAttribute('sandbox'), 'allow-scripts allow-forms');
+const close = findButton(panel.el, 'Close');
+assert.equal(close.hidden, false);
+close.click();
+await flush();
+const del = requests.at(-1);
+assert.equal(del.method, 'DELETE');
+assert.equal(del.path, '/api/v1/vms/port');
+assert.deepEqual(del.query, {id: 'opaque-session'});
+assert.equal(panel.el.querySelector('iframe'), null, 'preview frame removed after closing');
+assert.equal(close.hidden, true);
+const before = requests.length;
+for (const bad of ['65536', '0', '80.5', 'abc']) {
+  setValue(input, bad);
+  findButton(panel.el, 'Open port').click();
+  await flush();
+}
+assert.equal(requests.length, before, 'invalid ports are never sent');
+assert.match(toasts().at(-1), /port between 1 and 65535/);
+assert.equal(panel.el.querySelector('iframe'), null);
+store.state.vms = [{uid: 'vm-b', state: 'stopped', network_interfaces: [{nat: true, nat_guest_ip: '10.0.0.3'}]}];
+const stopped = portPanel('vm-b');
+assert.equal(findButton(stopped.el, 'Open port').disabled, true, 'only running NAT guests can expose ports');
+`)
 }

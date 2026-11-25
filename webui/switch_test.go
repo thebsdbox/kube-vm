@@ -125,16 +125,23 @@ func TestSwitchSelectionRequiresConfiguredWebToken(t *testing.T) {
 			h := newHandler(svc, tc.token, newConsoleManager())
 			page := httptest.NewRecorder()
 			h.ServeHTTP(page, httptest.NewRequest("GET", "/", nil))
-			want := "const switchEnabled = true;"
+			want := `data-switch="true"`
 			if tc.token == "" || !tc.enabled {
-				want = "const switchEnabled = false;"
+				want = `data-switch="false"`
 			}
 			if !strings.Contains(page.Body.String(), want) {
 				t.Fatalf("switch UI state missing: %s", want)
 			}
-			for _, text := range []string{"Add to kube-vm-switch before boot", "switch-availability", "kube_vm.switch_socket"} {
-				if !strings.Contains(page.Body.String(), text) {
-					t.Fatalf("launch form missing switch guidance %q", text)
+			for asset, texts := range map[string][]string{
+				"js/pages/create.js":  {"kube-vm-switch", "Register on the layer-2 switch at launch", "Switch not configured"},
+				"js/pages/network.js": {"kube_vm.switch_socket"},
+			} {
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, httptest.NewRequest("GET", "/assets/"+asset, nil))
+				for _, text := range texts {
+					if !strings.Contains(w.Body.String(), text) {
+						t.Fatalf("%s missing switch guidance %q", asset, text)
+					}
 				}
 			}
 			r := httptest.NewRequest("POST", "/api/v1/vms/start", bytes.NewBufferString(payload))

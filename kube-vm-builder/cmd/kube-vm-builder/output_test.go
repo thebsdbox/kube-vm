@@ -11,11 +11,7 @@ import (
 )
 
 func TestServeImageDirectoryPrecedence(t *testing.T) {
-	base, err := filepath.Abs("../../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.MkdirTemp(base, ".output-config-")
+	dir, err := os.MkdirTemp(secureTestBase(t, "../../.."), ".output-config-")
 	if err != nil {
 		t.Fatal(err)
 	}

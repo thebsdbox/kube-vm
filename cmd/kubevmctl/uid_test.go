@@ -54,6 +54,9 @@ func TestStopAcceptsMultipleUIDs(t *testing.T) {
 	t.Cleanup(func() { controlDial = oldDial })
 	calls := make([]string, 0, 2)
 	controlDial = func(_ string, action string, payload map[string]any) (control.Response, error) {
+		if action == "list" {
+			return control.Response{OK: true, VMs: []control.VMSummary{{UID: "vm-a"}, {UID: "vm-b"}}}, nil
+		}
 		if action != "shutdown" {
 			t.Fatalf("action = %q, want shutdown", action)
 		}

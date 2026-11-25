@@ -248,7 +248,14 @@ func TestServeConsoleStopsOnContextCancel(t *testing.T) {
 		errC <- control.ServeConsole(ctx, socketPath, session)
 	}()
 
-	conn, err := net.DialTimeout("unix", socketPath, 2*time.Second)
+	// ServeConsole creates the socket asynchronously; retry until it listens.
+	var conn net.Conn
+	var err error
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if conn, err = net.Dial("unix", socketPath); err == nil || time.Now().After(deadline) {
+			break
+		}
+	}
 	if err != nil {
 		t.Fatalf("dial console socket: %v", err)
 	}

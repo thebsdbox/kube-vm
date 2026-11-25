@@ -1,155 +1,169 @@
 package webui
 
-import (
-	"os/exec"
-	"strings"
-	"testing"
-)
+import "testing"
 
 func TestMemoryKeysFrontend(t *testing.T) {
-	start := strings.Index(frontendHTML, "let memoryKeysBusy =")
-	end := strings.Index(frontendHTML, "let portSession =")
-	if start < 0 || end <= start {
-		t.Fatal("memory key management implementation missing")
-	}
-	markup := strings.Split(frontendHTML, "<script>")[0]
-	manage := strings.Index(markup, `<nav aria-label="Manage">`)
-	if manage < 0 || !strings.Contains(markup[manage:], `data-reveal="memory-keys-panel"`) {
-		t.Fatal("memory encryption must be reachable under Manage")
-	}
-	for _, text := range []string{
-		`id="memory-keys-file"`, `type="file"`,
-		`id="memory-keys-status" role="status" aria-live="polite"`,
-		"sibling guest disk images are NOT encrypted", "Back up the entire key directory offline",
-	} {
-		if !strings.Contains(markup, text) {
-			t.Errorf("missing memory encryption markup %q", text)
-		}
-	}
-	implementation := frontendHTML[start:end]
-	for _, forbidden := range []string{"localStorage", "console.log", "innerHTML", "setInterval"} {
-		if strings.Contains(implementation, forbidden) {
-			t.Errorf("memory keys implementation must not use %s", forbidden)
-		}
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	script := `
-const assert = require('node:assert/strict');
-class Element {
-	constructor() { this.children = []; this.events = {}; this.value = ''; this.files = []; this.open = false; }
-	set textContent(value) { this.text = value; this.children = []; }
-	get textContent() { return this.text || ''; }
-	appendChild(child) { this.children.push(child); }
-	addEventListener(name, fn) { this.events[name] = fn; }
-}
-const elements = new Map();
-for (const suffix of ['panel', 'summary', 'status', 'refresh', 'generate', 'file', 'import', 'select', 'activate']) {
-	elements.set('memory-keys-' + suffix, new Element());
-}
-const document = {getElementById: id => elements.get(id) || null, createElement: () => new Element()};
-const window = {location: {protocol: 'https:'}};
-const el = suffix => document.getElementById('memory-keys-' + suffix);
-let auth = 'token', failure = false, release = null;
-const token = () => auth;
-const requests = [];
+	runNodeModule(t, `
+import {doc, win, mockFetch, requests, flush, sleep, setURL, findButton, toasts, openDialogs, answerDialog, pageContext, mount, Event} from '@shim';
+import security from '@js/pages/security.js';
+const unsafe = '<img src=x onerror=alert(1)>';
+localStorage.setItem('kubevm_web_token', 'token');
 let state = {configured: true, enabled: false, active: '', keys: []};
-async function api(url, opts) {
-	assert.equal(url, '/api/v1/memory-keys');
-	requests.push(opts);
-	if (release) await new Promise(resolve => { release = resolve; });
-	if (failure) throw new Error('server error might echo secret key');
-	if (opts) {
-		assert.equal(opts.method, 'POST');
-		assert.equal(opts.headers['Content-Type'], 'application/json');
-		const payload = JSON.parse(opts.body);
-		if (payload.operation === 'activate') state.active = payload.id;
-	}
-	return {ok: true, memory_keys: state};
+let failure = false, gate = null;
+mockFetch(async req => {
+  assert.equal(req.path, '/api/v1/memory-keys');
+  if (gate) await gate;
+  if (failure) return {status: 500, body: {ok: false, error: 'server error might echo secret key'}};
+  assert.equal(req.headers.Authorization, 'Bearer token');
+  if (req.method !== 'GET') {
+    assert.equal(req.method, 'POST');
+    assert.equal(req.headers['Content-Type'], 'application/json');
+    if (req.body.operation === 'activate') state.active = req.body.id;
+  }
+  return {ok: true, memory_keys: state};
+});
+const posts = () => requests.filter(r => r.method === 'POST');
+
+setURL('https://kube-vm.test/');
+const ctx = pageContext();
+const page = security(ctx);
+mount(page.el);
+await flush();
+const refresh = ctx.actions[0];
+const generate = findButton(page.el, 'Generate key');
+const importBtn = findButton(page.el, 'Import key');
+const file = page.el.querySelector('input[type="file"]');
+const status = page.el.querySelector('[role="status"]');
+assert.ok(file && status && refresh);
+assert.equal(status.getAttribute('aria-live'), 'polite');
+assert.match(page.el.textContent, /sibling guest disk images are NOT encrypted/);
+assert.match(page.el.textContent, /Back up the entire key directory offline/);
+assert.equal(requests.length, 1);
+assert.match(status.textContent, /fail closed/);
+assert.equal(generate.disabled, false);
+assert.equal(importBtn.disabled, false);
+assert.equal(findButton(page.el, 'Activate'), null);
+await sleep(30);
+assert.equal(requests.length, 1, 'no polling');
+
+state = {configured: false, enabled: false, active: '', keys: []};
+refresh.click();
+await flush();
+assert.match(status.textContent, /--memory-key-dir/);
+assert.equal(generate.disabled, true);
+assert.equal(importBtn.disabled, true);
+
+state = {configured: true, enabled: true, active: 'first', keys: [{id: 'first'}, {id: unsafe}]};
+refresh.click();
+await flush();
+assert.match(status.textContent, /Encryption active/);
+assert.ok(page.el.textContent.includes(unsafe));
+assert.equal(page.el.querySelectorAll('img').length, 0);
+assert.ok(!page.el.querySelectorAll('*').some(n => n._html && n._html.includes('onerror')), 'key ids are rendered as text');
+const activates = page.el.querySelectorAll('button').filter(b => b.textContent.trim() === 'Activate');
+assert.equal(activates.length, 1, 'the active key cannot be re-activated');
+activates[0].click();
+await answerDialog(false);
+assert.equal(posts().length, 0, 'cancelled activation sends nothing');
+activates[0].click();
+await flush(2);
+assert.ok(openDialogs().length);
+await answerDialog(true);
+assert.deepEqual(posts().at(-1).body, {operation: 'activate', id: unsafe});
+assert.equal(state.active, unsafe);
+
+generate.click();
+await answerDialog(false);
+assert.equal(posts().length, 1);
+generate.click();
+await answerDialog(true);
+assert.deepEqual(posts().at(-1).body, {operation: 'generate'});
+
+const chooseFile = f => {
+  file.files = [f];
+  file.value = 'private.raw';
+  file.dispatchEvent(new Event('change'));
+};
+for (const size of [0, 31, 33, 1000000]) {
+  const count = requests.length;
+  chooseFile({size, arrayBuffer() { throw new Error('must not read oversized files'); }});
+  await flush();
+  assert.equal(requests.length, count);
+  assert.match(toasts().at(-1), /exactly 32/);
+  assert.equal(file.value, '');
 }
-` + implementation + `
-(async () => {
-	assert.ok(el('panel').events.toggle);
-	el('panel').open = true;
-	await el('panel').events.toggle();
-	// The event starts an asynchronous refresh, but never polling.
-	await Promise.resolve();
-	assert.match(el('summary').textContent, /fail closed/);
-	assert.equal(el('generate').disabled, false);
-	assert.equal(el('activate').disabled, true);
-	state = {configured: false, enabled: false, active: '', keys: []};
-	await manageMemoryKeys();
-	assert.match(el('summary').textContent, /--memory-key-dir/);
-	assert.equal(el('generate').disabled, true);
-	state = {configured: true, enabled: true, active: 'first', keys: [{id: 'first'}, {id: '<img src=x onerror=alert(1)>'}]};
-	await manageMemoryKeys();
-	assert.match(el('summary').textContent, /Encryption active/);
-	assert.equal(el('select').children[1].textContent, state.keys[1].id);
-	assert.equal(el('activate').disabled, true);
-	el('select').value = state.keys[1].id;
-	el('select').events.change();
-	assert.equal(el('activate').disabled, false);
-	await manageMemoryKeys('activate');
-	assert.deepEqual(JSON.parse(requests.at(-1).body), {operation: 'activate', id: state.keys[1].id});
-	await el('generate').events.click();
-	assert.deepEqual(JSON.parse(requests.at(-1).body), {operation: 'generate'});
-	const before = requests.length;
-	auth = '';
-	await manageMemoryKeys();
-	assert.equal(requests.length, before);
-	assert.match(el('status').textContent, /web token/);
-	assert.equal(el('generate').disabled, true);
-	auth = 'token';
-	await manageMemoryKeys();
-	window.location.protocol = 'http:';
-	await manageMemoryKeys('import');
-	assert.match(el('status').textContent, /HTTPS/);
-	assert.equal(el('import').disabled, true);
-	window.location.protocol = 'https:';
-	for (const size of [0, 31, 33, 1000000]) {
-		el('file').files = [{size, arrayBuffer() { throw new Error('must not read oversized files'); }}];
-		const count = requests.length;
-		await manageMemoryKeys('import');
-		assert.equal(requests.length, count);
-		assert.match(el('status').textContent, /exactly 32/);
-	}
-	const raw = Uint8Array.from({length: 32}, (_, i) => i);
-	el('file').files = [{size: 32, arrayBuffer: async () => raw.buffer}];
-	el('file').value = 'private.raw';
-	await manageMemoryKeys('import');
-	assert.deepEqual(JSON.parse(requests.at(-1).body), {operation: 'import', key: Buffer.from(Array.from({length: 32}, (_, i) => i)).toString('base64')});
-	assert.ok(raw.every(byte => byte === 0));
-	assert.equal(el('file').value, '');
-	failure = true;
-	el('file').files = [{size: 32, arrayBuffer: async () => new Uint8Array(32).buffer}];
-	await manageMemoryKeys('import');
-	assert.match(el('status').textContent, /Key import failed/);
-	assert.ok(!el('status').textContent.includes('secret key'));
-	await manageMemoryKeys();
-	assert.match(el('summary').textContent, /unavailable/);
-	assert.equal(el('select').children.length, 0);
-	assert.equal(el('activate').disabled, true);
-	failure = false;
-	release = true;
-	const count = requests.length;
-	const first = manageMemoryKeys(), second = manageMemoryKeys('generate');
-	assert.equal(requests.length, count + 1);
-	assert.equal(el('refresh').disabled, true);
-	release(); release = null;
-	await Promise.all([first, second]);
-	assert.equal(memoryKeysBusy, false);
-	assert.equal(el('refresh').disabled, false);
-	// Existing fixtures may omit the entire optional panel.
-	elements.clear();
-	initMemoryKeys();
-	updateMemoryKeyControls();
-})().catch(err => { console.error(err); process.exit(1); });
-`
-	cmd := exec.Command(node, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("memory keys frontend: %v\n%s", err, output)
-	}
+const raw = Uint8Array.from({length: 32}, (_, i) => i);
+const encoded = Buffer.from(raw).toString('base64');
+chooseFile({size: 32, arrayBuffer: async () => raw.buffer});
+await flush();
+assert.deepEqual(JSON.parse(posts().at(-1).rawBody), {operation: 'import', key: encoded});
+assert.ok(raw.every(b => b === 0), 'key bytes are wiped after import');
+assert.equal(file.value, '');
+assert.ok(!page.el.textContent.includes(encoded));
+assert.ok(!toasts().some(t => t.includes(encoded)));
+for (const store of [localStorage, sessionStorage]) {
+  for (let i = 0; i < store.length; i++) assert.ok(!store.getItem(store.key(i)).includes(encoded), 'key material never stored');
+}
+
+failure = true;
+chooseFile({size: 32, arrayBuffer: async () => new Uint8Array(32).buffer});
+await flush();
+assert.match(toasts().at(-1), /Key import failed/);
+assert.ok(!toasts().some(t => t.includes('secret key')), 'import errors are never echoed');
+refresh.click();
+await flush();
+assert.match(status.textContent, /unavailable/);
+assert.equal(findButton(page.el, 'Activate'), null);
+assert.ok(!page.el.textContent.includes(unsafe));
+failure = false;
+
+let release;
+gate = new Promise(r => { release = r; });
+const count = requests.length;
+refresh.click();
+await flush();
+assert.equal(refresh.disabled, true);
+assert.equal(generate.disabled, true);
+assert.equal(importBtn.disabled, true);
+generate.click();
+refresh.click();
+await flush();
+assert.equal(requests.length, count + 1, 'operations never overlap');
+assert.equal(openDialogs().length, 0);
+gate = null;
+release();
+await flush();
+assert.equal(refresh.disabled, false);
+assert.equal(generate.disabled, false);
+
+setURL('http://kube-vm.test/');
+const httpPage = security(pageContext());
+mount(httpPage.el);
+await flush();
+assert.equal(findButton(httpPage.el, 'Import key').disabled, true);
+assert.match(httpPage.el.textContent, /imports require HTTPS/);
+const before = requests.length;
+const httpFile = httpPage.el.querySelector('input[type="file"]');
+httpFile.files = [{size: 32, arrayBuffer: async () => new Uint8Array(32).buffer}];
+httpFile.dispatchEvent(new Event('change'));
+await flush();
+assert.equal(requests.length, before);
+assert.match(toasts().at(-1), /HTTPS/);
+
+// Without a web token the page never calls the key API and keeps actions disabled.
+localStorage.removeItem('kubevm_web_token');
+const tokenless = security(pageContext());
+mount(tokenless.el);
+await flush();
+assert.equal(requests.length, before);
+assert.match(tokenless.el.textContent, /requires a web token/);
+assert.equal(findButton(tokenless.el, 'Generate key').disabled, true);
+assert.equal(findButton(tokenless.el, 'Import key').disabled, true);
+const n = requests.length;
+refresh.click();
+await flush();
+assert.equal(requests.length, n);
+assert.match(page.el.textContent, /web token/);
+assert.equal(generate.disabled, true);
+`)
 }

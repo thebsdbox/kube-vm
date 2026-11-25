@@ -10,14 +10,14 @@ import (
 	"testing"
 	"unsafe"
 
-	"kube-vm/kvm"
 	"golang.org/x/sys/unix"
+	"kube-vm/kvm"
 )
 
 func TestGetAPIVersion(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -35,7 +35,7 @@ func TestGetAPIVersion(t *testing.T) {
 func TestCreateVM(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -51,7 +51,7 @@ func TestCreateVM(t *testing.T) {
 func TestCheckExtension(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -81,7 +81,7 @@ func TestCheckExtension(t *testing.T) {
 func TestCheckExtensionVM(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -110,7 +110,7 @@ func TestCheckExtensionVM(t *testing.T) {
 func TestGetVCPUMmapSize(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -128,7 +128,7 @@ func TestGetVCPUMmapSize(t *testing.T) {
 func TestCreateVCPU(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -171,7 +171,7 @@ func TestCreateVCPU(t *testing.T) {
 func TestMmapVCPUState(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -212,7 +212,7 @@ func TestMmapVCPUState(t *testing.T) {
 func TestRun(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -302,7 +302,7 @@ func TestRun(t *testing.T) {
 func TestSetUserMemoryRegion(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -334,7 +334,7 @@ func TestSetUserMemoryRegion(t *testing.T) {
 func TestCreateIRQChip(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -370,7 +370,7 @@ func TestDeviceClosed(t *testing.T) {
 
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	if err := sys.Close(); err != nil {
@@ -387,7 +387,7 @@ func TestDeviceClosed(t *testing.T) {
 func TestVMClosed(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -417,7 +417,7 @@ func TestVMClosed(t *testing.T) {
 func TestVCPUClosed(t *testing.T) {
 	sys, err := os.Open("/dev/kvm")
 	if err != nil {
-		t.Fatal(err)
+		requireKVM(t, err)
 	}
 
 	defer sys.Close()
@@ -469,4 +469,14 @@ func TestExitString(t *testing.T) {
 			t.Errorf("malformed exit string for Exit(%d): %s", e, s)
 		}
 	}
+}
+
+// requireKVM skips tests on hosts without a KVM device and fails on any
+// other error opening it.
+func requireKVM(t *testing.T, err error) {
+	t.Helper()
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skipf("KVM is unavailable: %v", err)
+	}
+	t.Fatal(err)
 }

@@ -3,7 +3,9 @@ package frontend
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -48,17 +50,21 @@ func TestDockerfilePresets(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		names := []string{"Dockerfile_ubuntu", "Dockerfile_ubuntu_kubernetes"}
-		if len(got) != len(names) {
-			t.Fatalf("got %d presets", len(got))
+		// Presets are byte-identical copies of the repository's /Dockerfiles examples.
+		files, err := filepath.Glob("../../../Dockerfiles/*")
+		if err != nil {
+			t.Fatal(err)
 		}
-		for i, name := range names {
-			content, err := dockerfiles.ReadFile("Dockerfiles/" + name)
+		if len(files) == 0 || len(got) != len(files) {
+			t.Fatalf("got %d presets for %d repository examples", len(got), len(files))
+		}
+		for i, file := range files {
+			content, err := os.ReadFile(file)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got[i].Name != name || got[i].Content != string(content) {
-				t.Fatalf("incorrect content for %s", name)
+			if name := filepath.Base(file); got[i].Name != name || got[i].Content != string(content) {
+				t.Fatalf("incorrect content for %s; update the embedded copy", name)
 			}
 		}
 	}
