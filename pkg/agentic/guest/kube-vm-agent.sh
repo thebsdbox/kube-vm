@@ -34,13 +34,21 @@ valid_user() {
 
 user_home() { getent passwd "$1" | cut -d: -f6; }
 
+user_path() {
+	if [ "$(id -un)" = "$1" ]; then
+		echo "$PATH"
+	else
+		echo "$(user_home "$1")/.local/bin:/usr/local/bin:/usr/bin:/bin"
+	fi
+}
+
 as_user() {
 	local user=$1
 	shift
 	if [ "$(id -un)" = "$user" ]; then
 		"$@"
 	else
-		sudo -n -u "$user" -H env PATH="$(user_home "$user")/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@"
+		sudo -n -u "$user" -H env PATH="$(user_path "$user")" "$@"
 	fi
 }
 
@@ -78,7 +86,7 @@ install_node() {
 	[ -n "$tarball" ] || die "could not resolve the Node.js release tarball"
 	curl -fsSL -o "$dir/$tarball" "https://nodejs.org/dist/latest-v$NODE_MAJOR.x/$tarball"
 	(cd "$dir" && grep " $tarball\$" <<<"$sums" | sha256sum -c --quiet -) || die "Node.js checksum mismatch"
-	tar -xzf "$dir/$tarball" -C /usr/local --strip-components=1 --no-same-owner
+	(umask 022 && tar -xzf "$dir/$tarball" -C /usr/local --strip-components=1 --no-same-owner)
 	rm -rf "$dir"
 	node --version
 }
@@ -91,14 +99,48 @@ npm_package() {
 	esac
 }
 
-# install_agent installs the agent's official npm package into /usr/local,
-# matching the kube-vm agentic image.
+# share_install makes a root-owned global npm package readable by every user,
+# repairing installs made under a restrictive umask.
+share_install() {
+	local root pkg dir
+	root=$(npm root -g) || return 0
+	pkg=$(npm_package "$1")
+	dir="$root/${pkg%@latest}"
+	[ -d "$dir" ] || return 0
+	chmod go+rx "$root" "$(dirname "$dir")"
+	chmod -R go+rX "$dir"
+}
+
+# install_agent installs the agent's official npm package into npm's global
+# prefix (/usr/local in the kube-vm agentic image). The helper's umask 077
+# would make the package unreadable by the SSH user, so npm runs with 022.
+# --force replaces an older copy, including a standalone binary that another
+# installer left at the same path.
 install_agent() {
 	local pkg
 	pkg=$(npm_package "$2")
 	install_node
 	log "installing $pkg"
-	npm install -g --no-fund --no-audit "$pkg"
+	(umask 022 && npm install -g --force --no-fund --no-audit "$pkg")
+	share_install "$2"
+}
+
+# installed_report explains where an install went when the SSH user cannot
+# run it, and warns when an older copy earlier on PATH shadows a new install.
+installed_report() {
+	local user=$1 agent=$2 installed=$3 bin prefix found
+	bin=$(agent_bin "$agent")
+	prefix=$(npm prefix -g 2>/dev/null || true)
+	found=$(as_user "$user" bash -c 'command -v "$1"' _ "$bin" 2>/dev/null || true)
+	if [ -z "$found" ]; then
+		if [ -n "$prefix" ] && [ -e "$prefix/bin/$bin" ]; then
+			die "$agent was installed at $prefix/bin/$bin, but $user cannot run $bin from PATH $(user_path "$user")"
+		fi
+		die "$agent installation did not produce $bin on $user's PATH $(user_path "$user")"
+	fi
+	if [ "$installed" = 1 ] && [ -n "$prefix" ] && [ -e "$prefix/bin/$bin" ] && [ "$found" != "$prefix/bin/$bin" ]; then
+		echo "kube-vm-agent: warning: $user runs $found, which shadows the npm install at $prefix/bin/$bin; remove it to use the new version" >&2
+	fi
 }
 
 cmd_check() {
@@ -118,12 +160,13 @@ cmd_check() {
 
 cmd_install() {
 	require_root install
-	local user=${1:?user} mode=${2:?mode} agent
+	local user=${1:?user} mode=${2:?mode} agent installed
 	shift 2
 	valid_user "$user" || die "unknown user"
 	command -v curl >/dev/null 2>&1 || die "curl is required in the guest image"
 	for agent in "$@"; do
 		valid_agent "$agent" || die "unknown agent $agent"
+		installed=0
 		case "$mode" in
 		never) agent_installed "$user" "$agent" || die "$agent is not installed and install=never" ;;
 		missing)
@@ -131,12 +174,16 @@ cmd_install() {
 				log "$agent already installed"
 			else
 				install_agent "$user" "$agent"
+				installed=1
 			fi
 			;;
-		always) install_agent "$user" "$agent" ;;
+		always)
+			install_agent "$user" "$agent"
+			installed=1
+			;;
 		*) die "invalid install mode" ;;
 		esac
-		agent_installed "$user" "$agent" || die "$agent installation did not produce $(agent_bin "$agent") on PATH"
+		installed_report "$user" "$agent" "$installed"
 	done
 	cmd_check "$user" "$@"
 }

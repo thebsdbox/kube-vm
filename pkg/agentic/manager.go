@@ -660,8 +660,11 @@ func (m *Manager) Create(actor string, req CreateRequest) (Session, error) {
 		req.ProtectMemory = true
 	}
 	uid := "agent-" + req.Name
-	if _, err := m.backend.Examine(uid); err == nil {
-		return Session{}, fmt.Errorf("a VM named %s already exists; stop and delete it first", uid)
+	if err := m.replaceFailed(actor, req.Name); err != nil {
+		return Session{}, err
+	}
+	if details, err := m.backend.Examine(uid); err == nil {
+		return Session{}, orphanVMError(uid, details.State)
 	}
 	now := m.now()
 	s := &Session{
@@ -684,7 +687,7 @@ func (m *Manager) Create(actor string, req CreateRequest) (Session, error) {
 	for _, other := range m.sessions {
 		if other.Name == req.Name {
 			m.mu.Unlock()
-			return Session{}, fmt.Errorf("agent session %q already exists", req.Name)
+			return Session{}, sessionExistsError(other)
 		}
 	}
 	if err := os.MkdirAll(filepath.Join(m.sessionDir(s.ID), "prompts"), 0o700); err != nil {
@@ -719,6 +722,58 @@ func (m *Manager) Create(actor string, req CreateRequest) (Session, error) {
 		m.provision(s.ID, actor)
 	}()
 	return snapshot, nil
+}
+
+// replaceFailed removes an earlier session of the same name whose creation
+// failed, with its VM and storage, so the name can be reused. Sessions in
+// any other state keep their name.
+func (m *Manager) replaceFailed(actor, name string) error {
+	m.mu.Lock()
+	var prior *Session
+	for _, s := range m.sessions {
+		if s.Name == name {
+			prior = s
+			break
+		}
+	}
+	if prior == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	if prior.State != StateFailed {
+		err := sessionExistsError(prior)
+		m.mu.Unlock()
+		return err
+	}
+	id, uid, cause := prior.ID, prior.VMUID, prior.Error
+	m.mu.Unlock()
+	m.logger.Info("agentic: replacing failed session", "session", id, "vm", uid)
+	if err := m.deleteSession(actor, id, map[string]any{"reason": "replaced by a new session after a failed creation", "error": cause}); err != nil {
+		m.mu.Lock()
+		_, remains := m.sessions[id]
+		m.mu.Unlock()
+		if !remains {
+			// A concurrent create or delete removed it first.
+			return nil
+		}
+		return fmt.Errorf("agent session %q failed earlier and its VM %s could not be removed: %w", name, uid, err)
+	}
+	return nil
+}
+
+func sessionExistsError(s *Session) error {
+	return fmt.Errorf("agent session %q already exists (%s, %s); delete it first (kubevmctl agent delete %s) or choose another name", s.Name, s.ID, s.State, s.Name)
+}
+
+func orphanVMError(uid, state string) error {
+	remove := fmt.Sprintf("stop and delete it (kubevmctl stop %s, then kubevmctl delete %s)", uid, uid)
+	if state == "stopped" {
+		remove = fmt.Sprintf("delete it (kubevmctl delete %s)", uid)
+	}
+	if state == "" {
+		state = "registered"
+	}
+	return fmt.Errorf("VM %s already exists (%s) but no agent session owns it; %s or choose another session name", uid, state, remove)
 }
 
 func clonePayload(in map[string]any) (map[string]any, error) {
@@ -1144,6 +1199,9 @@ func (m *Manager) installAgents(ctx context.Context, id string, r *runtime, acto
 	args := append([]string{"install", s.SSHUser, mode}, agents...)
 	var out strings.Builder
 	if err := m.runChecked(stepCtx, id, r, "agent install", helperCommand(s, true, args...), nil, &out); err != nil {
+		if reason := helperError(out.String()); reason != "" {
+			return fmt.Errorf("%w: %s", err, r.redactor().String(reason))
+		}
 		return err
 	}
 	var versions []string
@@ -1156,6 +1214,18 @@ func (m *Manager) installAgents(ctx context.Context, id string, r *runtime, acto
 	}
 	m.setPhase(id, "install", "done", strings.Join(versions, "; "))
 	return nil
+}
+
+// helperError returns the last error the guest helper reported, if any.
+func helperError(output string) string {
+	lines := strings.Split(output, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if reason, ok := strings.CutPrefix(line, "kube-vm-agent: "); ok && !strings.HasPrefix(reason, "warning:") {
+			return reason
+		}
+	}
+	return ""
 }
 
 func (m *Manager) startServices(ctx context.Context, id string, r *runtime) error {
@@ -1452,7 +1522,9 @@ func (m *Manager) egressLoop() {
 
 // Delete stops the VM, removes it and forgets the session. Audit records
 // are retained.
-func (m *Manager) Delete(actor, id string) error {
+func (m *Manager) Delete(actor, id string) error { return m.deleteSession(actor, id, nil) }
+
+func (m *Manager) deleteSession(actor, id string, details map[string]any) error {
 	m.mu.Lock()
 	s, r, err := m.lookup(id)
 	if err != nil {
@@ -1498,7 +1570,11 @@ func (m *Manager) Delete(actor, id string) error {
 	m.saveLocked()
 	m.mu.Unlock()
 	os.RemoveAll(m.sessionDir(id))
-	m.record(id, actor, "session.deleted", map[string]any{"name": s.Name, "vm_uid": uid})
+	record := map[string]any{"name": s.Name, "vm_uid": uid}
+	for key, value := range details {
+		record[key] = value
+	}
+	m.record(id, actor, "session.deleted", record)
 	return nil
 }
 

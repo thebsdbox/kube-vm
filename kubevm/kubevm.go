@@ -760,6 +760,11 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		}
 	})
 	payload["uid"] = uid
+	if asInt(payload, "vsock", 0) != 0 {
+		if err := removeStaleVSockSocket(log, vmconfig.VSockSocketPath(s.socketPath, uid)); err != nil {
+			return "", err
+		}
+	}
 	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
 		UID:                  uid,
 		SnapshotPath:         asString(payload, "snapshot", ""),

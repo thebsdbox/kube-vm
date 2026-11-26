@@ -145,6 +145,32 @@ Then create sessions with `--install never`. With other images, the helper
 installs Node.js and the missing agents over the egress allowlist. Agent
 folder-trust settings are left at their defaults.
 
+`--install missing` (the default) keeps agents that the SSH user can already
+run; `--install always` reinstalls them. The helper installs into npm's
+global prefix with `npm install -g --force` and a `022` umask, so it replaces
+an older copy (including a standalone binary at the same path, such as one
+left by the Copilot install script) and the SSH user can read the result. If
+an older copy elsewhere on the user's `PATH` (for example `~/.local/bin`)
+still shadows the new install, the provisioning log shows a warning naming
+both paths. When the user still cannot run an agent, the error says where it
+was installed and which `PATH` was searched.
+
+## Re-creating a session
+
+Session names map to VM uids (`agent-NAME`). Creating a session whose earlier
+attempt **failed** replaces it: the failed session's VM is stopped and
+deleted, its logs are removed and `session.deleted` is audited with the
+reason. A session in any other state keeps its name; the error names its ID
+and state and suggests `kubevmctl agent delete NAME`. A VM named `agent-NAME`
+that no session owns is never removed automatically; the error shows its
+state and the `kubevmctl stop`/`kubevmctl delete` commands to remove it.
+
+If the daemon exits without stopping a VM, the VM's vsock socket is left
+beside the control socket. Starting a VM with that uid again removes the
+stale socket. Earlier disk overlays in `vms/<uid>/` are kept and a new
+overlay is chosen, so a leftover directory does not block the VM; a path that
+exists but is not a directory is reported with the path to remove.
+
 ## HTTP API
 
 All endpoints require the web token. They return `503` when no token or store

@@ -24,6 +24,8 @@ type fakeGuest struct {
 	stdin    map[string]string
 	prompts  []string
 	running  chan struct{}
+	// installFail, when set, is the error the helper reports for install.
+	installFail string
 }
 
 func (g *fakeGuest) Run(ctx context.Context, cmd string, stdin io.Reader, out io.Writer) (int, error) {
@@ -44,6 +46,13 @@ func (g *fakeGuest) Run(ctx context.Context, cmd string, stdin io.Reader, out io
 	case strings.Contains(cmd, "'setup'"):
 		io.WriteString(out, "uid=1000 gid=1001 home=/home/ubuntu\n")
 	case strings.Contains(cmd, "'install'"):
+		g.mu.Lock()
+		fail := g.installFail
+		g.mu.Unlock()
+		if fail != "" {
+			io.WriteString(out, "==> installing @github/copilot\nkube-vm-agent: "+fail+"\n")
+			return 1, nil
+		}
 		io.WriteString(out, "copilot installed 1.0.0\n")
 	case strings.Contains(cmd, "'run'"):
 		g.mu.Lock()
@@ -82,12 +91,15 @@ type harness struct {
 	payload   map[string]any
 	injected  []injected
 	injectErr error
+	started   map[string]bool
+	stopped   []string
+	deleted   []string
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{dir: t.TempDir(), guest: &fakeGuest{running: make(chan struct{})}}
-	started := map[string]bool{}
+	h := &harness{dir: t.TempDir(), guest: &fakeGuest{running: make(chan struct{})}, started: map[string]bool{}}
+	started := h.started
 	m, err := NewManager(Options{
 		Dir: h.dir,
 		Backend: Backend{
@@ -105,8 +117,19 @@ func newHarness(t *testing.T) *harness {
 				}
 				return control.VMDetails{NATGuestIP: "10.0.2.15", SSHPrivateKey: "PRIVATE KEY"}, nil
 			},
-			Shutdown:      func(string) error { return nil },
-			Delete:        func(string) error { return nil },
+			Shutdown: func(uid string) error {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				h.stopped = append(h.stopped, uid)
+				return nil
+			},
+			Delete: func(uid string) error {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				h.deleted = append(h.deleted, uid)
+				delete(started, uid)
+				return nil
+			},
 			ProtectMemory: func(string) error { return nil },
 			VSockSocket:   func(uid string) string { return "/run/kube-vm/" + uid + ".vsock" },
 		},
@@ -300,6 +323,71 @@ func TestManagerExplicitVSockFailureFailsSession(t *testing.T) {
 	}
 	if len(h.guest.stdin) != 0 {
 		t.Fatal("explicit vsock transport fell back to SSH")
+	}
+}
+
+func TestManagerReplacesFailedSession(t *testing.T) {
+	h := newHarness(t)
+	h.guest.installFail = "copilot installation did not produce copilot on ubuntu's PATH /home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin"
+	failed := h.create(t, "")
+	if failed.State != StateFailed || !strings.Contains(failed.Error, "agent install exited with status 1: "+h.guest.installFail) {
+		t.Fatalf("first session = %s: %s", failed.State, failed.Error)
+	}
+	h.guest.mu.Lock()
+	h.guest.installFail = ""
+	h.guest.mu.Unlock()
+
+	s := h.create(t, "")
+	if s.State != StateReady || s.ID == failed.ID {
+		t.Fatalf("replacement = %s (%s): %s", s.ID, s.State, s.Error)
+	}
+	if _, err := h.m.Session(failed.ID); err == nil {
+		t.Fatal("failed session was kept")
+	}
+	if len(h.stopped) != 1 || h.stopped[0] != "agent-demo" || len(h.deleted) != 1 || h.deleted[0] != "agent-demo" {
+		t.Fatalf("failed VM was not removed: stopped=%v deleted=%v", h.stopped, h.deleted)
+	}
+	if _, err := os.Stat(h.m.sessionDir(failed.ID)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("failed session dir remains: %v", err)
+	}
+	var reason any
+	for _, e := range h.m.Audit(failed.ID, 0) {
+		if e.Type == "session.deleted" {
+			reason = e.Data["reason"]
+		}
+	}
+	if reason != "replaced by a new session after a failed creation" {
+		t.Fatalf("replacement not audited: %v", h.auditTypes(failed.ID))
+	}
+}
+
+func TestManagerExplainsNameConflicts(t *testing.T) {
+	h := newHarness(t)
+	ready := h.create(t, "")
+	_, err := h.m.Create("web:test", CreateRequest{
+		Name: "demo", Agents: []string{"copilot"}, Payload: map[string]any{"base_disk": "ubuntu-agentic"},
+	})
+	if err == nil || !strings.Contains(err.Error(), `agent session "demo" already exists (`+ready.ID+", ready)") ||
+		!strings.Contains(err.Error(), "kubevmctl agent delete demo") {
+		t.Fatalf("existing session error = %v", err)
+	}
+
+	h.mu.Lock()
+	h.started["agent-orphan"] = true
+	h.mu.Unlock()
+	_, err = h.m.Create("web:test", CreateRequest{
+		Name: "orphan", Agents: []string{"copilot"}, Payload: map[string]any{"base_disk": "ubuntu-agentic"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "VM agent-orphan already exists (registered) but no agent session owns it") ||
+		!strings.Contains(err.Error(), "kubevmctl delete agent-orphan") {
+		t.Fatalf("orphan VM error = %v", err)
+	}
+	if len(h.stopped) != 0 || len(h.deleted) != 0 {
+		t.Fatalf("conflicting VMs were removed: stopped=%v deleted=%v", h.stopped, h.deleted)
+	}
+	if got := orphanVMError("agent-x", "stopped").Error(); !strings.Contains(got, "(stopped)") ||
+		!strings.Contains(got, "delete it (kubevmctl delete agent-x)") || strings.Contains(got, "kubevmctl stop") {
+		t.Fatalf("stopped orphan error = %s", got)
 	}
 }
 

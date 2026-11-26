@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -119,8 +121,9 @@ func TestProvisioningUIDReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = s.Shutdown("test") // Stopping an absent VM cannot erase a pending start.
-	if _, err := s.Start("test", map[string]any{"provision": provisionEntries()}); err == nil {
-		t.Fatal("duplicate startup accepted")
+	if _, err := s.Start("test", map[string]any{"provision": provisionEntries()}); err == nil ||
+		!strings.Contains(err.Error(), `VM "test" is already starting`) {
+		t.Fatalf("duplicate startup error = %v", err)
 	}
 	release()
 	release, err = s.reserveStart("test")
@@ -128,6 +131,36 @@ func TestProvisioningUIDReservation(t *testing.T) {
 		t.Fatal("failed startup retained reservation")
 	}
 	release()
+}
+
+func TestRemoveStaleVSockSocket(t *testing.T) {
+	dir := t.TempDir()
+	stale := filepath.Join(dir, "kube-vm.sock.vsock-0123")
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.SetUnlinkOnClose(false)
+	l.Close() // As if the daemon exited without stopping the VM.
+	if err := removeStaleVSockSocket(slog.Default(), stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale socket remains: %v", err)
+	}
+	if err := removeStaleVSockSocket(slog.Default(), stale); err != nil {
+		t.Fatalf("absent socket: %v", err)
+	}
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeStaleVSockSocket(slog.Default(), file); err == nil || !strings.Contains(err.Error(), "is not a socket") {
+		t.Fatalf("non-socket error = %v", err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("non-socket path was removed: %v", err)
+	}
 }
 
 func TestProvisioningAutoStorage(t *testing.T) {
@@ -143,6 +176,17 @@ func TestProvisioningAutoStorage(t *testing.T) {
 			t.Fatalf("unsafe UID %q accepted", uid)
 		}
 
+	}
+	blocked := filepath.Join(dir, "vms", "blocked")
+	if err := os.MkdirAll(filepath.Dir(blocked), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := vmconfig.NewProvisioningOverlay("blocked", "base"); err == nil ||
+		!strings.Contains(err.Error(), "already exists but is not a real directory; remove it or choose another VM uid") {
+		t.Fatalf("blocked VM storage error = %v", err)
 	}
 	payload := map[string]any{"base_disk": "base", "block": []string{"mem:8192"}}
 	var overlay string

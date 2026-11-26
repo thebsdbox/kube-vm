@@ -215,7 +215,7 @@ func NewProvisioningOverlay(uid, baseDisk string) (basePath, overlayPath string,
 	info, err := os.Lstat(vmDir)
 	if err != nil || !info.IsDir() {
 		removeDir()
-		return "", "", nil, fmt.Errorf("VM storage %q must be a real directory", vmDir)
+		return "", "", nil, storageDirError("VM storage", vmDir, err)
 	}
 	overlayPath, err = freshProvisioningPath(vmDir, filepath.Base(basePath))
 	if err != nil {
@@ -223,6 +223,14 @@ func NewProvisioningOverlay(uid, baseDisk string) (basePath, overlayPath string,
 		return "", "", nil, err
 	}
 	return basePath, overlayPath, removeDir, nil
+}
+
+// storageDirError explains why an existing per-VM storage path is unusable.
+func storageDirError(kind, dir string, statErr error) error {
+	if statErr != nil {
+		return fmt.Errorf("%s directory %q cannot be used: %w", kind, dir, statErr)
+	}
+	return fmt.Errorf("%s path %q already exists but is not a real directory; remove it or choose another VM uid", kind, dir)
 }
 
 const maxProvisioningOverlays = 1024

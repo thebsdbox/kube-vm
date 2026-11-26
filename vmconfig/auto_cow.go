@@ -141,7 +141,7 @@ func PrepareAutoCOW(uid string, specs []string, provisioning bool) (out []string
 	}()
 	info, err := os.Lstat(directory)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, cleanup, fmt.Errorf("automatic CoW storage directory must be a real directory")
+		return nil, cleanup, storageDirError("automatic CoW storage", directory, err)
 	}
 	for _, candidate := range candidates {
 		// A path-derived suffix also prevents reusing a previous base's overlay
