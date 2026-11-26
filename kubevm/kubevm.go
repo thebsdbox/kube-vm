@@ -242,6 +242,7 @@ func Run(ctx context.Context, opts Options) error {
 			slog.Info("Web frontend listening", "url", scheme+"://"+addr)
 			svc := webui.Service{
 				Automations: automations,
+				Agentic:     server.agentic,
 				TLSCert:     opts.TLSCert, TLSKey: opts.TLSKey,
 				BuilderSocket: opts.BuilderSocket,
 				SwitchEnabled: opts.SwitchSocket != "" && opts.WebToken != "",

@@ -24,9 +24,7 @@ func agenticTestServer(t *testing.T, token string) *httptest.Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { m.Close() })
-	mux := http.NewServeMux()
-	registerAgentic(mux, m, token, func(h http.HandlerFunc) http.HandlerFunc { return h })
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(newHandler(Service{Agentic: m}, token, newConsoleManager()))
 	t.Cleanup(srv.Close)
 	return srv
 }
