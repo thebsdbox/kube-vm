@@ -374,6 +374,82 @@ cmd_run() {
 	exit "$status"
 }
 
+# models <agent> reports the models the installed agent lists and those its
+# provider API offers to the injected key. Each record is one line: "cli STATUS
+# B64" for the agent's own list, "api PROVIDER STATUS B64" for a provider
+# response. The host parses, filters and redacts the records.
+cmd_models() {
+	local agent=${1:?agent} tmp status=0
+	valid_agent "$agent" || die "unknown agent"
+	mkdir -p "$HOME/.kube-vm-agent"
+	tmp=$(mktemp -d "$HOME/.kube-vm-agent/models.XXXXXX")
+	# shellcheck disable=SC2064
+	trap "rm -rf '$tmp'" EXIT
+	load_secrets 2>/dev/null
+	export CI=1 NO_COLOR=1 TERM=dumb
+	case "$agent" in
+	copilot) timeout 30 copilot help config >"$tmp/cli" 2>&1 </dev/null || status=$? ;;
+	claude) timeout 30 claude --help >"$tmp/cli" 2>&1 </dev/null || status=$? ;;
+	codex) timeout 30 codex debug models --bundled >"$tmp/cli" 2>"$tmp/cli.err" </dev/null || status=$? ;;
+	gemini) timeout 30 gemini models list -o json >"$tmp/cli" 2>"$tmp/cli.err" </dev/null || status=$? ;;
+	openclaw) status=0; : >"$tmp/cli" ;;
+	esac
+	if [ "$status" -ne 0 ] && [ -s "$tmp/cli.err" ]; then cat "$tmp/cli.err" >>"$tmp/cli"; fi
+	printf 'cli %s %s\n' "$status" "$(base64 -w0 <"$tmp/cli")"
+	local key
+	case "$agent" in
+	copilot)
+		key=${COPILOT_GITHUB_TOKEN:-${GH_TOKEN:-${GITHUB_TOKEN:-}}}
+		provider_models github-copilot https://api.githubcopilot.com/models "$key" \
+			"Authorization: Bearer %s" "Copilot-Integration-Id: copilot-developer-cli" "Accept: application/json"
+		;;
+	claude)
+		if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+			provider_models anthropic 'https://api.anthropic.com/v1/models?limit=1000' "$ANTHROPIC_API_KEY" \
+				"x-api-key: %s" "anthropic-version: 2023-06-01"
+		else
+			provider_models anthropic 'https://api.anthropic.com/v1/models?limit=1000' "${CLAUDE_CODE_OAUTH_TOKEN:-}" \
+				"Authorization: Bearer %s" "anthropic-version: 2023-06-01" "anthropic-beta: oauth-2025-04-20"
+		fi
+		;;
+	codex)
+		key=${CODEX_API_KEY:-${OPENAI_API_KEY:-}}
+		provider_models openai https://api.openai.com/v1/models "$key" "Authorization: Bearer %s"
+		;;
+	gemini)
+		key=${GEMINI_API_KEY:-${GOOGLE_API_KEY:-}}
+		provider_models gemini 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000' "$key" "x-goog-api-key: %s"
+		;;
+	esac
+}
+
+# provider_models NAME URL KEY HEADER... fetches URL with the headers, where %s
+# in a header is replaced by KEY. Headers reach curl as a config file on
+# stdin, so the key never appears in argv, the URL or the environment of curl.
+provider_models() {
+	local name=$1 url=$2 key=$3 code status=0 h
+	shift 3
+	if [ -z "$key" ]; then
+		printf 'api %s nokey\n' "$name"
+		return 0
+	fi
+	if ! [[ "$key" =~ ^[A-Za-z0-9._~+/=:-]{1,4096}$ ]]; then
+		printf 'api %s badkey\n' "$name"
+		return 0
+	fi
+	command -v curl >/dev/null 2>&1 || { printf 'api %s nocurl\n' "$name"; return 0; }
+	code=$(for h in "$@"; do
+		# shellcheck disable=SC2059
+		printf 'header = "%s"\n' "$(printf "$h" "$key")"
+	done | curl -sS --max-time 20 --max-filesize 16777216 -K - -o "$tmp/api" -w '%{http_code}' -- "$url" 2>"$tmp/api.err") || status=$?
+	if [ "$status" -ne 0 ]; then
+		printf 'api %s curl-%s %s\n' "$name" "$status" "$(head -c 400 "$tmp/api.err" | base64 -w0)"
+		return 0
+	fi
+	[ -f "$tmp/api" ] || : >"$tmp/api"
+	printf 'api %s %s %s\n' "$name" "$code" "$(base64 -w0 <"$tmp/api")"
+}
+
 cmd_cancel() {
 	local id=${1:?id} pidfile pid i
 	valid_id "$id" || die "invalid run id"
@@ -418,10 +494,11 @@ main() {
 	inject-stdin) cmd_inject_stdin "$@" ;;
 	start) cmd_start "$@" ;;
 	run) cmd_run "$@" ;;
+	models) cmd_models "$@" ;;
 	cancel) cmd_cancel "$@" ;;
 	clone) cmd_clone "$@" ;;
-	version) echo "kube-vm-agent 1" ;;
-	*) die "usage: kube-vm-agent check|install|setup|wipe|inject-stdin|start|run|cancel|clone" ;;
+	version) echo "kube-vm-agent 2" ;;
+	*) die "usage: kube-vm-agent check|install|setup|wipe|inject-stdin|start|run|models|cancel|clone" ;;
 	esac
 }
 

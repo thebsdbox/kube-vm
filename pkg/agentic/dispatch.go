@@ -178,6 +178,14 @@ func (m *Manager) Dispatch(actor, op string, payload map[string]any) (any, error
 		}
 		prompt, _ := payload["id"].(string)
 		return map[string]any{}, m.CancelPrompt(actor, id, prompt)
+	case "models.list":
+		id, err := session("session")
+		if err != nil {
+			return nil, err
+		}
+		agent, _ := payload["agent"].(string)
+		refresh, _ := payload["refresh"].(bool)
+		return m.Models(actor, id, agent, refresh)
 	case "audit.list":
 		var id string
 		if ref, _ := payload["session"].(string); ref != "" {

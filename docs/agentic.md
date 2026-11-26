@@ -94,6 +94,10 @@ kubevmctl agent prompt review --continue -f follow-up.md
 kubevmctl agent prompt review --detach "Run the test suite"   # prints the ID
 kubevmctl agent output review <PROMPT_ID>
 
+# List the models --model accepts, then pick one.
+kubevmctl agent models review
+kubevmctl agent prompt review --model gpt-6.1-sol "Explain the build"
+
 # Inspect and control.
 kubevmctl agent list
 kubevmctl agent logs review -f
@@ -108,13 +112,49 @@ presets. `create` also accepts `--template`, `--payload-file`, `--mem`,
 `--cpu`, `--ssh-user`, `--workdir`, `--transport`, `--egress-mode open` and
 `--allow-private`.
 
+## Models
+
+`kubevmctl agent models SESSION [--agent A] [--refresh] [--json]` and the
+**Model** field of the prompt composer list the models a ready session's
+agent can be prompted with. The list merges two sources, and each is reported
+separately with its count or the reason it failed:
+
+- **agent**: what the installed CLI reports, offline. Copilot lists the
+  values of its `model` setting (`copilot help config`), Codex its bundled
+  catalog (`codex debug models --bundled`), Gemini `gemini models list`, and
+  Claude Code the aliases named in `claude --help` (`fable`, `opus`,
+  `sonnet`).
+- **provider**: what the provider's model API offers to the session's
+  injected key, online. The guest calls `api.githubcopilot.com/models`,
+  `api.anthropic.com/v1/models`, `api.openai.com/v1/models` or
+  `generativelanguage.googleapis.com/v1beta/models` with `curl`, so the
+  request passes the egress filter; the agents' default runtime domains
+  already allow these hosts. The key reaches `curl` on stdin, never in argv.
+  Provider lists are filtered to models the agent can use (for example, no
+  embedding or audio models).
+
+The host strips control characters and injected key values from the result
+and keeps only IDs that `--model` accepts. Lists are cached per session and
+agent for ten minutes and dropped when keys are re-injected; `--refresh` (or
+the refresh button) fetches them again. Each fetch is audited as
+`models.listed` with the per-source counts. The list is advisory: a model
+that is not listed is still sent, with a warning in the CLI and a hint in the
+web UI, because a list can be incomplete (for example, Claude Code also
+accepts full model names). OpenClaw uses its configured model, so it has no
+list and the field is disabled.
+
+Provider listing is best effort. Some keys cannot list models (for example,
+a token the Copilot API rejects); the source then shows the HTTP status and
+the provider's message, and the agent's own list is still shown.
+
 ## Web UI
 
 **Provision → Agentic** lists the sessions and vault keys. A session has these
 tabs:
 
 - **Prompts**: a prompt composer (agent, model, continue, timeout) with live
-  streamed output, history, cancel and re-run.
+  streamed output, history, cancel and re-run. The model field suggests the
+  listed models (see [Models](#models)).
 - **Terminal**: an interactive shell as the agent user.
 - **Provisioning**: the live provisioning log.
 - **Egress**: the policy, counters and recent decisions.
@@ -185,6 +225,7 @@ Bodies are strict JSON.
 | `POST /api/v1/agentic/sessions/inject?id=` | Re-inject keys |
 | `GET /api/v1/agentic/sessions/log?id=&offset=` | Provisioning log |
 | `GET, PUT /api/v1/agentic/sessions/egress?id=` | Read or replace the egress policy |
+| `GET /api/v1/agentic/sessions/models?id=&agent=&refresh=1` | Models for an agent, with per-source status |
 | `POST /api/v1/agentic/sessions/shell?id=&cols=&rows=` | Open a shell, then use `/api/v1/agentic/shell/{poll,input,close}` |
 | `POST, DELETE /api/v1/agentic/prompts` | Submit a prompt, or cancel one (`?session=&id=`) |
 | `GET /api/v1/agentic/prompts/stream?session=&id=&offset=` | Prompt output from an offset |

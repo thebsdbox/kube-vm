@@ -112,6 +112,7 @@ code { background: var(--surface-3); padding: 1px 6px; border-radius: 5px; }
 .wrap { white-space: pre-wrap; word-break: break-all; }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .text-danger { color: var(--danger); }
+.text-warn { color: var(--warn); }
 .text-accent { color: var(--accent); }
 .grow { flex: 1; min-width: 0; }
 .spacer { flex: 1; }
@@ -792,6 +793,9 @@ body.console-only { overflow: hidden; }
 .agentic-head .facts a { color: var(--accent); text-decoration: none; }
 .agentic-prompt { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr); gap: 16px; align-items: stretch; }
 .prompt-opts { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, .9fr); gap: 10px; }
+.model-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: -4px 0 0; }
+.model-status .btn-sm { height: 24px; padding: 0 6px; }
+.model-source-detail { flex-basis: 100%; }
 .prompt-input { width: 100%; min-height: 150px; resize: vertical; font-size: 12.5px; line-height: 1.5; }
 .prompt-history { max-height: 330px; overflow-y: auto; }
 .prompt-item { cursor: pointer; flex-direction: column; align-items: stretch; gap: 4px; }

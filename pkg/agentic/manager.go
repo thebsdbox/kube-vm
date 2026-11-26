@@ -171,20 +171,23 @@ type EgressStatus struct {
 }
 
 type runtime struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	busy     bool
-	deleting bool          // a deleteSession call owns the session; guarded by Manager.mu
-	done     chan struct{} // closed when provisioning returns
-	guestMu  sync.Mutex
-	guest    Guest
-	uid, gid uint32
-	valuesMu sync.Mutex
-	values   map[string][]byte // secret name -> injected value, for redaction
-	plog     *logFile
-	queue    []string
-	working  bool
-	prompts  map[string]*runningPrompt
+	ctx       context.Context
+	cancel    context.CancelFunc
+	busy      bool
+	deleting  bool          // a deleteSession call owns the session; guarded by Manager.mu
+	done      chan struct{} // closed when provisioning returns
+	guestMu   sync.Mutex
+	guest     Guest
+	uid, gid  uint32
+	valuesMu  sync.Mutex
+	values    map[string][]byte // secret name -> injected value, for redaction
+	plog      *logFile
+	queue     []string
+	working   bool
+	prompts   map[string]*runningPrompt
+	modelsMu  sync.Mutex
+	models    map[string]ModelList // agent -> last listing
+	modelsGen uint64               // bumped when injected keys change
 }
 
 // Manager owns agent sessions, the vault and the audit log.
@@ -1279,6 +1282,8 @@ func (m *Manager) injectSecrets(ctx context.Context, id string, r *runtime, acto
 	}
 	// Redact before anything that might echo a value.
 	r.addValues(values)
+	// Provider model lists depend on the keys.
+	r.forgetModels()
 	shellFile, envFile := renderSecrets(bindings, values)
 	stepCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()

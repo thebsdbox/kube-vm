@@ -26,6 +26,10 @@ type fakeGuest struct {
 	running  chan struct{}
 	// installFail, when set, is the error the helper reports for install.
 	installFail string
+	// models is the helper's models output; staleHelper makes the next
+	// models call fail like a helper that predates the command.
+	models      string
+	staleHelper bool
 }
 
 func (g *fakeGuest) Run(ctx context.Context, cmd string, stdin io.Reader, out io.Writer) (int, error) {
@@ -54,6 +58,16 @@ func (g *fakeGuest) Run(ctx context.Context, cmd string, stdin io.Reader, out io
 			return 1, nil
 		}
 		io.WriteString(out, "copilot installed 1.0.0\n")
+	case strings.Contains(cmd, "'models'"):
+		g.mu.Lock()
+		stale, models := g.staleHelper, g.models
+		g.staleHelper = false
+		g.mu.Unlock()
+		if stale {
+			io.WriteString(out, "kube-vm-agent: usage: kube-vm-agent check|install|run\n")
+			return 1, nil
+		}
+		io.WriteString(out, models)
 	case strings.Contains(cmd, "'run'"):
 		g.mu.Lock()
 		g.prompts = append(g.prompts, string(in))

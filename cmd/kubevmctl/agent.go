@@ -134,7 +134,7 @@ func newAgentCmd() *cobra.Command {
 `),
 	}
 	cmd.AddCommand(newAgentCatalogCmd(), newAgentSecretCmd(), newAgentCreateCmd(), newAgentListCmd(),
-		newAgentShowCmd(), newAgentLogsCmd(), newAgentPromptCmd(), newAgentOutputCmd(), newAgentCancelCmd(),
+		newAgentShowCmd(), newAgentLogsCmd(), newAgentModelsCmd(), newAgentPromptCmd(), newAgentOutputCmd(), newAgentCancelCmd(),
 		newAgentAuditCmd(), newAgentEgressCmd(), newAgentInjectCmd(), newAgentDeleteCmd())
 	return cmd
 }
@@ -604,16 +604,13 @@ func newAgentPromptCmd() *cobra.Command {
 				return errors.New("prompt is empty")
 			}
 			if agent == "" {
-				var out struct {
-					Session agentSession `json:"session"`
-				}
-				if err := agentCall("session.get", map[string]any{"id": args[0]}, &out); err != nil {
+				var err error
+				if agent, err = sessionAgent(args[0]); err != nil {
 					return err
 				}
-				if len(out.Session.Agents) != 1 {
-					return fmt.Errorf("session has agents %s; choose one with --agent", strings.Join(out.Session.Agents, ", "))
-				}
-				agent = out.Session.Agents[0]
+			}
+			if model != "" {
+				warnUnlistedModel(cmd.ErrOrStderr(), args[0], agent, model)
 			}
 			var submitted struct {
 				Interaction agentInteraction `json:"interaction"`
@@ -634,12 +631,127 @@ func newAgentPromptCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVarP(&agent, "agent", "a", "", "agent to prompt (default: the session's only agent)")
-	f.StringVar(&model, "model", "", "model override, when the agent supports it")
+	f.StringVar(&model, "model", "", "model override, when the agent supports it (see kubevmctl agent models)")
 	f.BoolVarP(&cont, "continue", "c", false, "continue the agent's previous conversation")
 	f.DurationVar(&timeout, "timeout", 30*time.Minute, "maximum prompt run time")
 	f.StringVarP(&file, "file", "f", "", "read the prompt from a file (- for stdin)")
 	f.BoolVarP(&detachPrompt, "detach", "d", false, "print the prompt ID and return without streaming")
 	return cmd
+}
+
+// sessionAgent returns the only agent installed in a session.
+func sessionAgent(ref string) (string, error) {
+	var out struct {
+		Session agentSession `json:"session"`
+	}
+	if err := agentCall("session.get", map[string]any{"id": ref}, &out); err != nil {
+		return "", err
+	}
+	if len(out.Session.Agents) != 1 {
+		return "", fmt.Errorf("session has agents %s; choose one with --agent", strings.Join(out.Session.Agents, ", "))
+	}
+	return out.Session.Agents[0], nil
+}
+
+type agentModel struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Sources     []string `json:"sources"`
+}
+
+type agentModelSource struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Count  int    `json:"count"`
+	Detail string `json:"detail"`
+}
+
+type agentModelList struct {
+	Agent     string             `json:"agent"`
+	Models    []agentModel       `json:"models"`
+	Sources   []agentModelSource `json:"sources"`
+	FetchedAt time.Time          `json:"fetched_at"`
+	Cached    bool               `json:"cached"`
+}
+
+func printModelSources(w io.Writer, sources []agentModelSource) {
+	for _, s := range sources {
+		status := fmt.Sprintf("%d models", s.Count)
+		if !s.OK {
+			status = "unavailable"
+		}
+		if s.Detail != "" {
+			status += ": " + s.Detail
+		}
+		fmt.Fprintf(w, "%s %s: %s\n", s.Kind, s.Name, status)
+	}
+}
+
+func newAgentModelsCmd() *cobra.Command {
+	var (
+		agent           string
+		refresh, asJSON bool
+	)
+	cmd := &cobra.Command{
+		Use:   "models SESSION",
+		Short: "List the models an agent can be prompted with",
+		Long: "List the models for --model. The list merges the models the installed agent CLI reports " +
+			"with those the provider API offers to the session's injected key, when the egress policy " +
+			"allows the provider's API host. Lists are cached for ten minutes; --refresh fetches them again.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if agent == "" {
+				var err error
+				if agent, err = sessionAgent(args[0]); err != nil {
+					return err
+				}
+			}
+			var list agentModelList
+			if err := agentCall("models.list", map[string]any{"session": args[0], "agent": agent, "refresh": refresh}, &list); err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(cmd.OutOrStdout(), list)
+			}
+			printModelSources(cmd.ErrOrStderr(), list.Sources)
+			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			fmt.Fprintln(tw, "MODEL\tNAME\tSOURCES")
+			for _, m := range list.Models {
+				fmt.Fprintf(tw, "%s\t%s\t%s\n", m.ID, m.Name, strings.Join(m.Sources, ","))
+			}
+			return tw.Flush()
+		},
+	}
+	f := cmd.Flags()
+	f.StringVarP(&agent, "agent", "a", "", "agent whose models to list (default: the session's only agent)")
+	f.BoolVar(&refresh, "refresh", false, "fetch the lists again instead of using the cache")
+	f.BoolVar(&asJSON, "json", false, "print JSON")
+	return cmd
+}
+
+// warnUnlistedModel warns when model is missing from the agent's model list.
+// Lists may be incomplete, so the prompt is still sent.
+func warnUnlistedModel(w io.Writer, session, agent, model string) {
+	var list agentModelList
+	if agentCall("models.list", map[string]any{"session": session, "agent": agent}, &list) != nil {
+		return
+	}
+	listed := false
+	for _, s := range list.Sources {
+		listed = listed || s.OK && s.Count > 0
+	}
+	if !listed {
+		return
+	}
+	for _, m := range list.Models {
+		if m.ID == model {
+			return
+		}
+	}
+	fmt.Fprintf(w, "warning: model %q is not among the %d models listed for %s (kubevmctl agent models %s); sending anyway\n",
+		model, len(list.Models), agent, session)
 }
 
 // followPrompt streams a prompt's output. With cancelOnInterrupt, the first

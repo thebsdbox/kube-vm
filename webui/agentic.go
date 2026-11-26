@@ -137,6 +137,13 @@ func registerAgentic(mux *http.ServeMux, manager *agentic.Manager, token string,
 			replyAgentic(w, map[string]any{"policy": updated}, err)
 		},
 	})
+	handle("/api/v1/agentic/sessions/models", map[string]http.HandlerFunc{
+		http.MethodGet: func(w http.ResponseWriter, r *http.Request) {
+			list, err := manager.Models(webActor(r), query(r, "id"), query(r, "agent"), query(r, "refresh") == "1")
+			replyAgentic(w, map[string]any{"agent": list.Agent, "models": list.Models, "sources": list.Sources,
+				"fetched_at": list.FetchedAt, "cached": list.Cached}, err)
+		},
+	})
 	handle("/api/v1/agentic/sessions/shell", map[string]http.HandlerFunc{
 		http.MethodPost: func(w http.ResponseWriter, r *http.Request) {
 			id := query(r, "id")

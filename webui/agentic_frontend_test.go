@@ -57,3 +57,66 @@ assert.ok(text.includes('hmac:1234'), 'fingerprint shown');
 if (page.dispose) page.dispose();
 `)
 }
+
+func TestAgenticModelHelpers(t *testing.T) {
+	runNodeModule(t, `
+import {modelStatus, unlistedModel} from '@js/pages/agentic.js';
+const list = {models: [{id: 'gpt-6.1-sol', sources: ['agent', 'provider']}], cached: true,
+  sources: [{kind: 'agent', name: 'copilot', ok: true, count: 1}, {kind: 'provider', name: 'github-copilot', ok: false, count: 0, detail: 'no key'}]};
+assert.equal(modelStatus(list), '1 model · ✓ agent CLI 1 · ✗ github-copilot API · cached');
+assert.equal(modelStatus(null), '');
+assert.equal(unlistedModel(list, 'gpt-6.1-sol'), false);
+assert.equal(unlistedModel(list, ' gpt-typo '), true);
+assert.equal(unlistedModel(list, ''), false, 'the default model is always fine');
+assert.equal(unlistedModel({models: []}, 'anything'), false, 'nothing to compare against');
+`)
+}
+
+func TestAgenticPromptPanelListsModels(t *testing.T) {
+	runNodeModule(t, `
+import {doc, mockFetch, flush, pageContext, setValue, requests, findButton} from '@shim';
+import agentic from '@js/pages/agentic.js';
+const catalog = [
+  {id: 'copilot', name: 'GitHub Copilot CLI', credentials: [], runtime_domains: [], install_domains: [], supports_continue: true, supports_model: true},
+  {id: 'openclaw', name: 'OpenClaw', credentials: [], runtime_domains: [], install_domains: [], supports_continue: false, supports_model: false}];
+const session = {id: 's1', name: 'dev', state: 'ready', agents: ['copilot', 'openclaw'], interactions: [], secrets: [], egress: {mode: 'allowlist', domains: []}, phases: []};
+mockFetch(req => {
+  if (req.path === '/api/v1/agentic') return {ok: true, catalog, sessions: [session], secrets: [], presets: {}};
+  if (req.path === '/api/v1/agentic/sessions') return {ok: true, session};
+  if (req.path === '/api/v1/agentic/sessions/models') return {ok: true, agent: req.query.agent, cached: false,
+    models: [{id: 'claude-sonnet-5.5', sources: ['agent']}, {id: 'gpt-6.1-sol', name: 'GPT-6.1', sources: ['agent', 'provider']}],
+    sources: [{kind: 'agent', name: 'copilot', ok: true, count: 2}, {kind: 'provider', name: 'github-copilot', ok: true, count: 1}]};
+  return {ok: true, configs: [], disks: [], vms: []};
+});
+const page = agentic(pageContext({query: {session: 's1'}}));
+doc.body.appendChild(page.el);
+await flush(30);
+const options = page.el.querySelectorAll('datalist option').map(o => o.getAttribute('value'));
+assert.deepEqual(options, ['claude-sonnet-5.5', 'gpt-6.1-sol']);
+const model = page.el.querySelectorAll('input').find(i => i.getAttribute('aria-label') === 'Model');
+assert.equal(model.getAttribute('list'), page.el.querySelector('datalist').getAttribute('id'));
+assert.ok(page.el.textContent.includes('2 models · ✓ agent CLI 2 · ✓ github-copilot API 1'));
+const hint = page.el.querySelector('.text-warn');
+assert.equal(hint.hidden, true);
+setValue(model, 'gpt-6.1-typo');
+assert.equal(hint.hidden, false);
+assert.ok(hint.textContent.includes('gpt-6.1-typo is not in the listed models'));
+setValue(model, 'gpt-6.1-sol');
+assert.equal(hint.hidden, true);
+
+const fetches = () => requests.filter(r => r.path === '/api/v1/agentic/sessions/models');
+assert.equal(fetches().length, 1);
+findButton(page.el, 'Refresh models').click();
+await flush(10);
+assert.equal(fetches().length, 2);
+assert.equal(fetches()[1].query.refresh, '1');
+
+const agent = page.el.querySelectorAll('select').find(s => s.getAttribute('aria-label') === 'Agent');
+setValue(agent, 'openclaw', 'change');
+await flush(10);
+assert.equal(model.disabled, true, 'OpenClaw has no model override');
+assert.equal(fetches().length, 2, 'no listing for agents without a model override');
+assert.equal(page.el.querySelectorAll('datalist option').length, 0);
+if (page.dispose) page.dispose();
+`)
+}

@@ -122,6 +122,23 @@ function badge(state, label) {
   return h('span', {class: 'badge badge-' + (STATE_BADGE[state] || 'muted')}, label || state);
 }
 
+// modelStatus summarises a model listing for the prompt form.
+export function modelStatus(list) {
+  if (!list) return '';
+  const sources = (list.sources || []).map(s => (s.ok ? '✓ ' : '✗ ') + (s.kind === 'agent' ? 'agent CLI' : s.name + ' API') + (s.ok ? ' ' + s.count : ''));
+  const n = (list.models || []).length;
+  return n + (n === 1 ? ' model' : ' models') + (sources.length ? ' · ' + sources.join(' · ') : '') + (list.cached ? ' · cached' : '');
+}
+
+// unlistedModel reports whether a typed model is missing from a non-empty
+// listing. Listings can be incomplete, so this only warns.
+export function unlistedModel(list, value) {
+  const v = String(value || '').trim();
+  return !!(v && list && (list.models || []).length && !list.models.some(m => m.id === v));
+}
+
+let modelListSeq = 0;
+
 function duration(a, b) {
   if (!a) return '';
   const ms = (b ? new Date(b) : new Date()) - new Date(a);
@@ -733,8 +750,19 @@ export default function agentic(ctx) {
     let selectedID = '';
     let stream = null;
     const pane = outputPane('Agent output');
-    const agentSelect = h('select', {'aria-label': 'Agent', onchange: () => syncContinue()});
-    const model = h('input', {type: 'text', class: 'mono', placeholder: 'default', maxlength: 100, 'aria-label': 'Model'});
+    const agentSelect = h('select', {'aria-label': 'Agent', onchange: () => {
+      syncContinue();
+      loadModels(false);
+    }});
+    const modelListID = 'agentic-models-' + (++modelListSeq);
+    const modelList = h('datalist', {id: modelListID});
+    const model = h('input', {type: 'text', class: 'mono', placeholder: 'default', maxlength: 100, 'aria-label': 'Model', list: modelListID, autocomplete: 'off', oninput: () => renderModelStatus()});
+    const modelInfo = h('p', {class: 'hint model-status'});
+    const modelHint = h('p', {class: 'hint text-warn', hidden: true});
+    const modelRefresh = button('', {icon: 'refresh', size: 'sm', variant: 'ghost', title: 'Fetch the model lists again', ariaLabel: 'Refresh models', onClick: () => loadModels(true)});
+    const modelLists = {};
+    let modelSeq = 0;
+    let modelError = '';
     const cont = checkbox('Continue previous conversation');
     cont.title = 'Resume the agent\'s most recent session in this VM.';
     const timeout = h('select', {'aria-label': 'Timeout'}, [['600', '10 min'], ['1800', '30 min'], ['3600', '1 hour'], ['7200', '2 hours']].map(([v, l]) => h('option', {value: v, selected: v === '1800'}, l)));
@@ -761,6 +789,44 @@ export default function agentic(ctx) {
       const agent = data.catalog.find(a => a.id === agentSelect.value);
       cont.input.disabled = !agent || !agent.supports_continue;
       if (cont.input.disabled) cont.input.checked = false;
+      model.disabled = !agent || !agent.supports_model;
+      if (model.disabled) model.value = '';
+      model.placeholder = model.disabled ? 'not supported' : 'default';
+      modelRefresh.disabled = model.disabled || current.state !== 'ready';
+    }
+
+    // loadModels fetches the models the agent CLI and the provider API list,
+    // to suggest values for the Model field.
+    async function loadModels(refresh) {
+      const agent = agentSelect.value;
+      const seq = ++modelSeq;
+      modelError = '';
+      if (model.disabled || current.state !== 'ready' || (!refresh && modelLists[agent])) {
+        renderModelStatus();
+        return;
+      }
+      clear(modelInfo, 'Listing models…');
+      try {
+        const body = await api('/api/v1/agentic/sessions/models?' + qs({id: current.id, agent, refresh: refresh ? '1' : ''}));
+        modelLists[agent] = body;
+      } catch (err) {
+        if (seq === modelSeq) modelError = errorText(err);
+      }
+      if (seq === modelSeq) renderModelStatus();
+    }
+
+    function renderModelStatus() {
+      const list = model.disabled ? null : modelLists[agentSelect.value];
+      clear(modelList, (list ? list.models : []).map(m => h('option', {value: m.id}, [m.name, (m.sources || []).join(' + ')].filter(Boolean).join(' · '))));
+      const failed = list ? (list.sources || []).filter(s => !s.ok || s.detail) : [];
+      modelInfo.title = failed.map(s => (s.kind === 'agent' ? 'agent CLI' : s.name + ' API') + ': ' + s.detail).join('\n');
+      if (model.disabled) clear(modelInfo, 'This agent uses its configured model.');
+      else if (modelError) clear(modelInfo, h('span', {class: 'text-danger'}, 'Models unavailable: ' + modelError), ' ', modelRefresh);
+      else if (list) clear(modelInfo, modelStatus(list), ' ', modelRefresh, failed.map(s => h('span', {class: 'model-source-detail'}, (s.kind === 'agent' ? 'Agent CLI' : s.name + ' API') + ': ' + s.detail)));
+      else clear(modelInfo, current.state === 'ready' ? 'Models are listed when the agent is selected.' : 'Models are listed once the VM is ready.');
+      const unlisted = !model.disabled && unlistedModel(list, model.value);
+      modelHint.hidden = !unlisted;
+      clear(modelHint, unlisted ? model.value.trim() + ' is not in the listed models. It is still sent; the agent reports unknown models.' : '');
     }
 
     async function send() {
@@ -832,6 +898,7 @@ export default function agentic(ctx) {
       h('div', {class: 'agentic-prompt'},
         h('section', {class: 'card'}, h('div', {class: 'card-body stack'}, notReady,
           h('div', {class: 'prompt-opts'}, field('Agent', agentSelect), field('Model', model), field('Timeout', timeout)),
+          modelList, modelInfo, modelHint,
           prompt,
           h('div', {class: 'toolbar'}, cont, h('span', {class: 'grow'}), counter, sendBtn))),
         h('section', {class: 'card card-flush'}, h('header', {class: 'card-head'}, h('h2', null, 'Prompt queue'), h('span', {class: 'muted small'}, 'Runs one at a time, in order')), history)),
@@ -841,11 +908,17 @@ export default function agentic(ctx) {
     const initial = list.find(i => i.state === 'running') || list.at(-1);
     if (initial) show(initial.id);
     else pane.setStatus('idle', 'Idle');
+    loadModels(false);
     return {
       el,
       update(s) {
+        const becameReady = s.state === 'ready' && current.state !== 'ready';
         current = {...s, interactions: s.interactions || []};
         renderHistory();
+        if (becameReady) {
+          syncContinue();
+          loadModels(false);
+        }
       },
       dispose() {
         if (stream) stream.stop();

@@ -58,7 +58,7 @@ func TestAgenticAPIRequiresConfiguredToken(t *testing.T) {
 	}
 
 	srv := agenticTestServer(t, "s3cret")
-	for _, path := range []string{"/api/v1/agentic", "/api/v1/agentic/shell/poll?id=x&console_mode=ro", "/api/v1/agentic/audit"} {
+	for _, path := range []string{"/api/v1/agentic", "/api/v1/agentic/shell/poll?id=x&console_mode=ro", "/api/v1/agentic/audit", "/api/v1/agentic/sessions/models?id=x&agent=copilot"} {
 		if code, _ := agenticRequest(t, "GET", srv.URL+path, "", ""); code != http.StatusUnauthorized {
 			t.Fatalf("%s without token returned %d", path, code)
 		}
@@ -89,6 +89,9 @@ func TestAgenticAPISecretsAndValidation(t *testing.T) {
 	}
 	if code, _ := agenticRequest(t, "GET", srv.URL+"/api/v1/agentic/shell/poll?id=missing", "tok", ""); code != http.StatusNotFound {
 		t.Fatalf("missing shell returned %d", code)
+	}
+	if code, body := agenticRequest(t, "GET", srv.URL+"/api/v1/agentic/sessions/models?id=missing&agent=copilot", "tok", ""); code != http.StatusNotFound {
+		t.Fatalf("models for a missing session = %d %v", code, body)
 	}
 	code, body = agenticRequest(t, "GET", srv.URL+"/api/v1/agentic/audit/verify", "tok", "")
 	if code != http.StatusOK || body["valid"] != true {
