@@ -142,7 +142,7 @@ func (h *harness) create(t *testing.T, transport string) Session {
 	s, err := h.m.Create("web:test", CreateRequest{
 		Name: "demo", Agents: []string{"copilot"}, SecretTransport: transport,
 		Secrets: []SecretBinding{{Name: "copilot"}},
-		Payload: map[string]any{"base_disk": "ubuntu-agentic", "mem": 4096},
+		Payload: map[string]any{"base_disk": "ubuntu-agentic", "mem": 4096, "snapshot": ""},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -199,9 +199,13 @@ func TestManagerInjectsOverVSockAndRedactsPrompts(t *testing.T) {
 	if h.payload["vsock"] != defaultVSock || h.payload["nat"] != true || h.payload["egress"] == nil {
 		t.Fatalf("start payload = %v", h.payload)
 	}
+	if _, ok := h.payload["snapshot"]; ok {
+		t.Fatalf("empty snapshot was forwarded to VM start: %v", h.payload)
+	}
 	if access, _ := h.payload["ssh_access"].(map[string]any); access["user"] != "ubuntu" {
 		t.Fatalf("ssh_access = %v", h.payload["ssh_access"])
 	}
+
 	if len(h.injected) != 2 {
 		t.Fatalf("injected = %+v", h.injected)
 	}
@@ -257,6 +261,17 @@ func TestManagerInjectsOverVSockAndRedactsPrompts(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestManagerRejectsSnapshotRestore(t *testing.T) {
+	h := newHarness(t)
+	_, err := h.m.Create("web:test", CreateRequest{
+		Name: "demo", Agents: []string{"copilot"},
+		Payload: map[string]any{"base_disk": "ubuntu-agentic", "snapshot": "/tmp/checkpoint.snap"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "agent sessions cannot restore snapshots") {
+		t.Fatalf("Create error = %v", err)
+	}
 }
 
 func TestManagerFallsBackToSSHTmpfs(t *testing.T) {

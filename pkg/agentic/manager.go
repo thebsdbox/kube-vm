@@ -637,8 +637,12 @@ func (m *Manager) Create(actor string, req CreateRequest) (Session, error) {
 	if base, _ := payload["base_disk"].(string); strings.TrimSpace(base) == "" {
 		return Session{}, errors.New("payload.base_disk is required: agent VMs boot a library base disk")
 	}
-	if _, ok := payload["snapshot"]; ok {
-		return Session{}, errors.New("agent sessions cannot restore snapshots")
+	if snapshot, ok := payload["snapshot"]; ok {
+		path, isString := snapshot.(string)
+		if !isString || strings.TrimSpace(path) != "" {
+			return Session{}, errors.New("agent sessions cannot restore snapshots")
+		}
+		delete(payload, "snapshot")
 	}
 	for _, key := range []string{"provision", "ssh_access", "egress", "uid"} {
 		delete(payload, key)
