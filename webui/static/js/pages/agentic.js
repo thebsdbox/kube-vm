@@ -78,6 +78,7 @@ export function buildCreateRequest(state, configs = []) {
   const payload = config ? structuredClone(config.payload || {}) : {};
   delete payload.provision;
   delete payload.ssh_access;
+  delete payload.snapshot;
   if (state.base_disk) payload.base_disk = state.base_disk;
   if (!payload.base_disk) throw new Error('Choose a library configuration with a base disk, or a base disk image.');
   const cpu = Number(state.cpu), mem = Number(state.mem);

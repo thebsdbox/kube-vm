@@ -26,12 +26,13 @@ const goFields = `+jsonFields(agentic.CreateRequest{})+`;
 const req = buildCreateRequest({name: 'demo', agents: ['copilot'], config: 'c1', cpu: 2, mem: 4096, ssh_user: 'ubuntu',
   secrets: [{name: 'copilot', env: 'COPILOT_GITHUB_TOKEN'}], transport: 'auto', egress_mode: 'allowlist',
   domains: parseDomains('https://GitHub.com/, *.githubusercontent.com'), install: 'missing'},
-  [{id: 'c1', payload: {base_disk: 'ubuntu-agentic', provision: {x: 1}, ssh_access: {user: 'root'}}}]);
+  [{id: 'c1', payload: {base_disk: 'ubuntu-agentic', snapshot: '/tmp/checkpoint.snap', provision: {x: 1}, ssh_access: {user: 'root'}}}]);
 // The API decodes with DisallowUnknownFields, so the keys must match exactly.
 assert.deepEqual(Object.keys(req).sort(), [...goFields].sort());
 assert.deepEqual(Object.keys(req.egress).sort(), ['allow_private', 'domains', 'mode']);
 assert.deepEqual(req.egress.domains, ['github.com', '*.githubusercontent.com']);
 assert.equal(req.payload.base_disk, 'ubuntu-agentic');
+assert.equal(req.payload.snapshot, undefined, 'agent VMs always boot from the configured base disk');
 assert.equal(req.payload.provision, undefined);
 assert.equal(req.payload.ssh_access, undefined);
 assert.equal(req.protect_memory, true);
