@@ -50,8 +50,9 @@ func AutoCOWEnabled(payload map[string]any) (bool, error) {
 
 // PrepareAutoCOW wraps writable local file specs, leaving read-only, remote,
 // memory and explicit CoW devices unchanged. Per-block names prevent equal base
-// basenames from sharing an overlay. Provisioning owns exclusive file creation;
-// ordinary starts reserve private 0600 files and may reuse existing overlays.
+// basenames from sharing an overlay. Provisioning owns exclusive file creation
+// and gets a new name when an earlier launch's overlay exists; ordinary starts
+// reserve private 0600 files and may reuse existing overlays.
 // Cleanup removes only newly allocated storage, never an existing overlay.
 func PrepareAutoCOW(uid string, specs []string, provisioning bool) (out []string, cleanup func(), err error) {
 	cleanup = func() {}
@@ -147,8 +148,13 @@ func PrepareAutoCOW(uid string, specs []string, provisioning bool) (out []string
 		// when the same UID/index is deliberately relaunched with another base.
 		overlay := filepath.Join(directory, autoCOWOverlayName(candidate.index, candidate.base))
 		existing, statErr := os.Lstat(overlay)
-		if statErr == nil {
-			if provisioning || !existing.Mode().IsRegular() || os.SameFile(existing, candidate.info) {
+		if statErr == nil && provisioning {
+			// A provisioned relaunch needs a new overlay; earlier ones are kept.
+			if overlay, err = freshProvisioningPath(directory, filepath.Base(overlay)); err != nil {
+				return nil, cleanup, err
+			}
+		} else if statErr == nil {
+			if !existing.Mode().IsRegular() || os.SameFile(existing, candidate.info) {
 				return nil, cleanup, fmt.Errorf("automatic CoW overlay must be a fresh absent file for provisioning, or an existing regular file")
 			}
 		} else if !errors.Is(statErr, os.ErrNotExist) {

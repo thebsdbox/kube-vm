@@ -1,6 +1,7 @@
 package vmconfig
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -182,8 +183,11 @@ func ValidateStorageUID(uid string) error {
 	return nil
 }
 
-// NewProvisioningOverlay reserves a private VM storage directory, but deliberately
-// leaves the overlay absent for diskimage.Provision's exclusive creation.
+// NewProvisioningOverlay reserves a VM storage directory (private when newly
+// created), but deliberately leaves the overlay absent for diskimage.Provision's
+// exclusive creation. Relaunching a UID reuses its directory and selects a new
+// overlay name; overlays from earlier launches are never replaced. Cleanup
+// removes only a directory created by this call.
 func NewProvisioningOverlay(uid, baseDisk string) (basePath, overlayPath string, cleanup func(), err error) {
 	if err = ValidateStorageUID(uid); err != nil {
 		return
@@ -197,10 +201,46 @@ func NewProvisioningOverlay(uid, baseDisk string) (basePath, overlayPath string,
 		return
 	}
 	vmDir := filepath.Join(root, uid)
-	if err = os.Mkdir(vmDir, 0o700); err != nil {
+	createdDir := false
+	if err = os.Mkdir(vmDir, 0o700); err == nil {
+		createdDir = true
+	} else if !errors.Is(err, os.ErrExist) {
 		return
 	}
-	overlayPath = filepath.Join(vmDir, filepath.Base(basePath))
-	cleanup = func() { _ = os.Remove(vmDir) }
-	return
+	removeDir := func() {
+		if createdDir {
+			_ = os.Remove(vmDir)
+		}
+	}
+	info, err := os.Lstat(vmDir)
+	if err != nil || !info.IsDir() {
+		removeDir()
+		return "", "", nil, fmt.Errorf("VM storage %q must be a real directory", vmDir)
+	}
+	overlayPath, err = freshProvisioningPath(vmDir, filepath.Base(basePath))
+	if err != nil {
+		removeDir()
+		return "", "", nil, err
+	}
+	return basePath, overlayPath, removeDir, nil
+}
+
+const maxProvisioningOverlays = 1024
+
+// freshProvisioningPath returns name in dir when absent, otherwise the first
+// absent "name.provision-N". Existing files and symlinks are never reused.
+func freshProvisioningPath(dir, name string) (string, error) {
+	for i := 0; i < maxProvisioningOverlays; i++ {
+		candidate := name
+		if i > 0 {
+			candidate = fmt.Sprintf("%s.provision-%d", name, i)
+		}
+		path := filepath.Join(dir, candidate)
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			return path, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("too many provisioning overlays in %q; delete the VM or remove old overlays", dir)
 }

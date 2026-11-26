@@ -2,6 +2,7 @@ package kubevm
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"strings"
@@ -69,7 +70,7 @@ func prepareProvisioningStorage(uid string, payload map[string]any, entries []di
 		var err error
 		base, overlay, cleanupDir, err = vmconfig.NewProvisioningOverlay(uid, baseDisk)
 		if err != nil {
-			return nil, errors.New("vm: cannot prepare private provisioning storage")
+			return nil, fmt.Errorf("vm: cannot prepare private provisioning storage: %w", err)
 		}
 		spec, err := vmconfig.EncodeCOWBlockSpec(base, overlay)
 		if err != nil {

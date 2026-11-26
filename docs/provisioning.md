@@ -21,6 +21,10 @@ the daemon, and the daemon creates and syncs a private overlay before boot:
 
 Select a managed `--base-disk` or supply a single `--cow-block BASE=NEW_OVERLAY`.
 The overlay must not already exist; existing guest files are never replaced.
+Relaunching a UID with provisioning or SSH access starts from a fresh overlay
+in the existing `<uid>/` directory (`NAME.provision-N` when `NAME` is taken).
+Earlier overlays are kept, not reused or deleted; `delete` the stopped VM first
+to discard its previous overlay.
 Provisioning is not supported with snapshot restores. If provisioning or VM
 setup fails before the start request succeeds, the newly provisioned overlay is
 removed. After a successful start request, the overlay remains persistent even

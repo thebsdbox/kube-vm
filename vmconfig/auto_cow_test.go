@@ -113,8 +113,22 @@ func TestPrepareAutoCOWReusesButNeverDeletesExistingOverlay(t *testing.T) {
 	if err != nil || !bytes.Equal(got, contents) {
 		t.Fatalf("existing overlay removed or changed: %v", err)
 	}
-	if _, _, err := PrepareAutoCOW("vm1", []string{base}, true); err == nil {
-		t.Fatal("provisioning accepted an existing overlay")
+	fresh, cleanup, err := PrepareAutoCOW("vm1", []string{base}, true)
+	if err != nil {
+		t.Fatalf("provisioned relaunch rejected: %v", err)
+	}
+	u, _ = url.Parse(fresh[0])
+	next := u.Query().Get("overlay")
+	if next == overlay || filepath.Dir(next) != filepath.Dir(overlay) {
+		t.Fatalf("provisioning reused an existing overlay: %s", next)
+	}
+	if _, err := os.Lstat(next); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("provisioning target was precreated: %v", err)
+	}
+	cleanup()
+	got, err = os.ReadFile(overlay)
+	if err != nil || !bytes.Equal(got, contents) {
+		t.Fatalf("provisioning changed the existing overlay: %v", err)
 	}
 }
 

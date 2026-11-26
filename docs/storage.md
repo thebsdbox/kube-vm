@@ -124,7 +124,8 @@ continue to work. Catalog `--base-disk` already supplies automatic CoW even
 without the new option; its existing path and reuse behavior are unchanged.
 The option cannot be combined with checkpoint restore and requires a base or
 block input. Provisioning/SSH access still requires a fresh overlay and a
-supported raw ext4 base; provisioning several writable CoW disks remains
+supported raw ext4 base; a provisioned relaunch of the same UID gets a new
+`.provision-N` overlay and leaves the earlier one untouched. Provisioning several writable CoW disks remains
 ambiguous unless an explicit catalog base is selected.
 
 For the API, send boolean `auto_cow: true` with `base_disk`, a local `block`
