@@ -62,8 +62,9 @@ ULA) upstreams are blocked unless `allow_private` is set.
 
 The domains used by the selected agents' model APIs are added
 automatically (opt out with `--no-agent-domains`). The domains needed to
-install them (`nodejs.org` and `registry.npmjs.org`) are allowed temporarily
-while agents install, then removed; both changes are audited. Presets: `GitHub`, `Go modules`, `npm`, `PyPI` and
+install them (`nodejs.org` and `registry.npmjs.org`) and git (the Ubuntu,
+Debian and Alpine package mirrors) are allowed temporarily while agents
+install, then removed; both changes are audited. Presets: `GitHub`, `Go modules`, `npm`, `PyPI` and
 `Ubuntu archive`. Change the policy of a running session with
 `kubevmctl agent egress set` or the **Egress** tab. Recent decisions and
 counters are shown there and changes are audited.
@@ -182,8 +183,17 @@ docker build -f Dockerfiles/agentic --build-arg AGENTS="copilot claude" -t kube-
 
 Convert the image to a disk with the builder ([Build & sign images](images.md)).
 Then create sessions with `--install never`. With other images, the helper
-installs Node.js and the missing agents over the egress allowlist. Agent
+installs git, Node.js and the missing agents over the egress allowlist. Agent
 folder-trust settings are left at their defaults.
+
+Unless `--install never` is set, the helper installs git (and curl) with the
+guest's package manager (`apt-get`, `dnf`, `yum`, `apk` or `zypper`) when the
+image lacks them. The install phase shows the git version. Git is required
+when the session clones a repository (`--repo`): if it is missing and cannot
+be installed, provisioning stops at the install step and the error names the
+package mirrors the guest uses, so you can allow them (other distributions'
+mirrors are not added automatically) or add git to the image. Without a
+repository, a missing git is only a warning.
 
 `--install missing` (the default) keeps agents that the SSH user can already
 run; `--install always` reinstalls them. The helper installs into npm's

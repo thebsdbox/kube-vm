@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"kube-vm/control"
+	"kube-vm/pkg/agentic/egress"
 )
 
 const testToken = "ghp_testtoken0123456789"
@@ -57,7 +58,7 @@ func (g *fakeGuest) Run(ctx context.Context, cmd string, stdin io.Reader, out io
 			io.WriteString(out, "==> installing @github/copilot\nkube-vm-agent: "+fail+"\n")
 			return 1, nil
 		}
-		io.WriteString(out, "copilot installed 1.0.0\n")
+		io.WriteString(out, "git installed 2.43.0\ncopilot installed 1.0.0\n")
 	case strings.Contains(cmd, "'models'"):
 		g.mu.Lock()
 		stale, models := g.staleHelper, g.models
@@ -90,6 +91,31 @@ func (g *fakeGuest) Shell(context.Context, int, int) (io.ReadWriteCloser, error)
 func (g *fakeGuest) HostKey() string { return "SHA256:fakehostkey" }
 func (g *fakeGuest) Close() error    { return nil }
 
+// fakeEgress records the policies the manager sets on the VM's filter.
+type fakeEgress struct {
+	mu       sync.Mutex
+	policy   egress.Policy
+	policies []egress.Policy
+}
+
+func (f *fakeEgress) Policy() egress.Policy {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.policy
+}
+
+func (f *fakeEgress) SetPolicy(p egress.Policy) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.policy = p
+	f.policies = append(f.policies, p)
+	return nil
+}
+
+func (f *fakeEgress) Decisions() []egress.Decision { return nil }
+func (f *fakeEgress) Stats() egress.Stats          { return egress.Stats{} }
+func (f *fakeEgress) Active() bool                 { return true }
+
 type injected struct {
 	path         string
 	data         string
@@ -106,6 +132,7 @@ type harness struct {
 	injected  []injected
 	injectErr error
 	started   map[string]bool
+	egress    EgressController
 	stopped   []string
 	deleted   []string
 	// stopGate, when set, blocks Shutdown until it is closed.
@@ -152,6 +179,11 @@ func newHarness(t *testing.T) *harness {
 			},
 			ProtectMemory: func(string) error { return nil },
 			VSockSocket:   func(uid string) string { return "/run/kube-vm/" + uid + ".vsock" },
+			Egress: func(string) EgressController {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return h.egress
+			},
 		},
 		Dial: func(ctx context.Context, address, user string, key []byte, pinned string) (Guest, error) {
 			if address != "10.0.2.15:22" || user != "ubuntu" || string(key) != "PRIVATE KEY" {
@@ -182,11 +214,17 @@ func newHarness(t *testing.T) *harness {
 
 func (h *harness) create(t *testing.T, transport string) Session {
 	t.Helper()
-	s, err := h.m.Create("web:test", CreateRequest{
+	return h.createWith(t, CreateRequest{
 		Name: "demo", Agents: []string{"copilot"}, SecretTransport: transport,
 		Secrets: []SecretBinding{{Name: "copilot"}},
 		Payload: map[string]any{"base_disk": "ubuntu-agentic", "mem": 4096, "snapshot": ""},
 	})
+}
+
+// createWith creates a session and waits for provisioning to finish.
+func (h *harness) createWith(t *testing.T, req CreateRequest) Session {
+	t.Helper()
+	s, err := h.m.Create("web:test", req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,6 +342,67 @@ func TestManagerInjectsOverVSockAndRedactsPrompts(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestManagerInstallsGitForRepositoryClones(t *testing.T) {
+	h := newHarness(t)
+	policy, err := egress.NormalizePolicy(egress.Policy{Mode: egress.ModeAllowlist, Domains: []string{"github.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := &fakeEgress{policy: policy}
+	h.mu.Lock()
+	h.egress = filter
+	h.mu.Unlock()
+
+	plain := h.create(t, "")
+	s := h.createWith(t, CreateRequest{
+		Name: "repo", Agents: []string{"copilot"}, Egress: policy,
+		Secrets: []SecretBinding{{Name: "copilot"}}, Repository: "https://github.com/org/project.git",
+		Payload: map[string]any{"base_disk": "ubuntu-agentic"},
+	})
+	if plain.State != StateReady || s.State != StateReady {
+		t.Fatalf("sessions = %s (%s), %s (%s)", plain.State, plain.Error, s.State, s.Error)
+	}
+	var installs, clones []string
+	for _, cmd := range h.guest.commands {
+		if strings.Contains(cmd, "'install'") {
+			installs = append(installs, cmd)
+		}
+		if strings.Contains(cmd, "'clone'") {
+			clones = append(clones, cmd)
+		}
+	}
+	// Only the session with a repository requires git.
+	if len(installs) != 2 || strings.Contains(installs[0], "--require-git") ||
+		!strings.HasSuffix(installs[1], "'install' 'ubuntu' 'missing' '--require-git' 'copilot'") {
+		t.Fatalf("install commands = %q", installs)
+	}
+	if len(clones) != 1 || !strings.HasSuffix(clones[0], "'clone' 'https://github.com/org/project.git' 'project'") {
+		t.Fatalf("clone commands = %q", clones)
+	}
+	for _, p := range s.Phases {
+		if p.Name == "install" && !strings.Contains(p.Detail, "git installed 2.43.0") {
+			t.Fatalf("install phase = %+v", p)
+		}
+	}
+
+	// Both installs widen the allowlist with the package mirrors git is
+	// installed from, then restore it.
+	filter.mu.Lock()
+	defer filter.mu.Unlock()
+	if len(filter.policies) != 4 {
+		t.Fatalf("policies = %+v", filter.policies)
+	}
+	widened := strings.Join(filter.policies[2].Domains, ",")
+	for _, d := range []string{"archive.ubuntu.com", "deb.debian.org", "dl-cdn.alpinelinux.org", "nodejs.org", "registry.npmjs.org"} {
+		if !strings.Contains(widened, d) {
+			t.Fatalf("install allowlist %s lacks %s", widened, d)
+		}
+	}
+	if got := strings.Join(filter.policy.Domains, ","); got != "github.com" {
+		t.Fatalf("restored allowlist = %s", got)
+	}
 }
 
 func TestManagerRejectsSnapshotRestore(t *testing.T) {

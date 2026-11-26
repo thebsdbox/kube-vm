@@ -91,6 +91,68 @@ install_node() {
 	node --version
 }
 
+git_ok() { command -v git >/dev/null 2>&1; }
+
+# install_packages installs distribution packages with the guest's package
+# manager, under a 022 umask so every user can run them.
+install_packages() {
+	if command -v apt-get >/dev/null 2>&1; then
+		(
+			umask 022
+			export DEBIAN_FRONTEND=noninteractive
+			apt-get -o DPkg::Lock::Timeout=300 update -qq || true
+			apt-get -o DPkg::Lock::Timeout=300 install -y -qq --no-install-recommends "$@"
+		)
+	elif command -v dnf >/dev/null 2>&1; then
+		(umask 022 && dnf install -y -q "$@")
+	elif command -v yum >/dev/null 2>&1; then
+		(umask 022 && yum install -y -q "$@")
+	elif command -v apk >/dev/null 2>&1; then
+		(umask 022 && apk add --no-cache "$@")
+	elif command -v zypper >/dev/null 2>&1; then
+		(umask 022 && zypper --non-interactive install "$@")
+	else
+		echo "kube-vm-agent: warning: no supported package manager (apt-get, dnf, yum, apk or zypper) found" >&2
+		return 1
+	fi
+}
+
+# package_hosts lists the hosts the package manager downloads from, so a
+# failed install can name the domains the egress policy must allow.
+package_hosts() {
+	local hosts
+	hosts=$(cat /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources \
+		/etc/apk/repositories /etc/yum.repos.d/*.repo /etc/zypp/repos.d/*.repo 2>/dev/null |
+		grep -v '^[[:space:]]*#' | grep -oE 'https?://[A-Za-z0-9.-]+' | sed -E 's#^https?://##' | sort -u | paste -sd ' ' -) || true
+	[ -z "$hosts" ] || echo " ($hosts)"
+}
+
+# install_tools installs git, which repository clones and the agents use, and
+# curl when the image lacks them.
+install_tools() {
+	local packages=()
+	git_ok || packages+=(git)
+	command -v curl >/dev/null 2>&1 || packages+=(curl)
+	[ ${#packages[@]} -gt 0 ] || return 0
+	log "installing ${packages[*]} with the guest package manager"
+	install_packages "${packages[@]}" ca-certificates && return 0
+	echo "kube-vm-agent: warning: installing ${packages[*]} failed; allow the package mirrors$(package_hosts) in the egress policy or add the packages to the image" >&2
+}
+
+# check_git reports the git version; git is required to clone a repository.
+check_git() {
+	local need=$1 mode=$2
+	if git_ok; then
+		echo "git installed $(git --version 2>/dev/null | awk '{print $3}')"
+	elif [ "$need" != required ]; then
+		echo "kube-vm-agent: warning: git is not installed, so the agents cannot use git" >&2
+	elif [ "$mode" = never ]; then
+		die "git is required to clone the repository but is not installed and install=never; add git to the image or use install missing"
+	else
+		die "git is required to clone the repository but could not be installed; allow the package mirrors$(package_hosts) in the egress policy or add git to the image"
+	fi
+}
+
 npm_package() {
 	case "$1" in
 	copilot) echo @github/copilot ;; claude) echo @anthropic-ai/claude-code ;;
@@ -160,10 +222,20 @@ cmd_check() {
 
 cmd_install() {
 	require_root install
-	local user=${1:?user} mode=${2:?mode} agent installed
+	local user=${1:?user} mode=${2:?mode} git=optional agent installed
 	shift 2
+	if [ "${1:-}" = --require-git ]; then
+		git=required
+		shift
+	fi
 	valid_user "$user" || die "unknown user"
+	case "$mode" in
+	never) ;;
+	missing | always) install_tools ;;
+	*) die "invalid install mode" ;;
+	esac
 	command -v curl >/dev/null 2>&1 || die "curl is required in the guest image"
+	check_git "$git" "$mode"
 	for agent in "$@"; do
 		valid_agent "$agent" || die "unknown agent $agent"
 		installed=0
@@ -181,7 +253,6 @@ cmd_install() {
 			install_agent "$user" "$agent"
 			installed=1
 			;;
-		*) die "invalid install mode" ;;
 		esac
 		installed_report "$user" "$agent" "$installed"
 	done
@@ -471,7 +542,7 @@ cmd_cancel() {
 cmd_clone() {
 	local url=${1:?url} dir=${2:?dir}
 	[[ "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/%+-]+$ ]] || die "repository must be an https URL"
-	command -v git >/dev/null 2>&1 || die "git is required in the guest image"
+	git_ok || die "git is not installed in the guest; add git to the image or create the session with install missing"
 	load_secrets
 	if [ -d "$dir/.git" ]; then
 		log "repository already present at $dir"
@@ -497,7 +568,7 @@ main() {
 	models) cmd_models "$@" ;;
 	cancel) cmd_cancel "$@" ;;
 	clone) cmd_clone "$@" ;;
-	version) echo "kube-vm-agent 2" ;;
+	version) echo "kube-vm-agent 3" ;;
 	*) die "usage: kube-vm-agent check|install|setup|wipe|inject-stdin|start|run|models|cancel|clone" ;;
 	esac
 }

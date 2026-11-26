@@ -1175,7 +1175,7 @@ func (m *Manager) parseSetup(id, out string) error {
 func (m *Manager) installAgents(ctx context.Context, id string, r *runtime, actor string) error {
 	m.mu.Lock()
 	s := m.sessions[id]
-	agents, mode, uid := slices.Clone(s.Agents), s.Install, s.VMUID
+	agents, mode, uid, user, repository := slices.Clone(s.Agents), s.Install, s.VMUID, s.SSHUser, s.Repository
 	m.mu.Unlock()
 	m.setPhase(id, "install", "running", "")
 	var filter EgressController
@@ -1211,7 +1211,12 @@ func (m *Manager) installAgents(ctx context.Context, id string, r *runtime, acto
 	}
 	stepCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	args := append([]string{"install", s.SSHUser, mode}, agents...)
+	args := []string{"install", user, mode}
+	if repository != "" {
+		// The repository is cloned with git, so the install fails without it.
+		args = append(args, "--require-git")
+	}
+	args = append(args, agents...)
 	var out strings.Builder
 	if err := m.runChecked(stepCtx, id, r, "agent install", helperCommand(s, true, args...), nil, &out); err != nil {
 		if reason := helperError(out.String()); reason != "" {
@@ -1222,7 +1227,7 @@ func (m *Manager) installAgents(ctx context.Context, id string, r *runtime, acto
 	var versions []string
 	for _, line := range strings.Split(out.String(), "\n") {
 		if fields := strings.Fields(line); len(fields) >= 2 && fields[1] == "installed" {
-			if _, ok := lookupAgent(fields[0]); ok {
+			if _, ok := lookupAgent(fields[0]); ok || fields[0] == "git" {
 				versions = append(versions, line)
 			}
 		}

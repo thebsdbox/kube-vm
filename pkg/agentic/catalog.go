@@ -30,7 +30,13 @@ type Agent struct {
 	Service          string       `json:"service,omitempty"`
 }
 
-var nodeInstallDomains = []string{"nodejs.org", "registry.npmjs.org"}
+// installDomains are allowed while the helper installs Node.js and the agents'
+// npm packages, and git from the Ubuntu, Debian or Alpine package mirrors when
+// the image lacks it.
+var installDomains = []string{
+	"archive.ubuntu.com", "deb.debian.org", "dl-cdn.alpinelinux.org", "nodejs.org",
+	"ports.ubuntu.com", "registry.npmjs.org", "security.debian.org", "security.ubuntu.com",
+}
 
 var catalog = []Agent{
 	{
@@ -42,7 +48,7 @@ var catalog = []Agent{
 			{Env: "GITHUB_TOKEN", Description: "GitHub token"},
 		},
 		RuntimeDomains:   []string{"api.github.com", "github.com", "githubcopilot.com", "githubusercontent.com"},
-		InstallDomains:   nodeInstallDomains,
+		InstallDomains:   installDomains,
 		SupportsContinue: true, SupportsModel: true,
 	},
 	{
@@ -53,7 +59,7 @@ var catalog = []Agent{
 			{Env: "CLAUDE_CODE_OAUTH_TOKEN", Description: "Claude subscription token from claude setup-token"},
 		},
 		RuntimeDomains:   []string{"anthropic.com", "claude.ai"},
-		InstallDomains:   nodeInstallDomains,
+		InstallDomains:   installDomains,
 		SupportsContinue: true, SupportsModel: true,
 	},
 	{
@@ -64,7 +70,7 @@ var catalog = []Agent{
 			{Env: "OPENAI_API_KEY", Description: "OpenAI API key"},
 		},
 		RuntimeDomains:   []string{"chatgpt.com", "openai.com"},
-		InstallDomains:   nodeInstallDomains,
+		InstallDomains:   installDomains,
 		SupportsContinue: true, SupportsModel: true,
 	},
 	{
@@ -75,7 +81,7 @@ var catalog = []Agent{
 			{Env: "GOOGLE_API_KEY", Description: "Google Cloud API key"},
 		},
 		RuntimeDomains:   []string{"googleapis.com"},
-		InstallDomains:   nodeInstallDomains,
+		InstallDomains:   installDomains,
 		SupportsContinue: false, SupportsModel: true,
 	},
 	{
@@ -88,7 +94,7 @@ var catalog = []Agent{
 			{Env: "GEMINI_API_KEY", Description: "Gemini model provider key"},
 		},
 		RuntimeDomains:   []string{"anthropic.com", "googleapis.com", "openai.com", "openrouter.ai"},
-		InstallDomains:   nodeInstallDomains,
+		InstallDomains:   installDomains,
 		SupportsContinue: true,
 		Service:          "kube-vm-openclaw-gateway.service",
 	},
