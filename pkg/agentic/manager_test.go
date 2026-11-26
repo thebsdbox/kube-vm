@@ -94,6 +94,8 @@ type harness struct {
 	started   map[string]bool
 	stopped   []string
 	deleted   []string
+	// stopGate, when set, blocks Shutdown until it is closed.
+	stopGate chan struct{}
 }
 
 func newHarness(t *testing.T) *harness {
@@ -119,8 +121,12 @@ func newHarness(t *testing.T) *harness {
 			},
 			Shutdown: func(uid string) error {
 				h.mu.Lock()
-				defer h.mu.Unlock()
+				gate := h.stopGate
 				h.stopped = append(h.stopped, uid)
+				h.mu.Unlock()
+				if gate != nil {
+					<-gate
+				}
 				return nil
 			},
 			Delete: func(uid string) error {
@@ -358,6 +364,59 @@ func TestManagerReplacesFailedSession(t *testing.T) {
 	}
 	if reason != "replaced by a new session after a failed creation" {
 		t.Fatalf("replacement not audited: %v", h.auditTypes(failed.ID))
+	}
+}
+
+func TestManagerReplacesFailedSessionOnce(t *testing.T) {
+	h := newHarness(t)
+	h.guest.installFail = "copilot is not installed"
+	failed := h.create(t, "")
+	if failed.State != StateFailed {
+		t.Fatalf("first session = %s: %s", failed.State, failed.Error)
+	}
+	h.guest.mu.Lock()
+	h.guest.installFail = ""
+	h.guest.mu.Unlock()
+	gate := make(chan struct{})
+	h.mu.Lock()
+	h.stopGate = gate
+	h.mu.Unlock()
+
+	req := CreateRequest{Name: "demo", Agents: []string{"copilot"}, Payload: map[string]any{"base_disk": "ubuntu-agentic"}}
+	first := make(chan error, 1)
+	go func() {
+		_, err := h.m.Create("web:a", req)
+		first <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.mu.Lock()
+		stopping := len(h.stopped) > 0
+		h.mu.Unlock()
+		if stopping {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("replacement did not stop the failed VM")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// A second create while the first is replacing the session must not
+	// delete the VM again or call the replacement's VM an orphan.
+	if _, err := h.m.Create("web:b", req); err == nil || !strings.Contains(err.Error(), "already being removed; retry shortly") {
+		t.Fatalf("concurrent create error = %v", err)
+	}
+	close(gate)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.m.Create("web:b", req); err == nil || !strings.Contains(err.Error(), `agent session "demo" already exists`) {
+		t.Fatalf("create after replacement error = %v", err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.stopped) != 1 || len(h.deleted) != 1 {
+		t.Fatalf("failed VM removed more than once: stopped=%v deleted=%v", h.stopped, h.deleted)
 	}
 }
 

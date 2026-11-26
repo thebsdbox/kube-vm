@@ -174,6 +174,7 @@ type runtime struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	busy     bool
+	deleting bool          // a deleteSession call owns the session; guarded by Manager.mu
 	done     chan struct{} // closed when provisioning returns
 	guestMu  sync.Mutex
 	guest    Guest
@@ -664,6 +665,14 @@ func (m *Manager) Create(actor string, req CreateRequest) (Session, error) {
 		return Session{}, err
 	}
 	if details, err := m.backend.Examine(uid); err == nil {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for _, other := range m.sessions {
+			if other.Name == req.Name {
+				// A concurrent create took the name after replaceFailed.
+				return Session{}, sessionExistsError(other)
+			}
+		}
 		return Session{}, orphanVMError(uid, details.State)
 	}
 	now := m.now()
@@ -749,11 +758,14 @@ func (m *Manager) replaceFailed(actor, name string) error {
 	m.mu.Unlock()
 	m.logger.Info("agentic: replacing failed session", "session", id, "vm", uid)
 	if err := m.deleteSession(actor, id, map[string]any{"reason": "replaced by a new session after a failed creation", "error": cause}); err != nil {
+		if errors.Is(err, errDeleting) {
+			return fmt.Errorf("agent session %q failed earlier and is already being removed; retry shortly", name)
+		}
 		m.mu.Lock()
 		_, remains := m.sessions[id]
 		m.mu.Unlock()
 		if !remains {
-			// A concurrent create or delete removed it first.
+			// A concurrent delete finished first; Create re-checks the name.
 			return nil
 		}
 		return fmt.Errorf("agent session %q failed earlier and its VM %s could not be removed: %w", name, uid, err)
@@ -1524,16 +1536,32 @@ func (m *Manager) egressLoop() {
 // are retained.
 func (m *Manager) Delete(actor, id string) error { return m.deleteSession(actor, id, nil) }
 
-func (m *Manager) deleteSession(actor, id string, details map[string]any) error {
+var errDeleting = errors.New("agent session is already being deleted")
+
+func (m *Manager) deleteSession(actor, id string, details map[string]any) (err error) {
 	m.mu.Lock()
 	s, r, err := m.lookup(id)
 	if err != nil {
 		m.mu.Unlock()
 		return err
 	}
+	if r.deleting {
+		m.mu.Unlock()
+		return errDeleting
+	}
+	// Claim the session so a concurrent delete or replacement cannot remove
+	// the agent-NAME VM of a session created after this one is gone.
+	r.deleting = true
 	uid := s.VMUID
 	r.cancel()
 	m.mu.Unlock()
+	defer func() {
+		if err != nil {
+			m.mu.Lock()
+			r.deleting = false
+			m.mu.Unlock()
+		}
+	}()
 	if r.done != nil {
 		// Start is not cancellable; wait so a VM launched by an in-flight
 		// provision is stopped rather than orphaned.
