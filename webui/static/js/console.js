@@ -18,8 +18,11 @@ export function shareURL(sessionId, uid, mode, origin = window.location.origin) 
 // ConsoleSession polls a server-side console buffer from a byte offset so any
 // number of viewers can share it. Only the owner closes the server session.
 export class ConsoleSession {
-  constructor({id, uid, mode = 'rw', owner = false, onData, onStatus, onClosed}) {
+  // endpoint selects the session API; agent shells use their own
+  // token-only endpoints that are never reachable through share links.
+  constructor({id, uid, mode = 'rw', owner = false, onData, onStatus, onClosed, endpoint = '/api/v1/console'}) {
     this.id = id;
+    this.endpoint = endpoint;
     this.uid = uid || '';
     this.readOnly = mode === 'ro';
     this.owner = owner;
@@ -54,7 +57,7 @@ export class ConsoleSession {
     try {
       const params = {id: this.id, offset: this.offset};
       if (this.readOnly) params.console_mode = 'ro';
-      const body = await api('/api/v1/console/poll?' + qs(params), {silent401: this.readOnly});
+      const body = await api(this.endpoint + '/poll?' + qs(params), {silent401: this.readOnly});
       if (!this.active) return;
       this.failures = 0;
       if (typeof body.offset === 'number' && Number.isFinite(body.offset) && body.offset >= 0) this.offset = body.offset;
@@ -99,7 +102,7 @@ export class ConsoleSession {
     this.input = '';
     this.sending = this.sending.then(async () => {
       for (let i = 0; i < data.length; i += 2048) {
-        await api('/api/v1/console/input?' + qs({id: this.id}), {method: 'POST', headers: {'Content-Type': 'text/plain'}, body: data.slice(i, i + 2048)});
+        await api(this.endpoint + '/input?' + qs({id: this.id}), {method: 'POST', headers: {'Content-Type': 'text/plain'}, body: data.slice(i, i + 2048)});
       }
     }).catch(err => this.onStatus('error', 'Input failed: ' + errorText(err)));
   }
@@ -115,7 +118,7 @@ export class ConsoleSession {
     if (this.owner && !this.closed) {
       this.closed = true;
       try {
-        await api('/api/v1/console/close?' + qs({id: this.id}), {method: 'POST'});
+        await api(this.endpoint + '/close?' + qs({id: this.id}), {method: 'POST'});
       } catch (_) {}
     }
   }
@@ -126,9 +129,11 @@ const COLS_KEY = 'kubevm_web_console_cols';
 
 // ConsoleView is a terminal plus toolbar bound to one ConsoleSession.
 export class ConsoleView {
-  constructor({uid, standalone = false, onOpenRequest}) {
+  constructor({uid, standalone = false, onOpenRequest, overlayText = '', shareable = true}) {
     this.uid = uid;
     this.standalone = standalone;
+    this.overlayText = overlayText;
+    this.shareable = shareable && !standalone;
     this.onOpenRequest = onOpenRequest;
     this.session = null;
     this.statusDot = h('span', {class: 'status-dot status-idle', 'aria-hidden': 'true'});
@@ -163,7 +168,7 @@ export class ConsoleView {
           h('span', {class: 'console-status'}, this.statusDot, this.statusText)),
         h('div', {class: 'console-tools'}, this.sizeText, this.colsSelect,
           h('div', {class: 'btn-group'}, this.fontDown, this.fontUp), this.syncBtn, this.clearBtn, this.downloadBtn,
-          standalone ? null : this.shareBtn, standalone ? null : this.popBtn,
+          this.shareable ? this.shareBtn : null, this.shareable ? this.popBtn : null,
           this.connectBtn, this.disconnectBtn)),
       h('div', {class: 'console-frame'}, this.body, this.overlay));
     this.term = new Terminal(this.body, {
@@ -225,7 +230,7 @@ export class ConsoleView {
     if (!on) {
       this.overlay.replaceChildren(h('div', {class: 'console-overlay-card'},
         icon('terminal', 'icon-lg'),
-        h('p', null, this.session ? 'The console session has ended.' : 'Connect to the serial console of this VM.'),
+        h('p', null, this.session ? 'The console session has ended.' : this.overlayText || 'Connect to the serial console of this VM.'),
         this.standalone || !this.onOpenRequest ? null : button('Connect console', {variant: 'primary', icon: 'terminal', onClick: () => this.onOpenRequest()})));
       this.overlay.hidden = false;
     } else {

@@ -30,6 +30,10 @@ a Unix-socket daemon, a CLI and an optional browser UI.
 - **Offline disk forensics:** compare CoW overlays with their original bases
   using `kube-vmctl disk inspect`, including file changes, hashes, metadata and
   retained block-write history; export reports as JSON.
+- **Agentic VMs:** provision VMs with Copilot CLI, Claude Code, Codex, Gemini
+  or OpenClaw, inject API keys from an encrypted vault, relay prompts, limit
+  egress to allowed domains and audit every interaction. See
+  [Agentic VMs](docs/agentic.md).
 - **OpenShell integration (experimental):** a standalone
   [OpenShell compute driver](openshell-driver-kube-vm/README.md) uses kube-vm
   with the native OpenShell supervisor and guest sandbox runtime.
@@ -53,6 +57,7 @@ Follow [Install & build](docs/install.md), then
 | [Pause & checkpoint](docs/lifecycle.md) | Pause RAM in place or on disk, save complete checkpoints, and restore on compatible hosts. |
 | [Storage & boot options](docs/storage.md) | Inspect storage metrics, attach raw and CoW disks, and choose ISO or experimental firmware boot. |
 | [Network VMs](docs/networking.md) | Configure TAP, NAT, multiple interfaces, DHCP and guest connectivity. |
+| [Agentic VMs](docs/agentic.md) | Run coding agents in VMs with vaulted keys, prompt relay, egress allowlists and audit. |
 | [Web UI & API](docs/web-api.md) | Use the browser console, inspect metrics, and call authenticated VM endpoints. |
 
 Read the [illustrated web documentation](docs/web/index.html) for the same

@@ -11,6 +11,7 @@ const pages = {
   create: () => import('./pages/create.js'),
   library: () => import('./pages/library.js'),
   automation: () => import('./pages/automation.js'),
+  agentic: () => import('./pages/agentic.js'),
   network: () => import('./pages/network.js'),
   ports: () => import('./pages/ports.js'),
   security: () => import('./pages/security.js'),
@@ -25,7 +26,8 @@ const NAV = [
   {group: 'Provision', items: [
     {id: 'create', label: 'New machine', icon: 'plus', href: '#/create'},
     {id: 'library', label: 'Library', icon: 'library', href: '#/library'},
-    {id: 'automation', label: 'Automation', icon: 'automation', href: '#/automation'}
+    {id: 'automation', label: 'Automation', icon: 'automation', href: '#/automation'},
+    {id: 'agentic', label: 'Agentic', icon: 'agent', href: '#/agentic'}
   ]},
   {group: 'Infrastructure', items: [
     {id: 'network', label: 'Network switch', icon: 'switch', href: '#/network'},

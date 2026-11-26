@@ -1,0 +1,381 @@
+#!/bin/bash
+# kube-vm-agent: guest helper uploaded by the kube-vm agentic manager.
+#
+# It lives on a private tmpfs (/run/kube-vm-agent) and is re-uploaded on every
+# bootstrap, so the host controls the exact version that runs. Privileged
+# commands are invoked with sudo -n; "run" executes as the SSH user.
+#
+# Secrets are sourced from a 0400 shell file owned by the SSH user. The file is
+# either a kube-vm-init memory-file bind mount under /etc/kube-vm-agent (vsock)
+# or a file on the /run/kube-vm-agent tmpfs (SSH). Neither reaches disk.
+set -euo pipefail
+umask 077
+
+RUN_DIR=/run/kube-vm-agent
+ETC_DIR=/etc/kube-vm-agent
+SECRET_FILES=("$RUN_DIR/secrets.sh" "$RUN_DIR/secrets.env" "$ETC_DIR/secrets.sh" "$ETC_DIR/secrets.env")
+NODE_MAJOR=24
+OPENCLAW_PORT=18789
+export PATH="${HOME:-/root}/.local/bin:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH"
+
+die() { echo "kube-vm-agent: $*" >&2; exit 1; }
+log() { echo "==> $*"; }
+
+require_root() { [ "$(id -u)" -eq 0 ] || die "$1 must run as root"; }
+
+valid_agent() {
+	case "$1" in copilot | claude | codex | gemini | openclaw) return 0 ;; esac
+	return 1
+}
+
+valid_user() {
+	[[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*[$]?$ ]] && id -u "$1" >/dev/null 2>&1
+}
+
+user_home() { getent passwd "$1" | cut -d: -f6; }
+
+as_user() {
+	local user=$1
+	shift
+	if [ "$(id -un)" = "$user" ]; then
+		"$@"
+	else
+		sudo -n -u "$user" -H env PATH="$(user_home "$user")/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@"
+	fi
+}
+
+agent_bin() {
+	case "$1" in
+	copilot) echo copilot ;; claude) echo claude ;; codex) echo codex ;;
+	gemini) echo gemini ;; openclaw) echo openclaw ;;
+	esac
+}
+
+agent_installed() {
+	local user=$1 bin
+	bin=$(agent_bin "$2")
+	as_user "$user" bash -c 'command -v "$1" >/dev/null 2>&1' _ "$bin"
+}
+
+node_ok() {
+	command -v node >/dev/null 2>&1 || return 1
+	local major
+	major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null) || return 1
+	[ "$major" -ge 22 ]
+}
+
+install_node() {
+	node_ok && return 0
+	local arch tarball sums dir
+	case "$(uname -m)" in
+	x86_64) arch=x64 ;; aarch64 | arm64) arch=arm64 ;;
+	*) die "unsupported architecture $(uname -m) for Node.js" ;;
+	esac
+	log "installing Node.js $NODE_MAJOR.x from nodejs.org"
+	dir=$(mktemp -d)
+	sums=$(curl -fsSL "https://nodejs.org/dist/latest-v$NODE_MAJOR.x/SHASUMS256.txt")
+	tarball=$(awk -v s="-linux-$arch.tar.gz" 'index($2, s) && $2 ~ /^node-v[0-9.]+-linux-/ {print $2; exit}' <<<"$sums")
+	[ -n "$tarball" ] || die "could not resolve the Node.js release tarball"
+	curl -fsSL -o "$dir/$tarball" "https://nodejs.org/dist/latest-v$NODE_MAJOR.x/$tarball"
+	(cd "$dir" && grep " $tarball\$" <<<"$sums" | sha256sum -c --quiet -) || die "Node.js checksum mismatch"
+	tar -xzf "$dir/$tarball" -C /usr/local --strip-components=1 --no-same-owner
+	rm -rf "$dir"
+	node --version
+}
+
+npm_package() {
+	case "$1" in
+	copilot) echo @github/copilot ;; claude) echo @anthropic-ai/claude-code ;;
+	codex) echo @openai/codex ;; gemini) echo @google/gemini-cli ;;
+	openclaw) echo openclaw@latest ;;
+	esac
+}
+
+# install_agent installs the agent's official npm package into /usr/local,
+# matching the kube-vm agentic image.
+install_agent() {
+	local pkg
+	pkg=$(npm_package "$2")
+	install_node
+	log "installing $pkg"
+	npm install -g --no-fund --no-audit "$pkg"
+}
+
+cmd_check() {
+	local user=${1:?user} agent bin version
+	shift
+	for agent in "$@"; do
+		valid_agent "$agent" || die "unknown agent $agent"
+		bin=$(agent_bin "$agent")
+		if agent_installed "$user" "$agent"; then
+			version=$(as_user "$user" "$bin" --version 2>/dev/null | head -n1 || true)
+			echo "$agent installed ${version:-unknown}"
+		else
+			echo "$agent missing"
+		fi
+	done
+}
+
+cmd_install() {
+	require_root install
+	local user=${1:?user} mode=${2:?mode} agent
+	shift 2
+	valid_user "$user" || die "unknown user"
+	command -v curl >/dev/null 2>&1 || die "curl is required in the guest image"
+	for agent in "$@"; do
+		valid_agent "$agent" || die "unknown agent $agent"
+		case "$mode" in
+		never) agent_installed "$user" "$agent" || die "$agent is not installed and install=never" ;;
+		missing)
+			if agent_installed "$user" "$agent"; then
+				log "$agent already installed"
+			else
+				install_agent "$user" "$agent"
+			fi
+			;;
+		always) install_agent "$user" "$agent" ;;
+		*) die "invalid install mode" ;;
+		esac
+		agent_installed "$user" "$agent" || die "$agent installation did not produce $(agent_bin "$agent") on PATH"
+	done
+	cmd_check "$user" "$@"
+}
+
+cmd_setup() {
+	require_root setup
+	local user=${1:?user} home
+	valid_user "$user" || die "unknown user"
+	home=$(user_home "$user")
+	install -d -m 0755 -o root -g root "$ETC_DIR"
+	install -d -m 0700 -o "$user" -g "$(id -gn "$user")" "$home/.kube-vm-agent" "$home/.kube-vm-agent/runs"
+	if [ -r /proc/sys/kernel/core_pattern ] && [ "$(head -c1 /proc/sys/kernel/core_pattern)" = "|" ]; then
+		log "disabling piped core dumps so secrets cannot leave memory"
+		echo core >/proc/sys/kernel/core_pattern || true
+	fi
+	if [ -n "$(tail -n +2 /proc/swaps 2>/dev/null)" ]; then
+		log "disabling guest swap so secrets stay in RAM"
+		swapoff -a || true
+	fi
+	echo "uid=$(id -u "$user") gid=$(id -g "$user") home=$home"
+}
+
+is_mounted() { awk -v p="$1" '$5 == p { found = 1 } END { exit !found }' /proc/self/mountinfo; }
+
+cmd_wipe() {
+	require_root wipe
+	local f i
+	for f in "${SECRET_FILES[@]}"; do
+		for i in $(seq 1 32); do
+			is_mounted "$f" || break
+			umount "$f" 2>/dev/null || umount -l "$f"
+		done
+		if [ -f "$f" ]; then
+			shred -u "$f" 2>/dev/null || rm -f "$f"
+		fi
+	done
+	echo wiped
+}
+
+# inject-stdin <user> <secrets.sh|secrets.env> writes stdin to the tmpfs.
+cmd_inject_stdin() {
+	require_root inject-stdin
+	local user=${1:?user} name=${2:?name} tmp
+	valid_user "$user" || die "unknown user"
+	case "$name" in secrets.sh | secrets.env) ;; *) die "invalid secret file" ;; esac
+	[ "$(stat -f -c %T "$RUN_DIR")" = tmpfs ] || die "$RUN_DIR is not a tmpfs"
+	tmp=$(mktemp "$RUN_DIR/.inject.XXXXXX")
+	cat >"$tmp"
+	chown "$user:$(id -gn "$user")" "$tmp"
+	chmod 0400 "$tmp"
+	mv -f "$tmp" "$RUN_DIR/$name"
+	echo "injected $name"
+}
+
+has_systemd() { [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; }
+
+env_files() {
+	local f
+	for f in "$RUN_DIR/secrets.env" "$ETC_DIR/secrets.env"; do
+		echo "EnvironmentFile=-$f"
+	done
+}
+
+cmd_start() {
+	require_root start
+	local user=${1:?user} agent unit
+	shift
+	valid_user "$user" || die "unknown user"
+	for agent in "$@"; do
+		[ "$agent" = openclaw ] || continue
+		as_user "$user" bash -c 'openclaw config set gateway.mode local >/dev/null 2>&1 || true'
+		if has_systemd; then
+			unit=/run/systemd/system/kube-vm-openclaw-gateway.service
+			cat >"$unit" <<EOF
+[Unit]
+Description=OpenClaw gateway (kube-vm agentic)
+After=network-online.target
+
+[Service]
+User=$user
+Environment=HOME=$(user_home "$user")
+Environment=PATH=$(user_home "$user")/.local/bin:/usr/local/bin:/usr/bin:/bin
+$(env_files)
+ExecStart=/usr/bin/env openclaw gateway --port $OPENCLAW_PORT --bind loopback
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+			systemctl daemon-reload
+			systemctl restart kube-vm-openclaw-gateway.service
+			log "started kube-vm-openclaw-gateway.service"
+		else
+			pkill -u "$user" -f 'openclaw gateway' 2>/dev/null || true
+			as_user "$user" setsid bash -c 'for f in /run/kube-vm-agent/secrets.sh /etc/kube-vm-agent/secrets.sh; do [ -r "$f" ] && . "$f"; done; exec openclaw gateway --port '"$OPENCLAW_PORT"' --bind loopback' \
+				</dev/null >>"$(user_home "$user")/.kube-vm-agent/openclaw-gateway.log" 2>&1 &
+			log "started OpenClaw gateway without systemd"
+		fi
+	done
+	echo started
+}
+
+load_secrets() {
+	local f
+	for f in "$RUN_DIR/secrets.sh" "$ETC_DIR/secrets.sh"; do
+		if [ -r "$f" ] && [ -s "$f" ]; then
+			set -a
+			# shellcheck disable=SC1090
+			. "$f"
+			set +a
+			return 0
+		fi
+	done
+	echo "kube-vm-agent: warning: no injected secrets found" >&2
+}
+
+valid_id() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; }
+
+# run <agent> --id ID [--timeout SEC] [--continue] [--model M] [--workdir DIR]
+# reads the prompt from stdin and streams merged output.
+cmd_run() {
+	local agent=${1:?agent} id="" timeout=1800 cont=0 model="" workdir="$HOME" prompt state
+	shift
+	valid_agent "$agent" || die "unknown agent"
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--id) id=$2; shift 2 ;;
+		--timeout) timeout=$2; shift 2 ;;
+		--continue) cont=1; shift ;;
+		--model) model=$2; shift 2 ;;
+		--workdir) workdir=$2; shift 2 ;;
+		*) die "unknown run flag $1" ;;
+		esac
+	done
+	valid_id "$id" || die "invalid run id"
+	[[ "$timeout" =~ ^[0-9]{1,6}$ ]] || die "invalid timeout"
+	[ -z "$model" ] || [[ "$model" =~ ^[A-Za-z0-9._:/-]{1,100}$ ]] || die "invalid model"
+	prompt=$(cat)
+	[ -n "$prompt" ] || die "empty prompt"
+	state="$HOME/.kube-vm-agent/runs"
+	mkdir -p "$state"
+	[ -d "$workdir" ] || workdir="$HOME"
+	cd "$workdir"
+	load_secrets
+	export KUBE_VM_AGENT_RUN_ID="$id" CI=1 NO_COLOR=1 TERM=dumb
+	local -a cmd
+	case "$agent" in
+	copilot)
+		cmd=(copilot -p "$prompt" --allow-all-tools --no-ask-user)
+		if [ "$cont" = 1 ]; then cmd+=(--continue); fi
+		if [ -n "$model" ]; then cmd+=(--model "$model"); fi
+		;;
+	claude)
+		if [ "$(id -u)" -eq 0 ]; then export IS_SANDBOX=1; fi
+		cmd=(claude -p "$prompt" --dangerously-skip-permissions)
+		if [ "$cont" = 1 ]; then cmd+=(--continue); fi
+		if [ -n "$model" ]; then cmd+=(--model "$model"); fi
+		;;
+	codex)
+		if [ -z "${CODEX_API_KEY:-}" ] && [ -n "${OPENAI_API_KEY:-}" ]; then export CODEX_API_KEY="$OPENAI_API_KEY"; fi
+		if [ "$cont" = 1 ]; then
+			cmd=(codex exec resume --last --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox)
+		else
+			cmd=(codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox)
+		fi
+		if [ -n "$model" ]; then cmd+=(--model "$model"); fi
+		cmd+=("$prompt")
+		;;
+	gemini)
+		cmd=(gemini -p "$prompt" --yolo)
+		if [ -n "$model" ]; then cmd+=(--model "$model"); fi
+		;;
+	openclaw)
+		local session=kube-vm
+		if [ "$cont" != 1 ]; then session="kube-vm-$id"; fi
+		cmd=(openclaw agent --local --session-id "$session" --message "$prompt")
+		;;
+	esac
+	# A new session makes the agent and its children one process group that
+	# "cancel" can signal; timeout bounds runaway prompts.
+	setsid bash -c 'echo $$ >"$1"; shift; exec timeout --kill-after=10 "$@"' _ "$state/$id.pid" "${timeout}s" "${cmd[@]}" </dev/null 2>&1 &
+	local child=$! status=0
+	wait "$child" || status=$?
+	rm -f "$state/$id.pid"
+	if [ "$status" -eq 124 ]; then echo "kube-vm-agent: prompt timed out after ${timeout}s" >&2; fi
+	exit "$status"
+}
+
+cmd_cancel() {
+	local id=${1:?id} pidfile pid i
+	valid_id "$id" || die "invalid run id"
+	pidfile="$HOME/.kube-vm-agent/runs/$id.pid"
+	[ -f "$pidfile" ] || { echo "not running"; return 0; }
+	pid=$(cat "$pidfile")
+	[[ "$pid" =~ ^[0-9]+$ ]] || die "invalid pid file"
+	kill -TERM -- "-$pid" 2>/dev/null || true
+	for i in $(seq 1 20); do
+		kill -0 -- "-$pid" 2>/dev/null || { echo cancelled; return 0; }
+		sleep 0.25
+	done
+	kill -KILL -- "-$pid" 2>/dev/null || true
+	echo killed
+}
+
+# clone <https-url> <dir> clones with GH_TOKEN/GITHUB_TOKEN supplied through a
+# credential helper so tokens never appear in argv or .git/config.
+cmd_clone() {
+	local url=${1:?url} dir=${2:?dir}
+	[[ "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/%+-]+$ ]] || die "repository must be an https URL"
+	command -v git >/dev/null 2>&1 || die "git is required in the guest image"
+	load_secrets
+	if [ -d "$dir/.git" ]; then
+		log "repository already present at $dir"
+		return 0
+	fi
+	mkdir -p "$(dirname "$dir")"
+	# shellcheck disable=SC2016
+	git -c credential.helper='!f() { test "$1" = get || exit 0; t="${GH_TOKEN:-${GITHUB_TOKEN:-${COPILOT_GITHUB_TOKEN:-}}}"; test -n "$t" || exit 0; echo username=x-access-token; echo "password=$t"; }; f' \
+		clone --progress "$url" "$dir" 2>&1
+}
+
+main() {
+	local command=${1:-}
+	if [ $# -gt 0 ]; then shift; fi
+	case "$command" in
+	check) cmd_check "$@" ;;
+	install) cmd_install "$@" ;;
+	setup) cmd_setup "$@" ;;
+	wipe) cmd_wipe ;;
+	inject-stdin) cmd_inject_stdin "$@" ;;
+	start) cmd_start "$@" ;;
+	run) cmd_run "$@" ;;
+	cancel) cmd_cancel "$@" ;;
+	clone) cmd_clone "$@" ;;
+	version) echo "kube-vm-agent 1" ;;
+	*) die "usage: kube-vm-agent check|install|setup|wipe|inject-stdin|start|run|cancel|clone" ;;
+	esac
+}
+
+main "$@"

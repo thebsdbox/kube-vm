@@ -1,0 +1,189 @@
+# Agentic VMs
+
+An agentic session is a kube-vm VM provisioned with coding agents ready to run:
+GitHub Copilot CLI, Claude Code, OpenAI Codex, Gemini CLI and OpenClaw. The
+daemon holds API keys in an encrypted vault, injects them before the agents
+start, relays prompts over SSH, restricts outbound traffic to allowed domains
+and records every interaction in a timestamped, hash-chained audit log.
+
+Use it from `kubevmctl agent …` or **Provision → Agentic** in the web UI.
+
+![Agentic overview](images/agentic/01-overview.png)
+
+## How it works
+
+1. **Vault.** Store API keys with `kubevmctl agent secret set` or the
+   **Vault** tab. Values are sealed with AES-256-GCM in `vault.json`; only
+   names, target environment variables and fingerprints are ever returned.
+2. **Create.** The daemon starts a VM from a library base disk (ideally the
+   [agentic image](#build-the-agentic-image)) with a generated SSH key and NAT
+   networking. If you set an egress policy, the VM's interface is attached to
+   the egress filter before the guest runs.
+3. **Provision.** Over SSH (the host key is pinned on first use or checked
+   against `--host-key`) the daemon uploads the guest helper to the
+   `/run/kube-vm-agent` tmpfs, installs missing agents, clones an optional
+   repository, injects keys and starts agent services (the OpenClaw gateway).
+4. **Prompt.** Prompts run as the SSH user through the helper. Output is
+   streamed live, stored per prompt and redacted of injected key values.
+5. **Audit.** Every vault change, session change, injection, prompt, output
+   summary, cancellation, shell open and egress change is appended to
+   `audit.jsonl` with a UTC timestamp, actor and SHA-256 chain hash.
+
+![Create session](images/agentic/02-create.png)
+
+## Key injection
+
+Keys reach the guest in memory only, before any agent starts. Choose a
+transport per session:
+
+| Transport | Mechanism | Notes |
+| --- | --- | --- |
+| `auto` (default) | kube-vm-init vsock memory files, with SSH tmpfs as a fallback | The fallback is audited as `secrets.transport_fallback`. |
+| `vsock` | kube-vm-init receives `/etc/kube-vm-agent/secrets.sh` and `secrets.env` over vsock port 1024 as 0400 memory-file bind mounts owned by the agent user | Requires kube-vm-init in the guest. A failure fails the session. |
+| `ssh` | The helper writes `secrets.sh`/`secrets.env` at mode 0400 to the `/run/kube-vm-agent` tmpfs | Works on any image with SSH and a tmpfs. |
+
+`vsock` and `auto` enable vsock and memory protection (`--protect-memory`) on
+the VM. Bind a key to a different variable with `--secret NAME=ENV_VAR`.
+After rotating a vault key, run `kubevmctl agent inject SESSION` (or
+**Re-inject keys**) to replace the guest copies and restart agent services.
+The general memory-file mechanism is described in
+[Provision guest files & SSH](provisioning.md).
+
+![Vault](images/agentic/08-vault.png)
+
+## Egress control
+
+The egress filter works at layer 7. iptables redirects the guest's DNS,
+HTTP and TLS traffic to host proxies, which allow a connection only when the
+DNS name, HTTP `Host` or TLS SNI matches the allowlist. All other forwarded
+traffic and guest IPv6 is dropped. `example.com` matches the domain and its
+subdomains; `*.example.com` matches subdomains only. Private (RFC1918, CGNAT,
+ULA) upstreams are blocked unless `allow_private` is set.
+
+The domains used by the selected agents' model APIs are added
+automatically (opt out with `--no-agent-domains`). The domains needed to
+install them (`nodejs.org` and `registry.npmjs.org`) are allowed temporarily
+while agents install, then removed; both changes are audited. Presets: `GitHub`, `Go modules`, `npm`, `PyPI` and
+`Ubuntu archive`. Change the policy of a running session with
+`kubevmctl agent egress set` or the **Egress** tab. Recent decisions and
+counters are shown there and changes are audited.
+
+![Egress](images/agentic/05-egress.png)
+
+The VM `start` action also accepts the filter directly:
+
+```json
+{"egress": {"mode": "allowlist", "domains": ["github.com"], "allow_private": false}}
+```
+
+## CLI
+
+```bash
+# Store keys (read from stdin or --from-file; never echoed).
+kubevmctl agent secret set copilot-token --env COPILOT_GITHUB_TOKEN < token.txt
+kubevmctl agent secret list
+
+# Provision a VM with Copilot, allowing only GitHub and the Copilot APIs.
+kubevmctl agent create review --agent copilot --base-disk agentic.ext4 \
+  --secret copilot-token --preset GitHub --repo https://github.com/org/repo \
+  --install never --wait
+
+# Run prompts. Ctrl-C once cancels the run in the VM.
+kubevmctl agent prompt review "Summarise the open TODOs in this repository"
+kubevmctl agent prompt review --continue -f follow-up.md
+kubevmctl agent prompt review --detach "Run the test suite"   # prints the ID
+kubevmctl agent output review <PROMPT_ID>
+
+# Inspect and control.
+kubevmctl agent list
+kubevmctl agent logs review -f
+kubevmctl agent egress get review
+kubevmctl agent egress set review --allow proxy.golang.org
+kubevmctl agent audit review --verify
+kubevmctl agent delete review          # the audit trail is kept
+```
+
+`kubevmctl agent catalog` lists the agents, the variables they read and the
+presets. `create` also accepts `--template`, `--payload-file`, `--mem`,
+`--cpu`, `--ssh-user`, `--workdir`, `--transport`, `--egress-mode open` and
+`--allow-private`.
+
+## Web UI
+
+**Provision → Agentic** lists the sessions and vault keys. A session has these
+tabs:
+
+- **Prompts**: a prompt composer (agent, model, continue, timeout) with live
+  streamed output, history, cancel and re-run.
+- **Terminal**: an interactive shell as the agent user.
+- **Provisioning**: the live provisioning log.
+- **Egress**: the policy, counters and recent decisions.
+- **Audit**: the session's events, with chain verification.
+
+![Prompts](images/agentic/03-prompts.png)
+![Provisioning](images/agentic/04-provisioning.png)
+![Audit](images/agentic/06-audit.png)
+![Failed session](images/agentic/07-failed.png)
+
+## Build the agentic image
+
+`Dockerfiles/agentic` (also offered as a builder preset) builds an Ubuntu 24.04
+systemd image with OpenSSH, git, Node.js 24 (checksum-verified) and the agents
+installed from their official npm packages. The image has:
+
+- an `ubuntu` user with key-only SSH and passwordless sudo;
+- no password logins and no root SSH;
+- `/etc/kube-vm-agent` ready for memory files.
+
+```bash
+docker build -f Dockerfiles/agentic -t kube-vm-agentic Dockerfiles
+docker build -f Dockerfiles/agentic --build-arg AGENTS="copilot claude" -t kube-vm-agentic Dockerfiles
+```
+
+Convert the image to a disk with the builder ([Build & sign images](images.md)).
+Then create sessions with `--install never`. With other images, the helper
+installs Node.js and the missing agents over the egress allowlist. Agent
+folder-trust settings are left at their defaults.
+
+## HTTP API
+
+All endpoints require the web token. They return `503` when no token or store
+is configured and are never reachable through read-only console share links.
+Bodies are strict JSON.
+
+| Method & path | Purpose |
+| --- | --- |
+| `GET /api/v1/agentic` | Catalog, presets, sessions and vault metadata |
+| `GET, POST, DELETE /api/v1/agentic/secrets` | List, put (`name`, `env`, `description`, `value`) or delete (`?name=`) keys |
+| `GET, POST, DELETE /api/v1/agentic/sessions` | List or get (`?id=`), create, or delete sessions |
+| `POST /api/v1/agentic/sessions/inject?id=` | Re-inject keys |
+| `GET /api/v1/agentic/sessions/log?id=&offset=` | Provisioning log |
+| `GET, PUT /api/v1/agentic/sessions/egress?id=` | Read or replace the egress policy |
+| `POST /api/v1/agentic/sessions/shell?id=&cols=&rows=` | Open a shell, then use `/api/v1/agentic/shell/{poll,input,close}` |
+| `POST, DELETE /api/v1/agentic/prompts` | Submit a prompt, or cancel one (`?session=&id=`) |
+| `GET /api/v1/agentic/prompts/stream?session=&id=&offset=` | Prompt output from an offset |
+| `GET /api/v1/agentic/audit`, `GET /api/v1/agentic/audit/verify` | Audit events and chain verification |
+
+The control socket exposes the same operations through the `agent` action
+(`{"op": "session.create", …}`), which `kubevmctl agent` uses.
+
+## Storage and limitations
+
+State lives in an `agentic/` directory beside the saved configurations (under
+`--vm-dir`, or beside the socket):
+
+- `vault.key` and `vault.json`
+- `sessions.json`
+- `audit.jsonl`
+- per-session logs, with every file mode 0600
+
+Limitations:
+
+- **The vault key is stored on disk next to the vault.** Protect the directory
+  and its backups as secrets.
+- **Egress filtering is by hostname only.** An agent can still send data to
+  any allowed domain, including through DNS names under it.
+- **Actors are not authenticated on the control socket.** The control-socket
+  actor is reported by the client. Web actors are `web:<remote address>`.
+- **Agents' headless flags may change.** They follow each agent's documented
+  CLI and can change between agent releases.

@@ -100,6 +100,9 @@ never in the CLI process.
 
 ### HTTP endpoints
 
+Agentic session endpoints (`/api/v1/agentic/...`) are documented in
+[Agentic VMs](agentic.md#http-api).
+
 #### Memory-encryption keys
 
 `GET /api/v1/memory-keys` returns status and retained fingerprint IDs, never raw
