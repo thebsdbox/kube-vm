@@ -137,6 +137,56 @@ func TestRedactingWriterHandlesSplitSecrets(t *testing.T) {
 	}
 }
 
+func TestRedactorHandlesEscapeSequences(t *testing.T) {
+	const secret = "sk-ant-0123456789"
+	r := NewRedactor(map[string][]byte{"key": []byte(secret)})
+	for _, tc := range []struct{ in, want string }{
+		{"plain text", "plain text"},
+		{"\x1b[1mplain\x1b[0m " + secret, "\x1b[1mplain\x1b[0m [REDACTED:key]"},
+		// grep --color highlighting the start of a match.
+		{"x=\x1b[01;31m\x1b[Ksk-ant-\x1b[m\x1b[K0123456789\n", "x=\x1b[01;31m\x1b[K[REDACTED:key]\x1b[m\x1b[K\n"},
+		// Syntax highlighting splitting the value, then resetting.
+		{"\x1b[32msk\x1b[33m-ant-01234\x1b[38;2;1;2;3m56789\x1b[0m!", "\x1b[32m[REDACTED:key]\x1b[33m\x1b[38;2;1;2;3m\x1b[0m!"},
+		// A hyperlink to the value and a charset switch inside it.
+		{"\x1b]8;;https://example.com/?k=" + secret + "\x1b\\link\x1b]8;;\x07", "\x1b]8;;https://example.com/?k=[REDACTED:key]\x1b\\link\x1b]8;;\x07"},
+		{"sk-ant-\x1b(B0123456789", "[REDACTED:key]\x1b(B"},
+		// A malformed sequence does not hide the value.
+		{"\x1b[12\x01sk-ant-0123456789", "\x1b[12\x01[REDACTED:key]"},
+	} {
+		if got := r.String(tc.in); got != tc.want {
+			t.Errorf("String(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	// An unterminated string sequence ends after its bound, so the text that
+	// follows is still checked.
+	long := "\x1b]0;" + strings.Repeat("t", maxStringSeq) + "sk-ant-\x1b[m0123456789"
+	if got := r.String(long); strings.Contains(got, "0123456789") {
+		t.Errorf("value after an overlong sequence not redacted: %q", got[len(got)-40:])
+	}
+}
+
+func TestRedactingWriterHandlesSecretsSplitByEscapes(t *testing.T) {
+	r := NewRedactor(map[string][]byte{"key": []byte("sk-ant-0123456789")})
+	input := "a \x1b[01;31m\x1b[Ksk-ant-\x1b[m\x1b[K0123\x1b[1m456789\x1b[0m b \x1b]8;;http://h/sk-ant-0123456789\x1b\\x\x1b]8;;\x1b\\ end"
+	want := "a \x1b[01;31m\x1b[K[REDACTED:key]\x1b[m\x1b[K\x1b[1m\x1b[0m b \x1b]8;;http://h/[REDACTED:key]\x1b\\x\x1b]8;;\x1b\\ end"
+	// Every chunk size splits the value and the sequences at different points.
+	for size := 1; size <= len(input); size++ {
+		var out bytes.Buffer
+		w := r.Writer(&out)
+		for i := 0; i < len(input); i += size {
+			if _, err := w.Write([]byte(input[i:min(i+size, len(input))])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != want {
+			t.Fatalf("chunk size %d: got %q, want %q", size, out.String(), want)
+		}
+	}
+}
+
 func TestReadLogStopsAtUTF8Boundary(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log")
 	l, err := createLog(path)

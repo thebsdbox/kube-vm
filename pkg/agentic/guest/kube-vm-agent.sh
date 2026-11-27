@@ -401,11 +401,18 @@ cmd_run() {
 	[ -d "$workdir" ] || workdir="$HOME"
 	cd "$workdir"
 	load_secrets
-	export KUBE_VM_AGENT_RUN_ID="$id" CI=1 NO_COLOR=1 TERM=dumb
+	# Output is piped, not a terminal, so agents run headless: every permission
+	# is granted up front (the VM is the sandbox) and nothing waits for an
+	# answer. Colour stays enabled where an agent can emit it on a pipe; the
+	# web UI renders ANSI colour.
+	export KUBE_VM_AGENT_RUN_ID="$id" CI=1 TERM=xterm-256color COLORTERM=truecolor
+	unset NO_COLOR
 	local -a cmd
 	case "$agent" in
 	copilot)
-		cmd=(copilot -p "$prompt" --allow-all-tools --no-ask-user)
+		# --allow-all also grants path and URL access; with tools alone,
+		# copilot -p denies them because no one can answer the prompt.
+		cmd=(copilot -p "$prompt" --allow-all --no-ask-user)
 		if [ "$cont" = 1 ]; then cmd+=(--continue); fi
 		if [ -n "$model" ]; then cmd+=(--model "$model"); fi
 		;;
@@ -418,15 +425,17 @@ cmd_run() {
 	codex)
 		if [ -z "${CODEX_API_KEY:-}" ] && [ -n "${OPENAI_API_KEY:-}" ]; then export CODEX_API_KEY="$OPENAI_API_KEY"; fi
 		if [ "$cont" = 1 ]; then
-			cmd=(codex exec resume --last --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox)
+			cmd=(codex exec --color always resume --last --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox)
 		else
-			cmd=(codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox)
+			cmd=(codex exec --color always --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox)
 		fi
 		if [ -n "$model" ]; then cmd+=(--model "$model"); fi
 		cmd+=("$prompt")
 		;;
 	gemini)
-		cmd=(gemini -p "$prompt" --yolo)
+		# --skip-trust keeps --yolo: in an untrusted folder Gemini falls back to
+		# asking for approval, which a headless run cannot give.
+		cmd=(gemini -p "$prompt" --yolo --skip-trust)
 		if [ -n "$model" ]; then cmd+=(--model "$model"); fi
 		;;
 	openclaw)
@@ -537,20 +546,90 @@ cmd_cancel() {
 	echo killed
 }
 
-# clone <https-url> <dir> clones with GH_TOKEN/GITHUB_TOKEN supplied through a
-# credential helper so tokens never appear in argv or .git/config.
+# github_token prints the injected GitHub token git uses, if any.
+github_token() { printf '%s' "${GH_TOKEN:-${GITHUB_TOKEN:-${COPILOT_GITHUB_TOKEN:-}}}"; }
+
+valid_token() { [[ "$1" =~ ^[A-Za-z0-9._~+/=:-]{1,4096}$ ]]; }
+
+# git-credential get|store|erase is the git credential helper that git-setup
+# configures. For an HTTPS "get" it answers with the injected GitHub token,
+# read from the memory-only secrets file on every request, so the token is
+# never written to disk and re-injected keys apply at once. "store" and
+# "erase" are ignored.
+cmd_git_credential() {
+	local action=${1:-} line protocol="" token
+	while IFS= read -r line && [ -n "$line" ]; do
+		case "$line" in protocol=*) protocol=${line#protocol=} ;; esac
+	done
+	[ "$action" = get ] && [ "$protocol" = https ] || return 0
+	load_secrets 2>/dev/null
+	token=$(github_token)
+	valid_token "$token" || return 0
+	printf 'username=x-access-token\npassword=%s\n' "$token"
+}
+
+# git-setup [HOST...] runs as the SSH user. It makes git authenticate to
+# https://github.com and each HOST with the injected GitHub token, so agents
+# and the terminal can pull and push, and sets the commit identity from the
+# token's GitHub account unless one is configured.
+cmd_git_setup() {
+	local host seen=" " token account login uid name
+	if ! git_ok; then
+		echo "kube-vm-agent: warning: git is not installed; skipping git credential setup" >&2
+		return 0
+	fi
+	for host in github.com "$@"; do
+		[[ "$host" =~ ^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$ ]] || die "invalid git host"
+		case "$seen" in *" $host "*) continue ;; esac
+		seen+="$host "
+		# The empty entry clears helpers from the system config, so none of
+		# them (such as credential.helper=store) is handed the token.
+		git config --global --unset-all "credential.https://$host.helper" || true
+		git config --global --add "credential.https://$host.helper" ""
+		git config --global --add "credential.https://$host.helper" "!$RUN_DIR/kube-vm-agent git-credential"
+		log "git authenticates to https://$host with the injected GitHub token"
+	done
+	if [ -n "$(git config --global --get user.email || true)" ]; then
+		log "git identity: $(git config --global --get user.name || true) <$(git config --global --get user.email)>"
+		return 0
+	fi
+	load_secrets 2>/dev/null
+	token=$(github_token)
+	if [ -z "$token" ]; then
+		echo "kube-vm-agent: warning: no GitHub token is bound (GH_TOKEN, GITHUB_TOKEN or COPILOT_GITHUB_TOKEN); git can only pull public repositories" >&2
+		return 0
+	fi
+	if ! valid_token "$token" || ! command -v curl >/dev/null 2>&1 ||
+		! account=$(printf 'header = "Authorization: token %s"\nheader = "Accept: application/vnd.github+json"\nheader = "User-Agent: kube-vm-agent"\n' "$token" |
+			curl -fsS --max-time 15 --max-filesize 1048576 -K - https://api.github.com/user 2>/dev/null); then
+		echo "kube-vm-agent: warning: could not read the GitHub account of the token (allow api.github.com); set user.name and user.email with git config before committing" >&2
+		return 0
+	fi
+	login=$(grep -oE '"login": *"[^"]*"' <<<"$account" | head -n1 | sed -E 's/^"login": *"(.*)"$/\1/' || true)
+	uid=$(grep -oE '"id": *[0-9]+' <<<"$account" | head -n1 | grep -oE '[0-9]+$' || true)
+	name=$(grep -oE '"name": *(null|"[^"]*")' <<<"$account" | head -n1 | sed -E 's/^"name": *"?//; s/"$//' || true)
+	if ! [[ "$login" =~ ^[A-Za-z0-9-]{1,39}$ ]] || ! [[ "$uid" =~ ^[0-9]{1,20}$ ]]; then
+		echo "kube-vm-agent: warning: the GitHub account of the token has no user login; set user.name and user.email with git config before committing" >&2
+		return 0
+	fi
+	if [ "$name" = null ] || ! [[ "$name" =~ ^[^[:cntrl:]\"\\]{1,100}$ ]]; then name=$login; fi
+	git config --global user.name "$name"
+	git config --global user.email "$uid+$login@users.noreply.github.com"
+	log "git identity: $name <$uid+$login@users.noreply.github.com> (GitHub account of the token)"
+}
+
+# clone <https-url> <dir> clones with the injected GitHub token supplied by the
+# git-credential helper, so tokens never appear in argv or .git/config.
 cmd_clone() {
 	local url=${1:?url} dir=${2:?dir}
 	[[ "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/%+-]+$ ]] || die "repository must be an https URL"
 	git_ok || die "git is not installed in the guest; add git to the image or create the session with install missing"
-	load_secrets
 	if [ -d "$dir/.git" ]; then
 		log "repository already present at $dir"
 		return 0
 	fi
 	mkdir -p "$(dirname "$dir")"
-	# shellcheck disable=SC2016
-	git -c credential.helper='!f() { test "$1" = get || exit 0; t="${GH_TOKEN:-${GITHUB_TOKEN:-${COPILOT_GITHUB_TOKEN:-}}}"; test -n "$t" || exit 0; echo username=x-access-token; echo "password=$t"; }; f' \
+	git -c credential.helper= -c "credential.helper=!$RUN_DIR/kube-vm-agent git-credential" \
 		clone --progress "$url" "$dir" 2>&1
 }
 
@@ -568,8 +647,10 @@ main() {
 	models) cmd_models "$@" ;;
 	cancel) cmd_cancel "$@" ;;
 	clone) cmd_clone "$@" ;;
-	version) echo "kube-vm-agent 3" ;;
-	*) die "usage: kube-vm-agent check|install|setup|wipe|inject-stdin|start|run|models|cancel|clone" ;;
+	git-setup) cmd_git_setup "$@" ;;
+	git-credential) cmd_git_credential "$@" ;;
+	version) echo "kube-vm-agent 4" ;;
+	*) die "usage: kube-vm-agent check|install|setup|wipe|inject-stdin|start|run|models|cancel|clone|git-setup|git-credential" ;;
 	esac
 }
 

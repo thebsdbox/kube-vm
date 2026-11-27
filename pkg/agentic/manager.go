@@ -513,6 +513,16 @@ func validateRepository(raw string) error {
 	return nil
 }
 
+// gitHosts returns the repository's host when git-setup does not already
+// cover it (github.com always is).
+func gitHosts(repository string) []string {
+	u, err := url.Parse(repository)
+	if err != nil || u.Host == "" || strings.EqualFold(u.Host, "github.com") {
+		return nil
+	}
+	return []string{strings.ToLower(u.Host)}
+}
+
 // prepareNetwork forces a single NAT interface so the manager can reach the
 // guest over SSH and the egress filter covers all guest traffic.
 func prepareNetwork(payload map[string]any, policy egress.Policy) error {
@@ -1112,6 +1122,11 @@ func (m *Manager) provision(id, actor string) {
 	m.setPhase(id, "services", "running", "")
 	stepCtx, cancel = context.WithTimeout(ctx, 15*time.Minute)
 	err = m.startServices(stepCtx, id, r)
+	if err == nil {
+		// git authenticates with the bound GitHub token for pulls and pushes,
+		// including the clone below.
+		err = m.runChecked(stepCtx, id, r, "git setup", helperCommand(s, false, append([]string{"git-setup"}, gitHosts(s.Repository)...)...), nil, nil)
+	}
 	if err == nil && s.Repository != "" {
 		m.logf(r, "Cloning %s into %s", s.Repository, s.Workdir)
 		err = m.runChecked(stepCtx, id, r, "git clone", helperCommand(s, false, "clone", s.Repository, s.Workdir), nil, nil)

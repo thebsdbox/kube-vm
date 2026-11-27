@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -402,6 +404,44 @@ func TestManagerInstallsGitForRepositoryClones(t *testing.T) {
 	}
 	if got := strings.Join(filter.policy.Domains, ","); got != "github.com" {
 		t.Fatalf("restored allowlist = %s", got)
+	}
+}
+
+func TestManagerConfiguresGitCredentials(t *testing.T) {
+	h := newHarness(t)
+	for _, repo := range []string{"", "https://github.com/org/project.git", "https://GitLab.example.com:8443/org/tool"} {
+		name := "git" + strconv.Itoa(len(repo))
+		s := h.createWith(t, CreateRequest{
+			Name: name, Agents: []string{"copilot"}, Secrets: []SecretBinding{{Name: "copilot"}},
+			Repository: repo, Payload: map[string]any{"base_disk": "ubuntu-agentic"},
+		})
+		if s.State != StateReady {
+			t.Fatalf("%s: state = %s (%s)", name, s.State, s.Error)
+		}
+	}
+	var setups []string
+	setupAt, cloneAt := -1, -1
+	h.guest.mu.Lock()
+	for i, cmd := range h.guest.commands {
+		if strings.Contains(cmd, "'clone' 'https://github.com/org/project.git'") {
+			cloneAt = i
+		}
+		if !strings.Contains(cmd, "'git-setup'") {
+			continue
+		}
+		if len(setups) == 1 {
+			setupAt = i
+		}
+		setups = append(setups, cmd)
+	}
+	h.guest.mu.Unlock()
+	// git is configured as the SSH user (no sudo) before the clone.
+	want := []string{helperPath + " 'git-setup'", helperPath + " 'git-setup'", helperPath + " 'git-setup' 'gitlab.example.com:8443'"}
+	if !slices.Equal(setups, want) {
+		t.Fatalf("git-setup commands = %q, want %q", setups, want)
+	}
+	if setupAt < 0 || cloneAt < setupAt {
+		t.Fatalf("git-setup at %d, clone at %d", setupAt, cloneAt)
 	}
 }
 

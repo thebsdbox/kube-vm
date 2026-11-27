@@ -23,6 +23,8 @@ export const TRANSPORTS = [
 const MAX_PROMPT = 65536;
 const DOMAIN_RE = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const ENV_RE = /^[A-Z_][A-Z0-9_]{0,127}$/;
+// GIT_ENV is the variable the guest's git credential helper reads first.
+const GIT_ENV = 'GH_TOKEN';
 const ACTIVE = new Set(['queued', 'running']);
 const STATE_BADGE = {
   ready: 'ok', provisioning: 'accent', failed: 'error', stopped: 'muted',
@@ -139,12 +141,30 @@ export function unlistedModel(list, value) {
 
 let modelListSeq = 0;
 
+// parseTime parses an RFC 3339 timestamp. The server sends nanoseconds, which
+// not every browser's Date parser accepts, so fractions are cut to ms.
+function parseTime(t) {
+  return new Date(String(t).replace(/(\.\d{3})\d+/, '$1'));
+}
+
+function elapsed(a, b) {
+  if (!a) return NaN;
+  const ms = (b ? parseTime(b) : new Date()) - parseTime(a);
+  return Number.isFinite(ms) && ms >= 0 ? ms : NaN;
+}
+
 function duration(a, b) {
-  if (!a) return '';
-  const ms = (b ? new Date(b) : new Date()) - new Date(a);
-  if (!Number.isFinite(ms) || ms < 0) return '';
+  const ms = elapsed(a, b);
+  if (!Number.isFinite(ms)) return '';
   const s = Math.round(ms / 1000);
   return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+}
+
+// stepDuration formats a provisioning step's time in milliseconds.
+export function stepDuration(a, b) {
+  const ms = elapsed(a, b);
+  if (!Number.isFinite(ms)) return '';
+  return String(Math.round(ms)).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' ms';
 }
 
 export function plural(n, word) {
@@ -494,6 +514,11 @@ export default function agentic(ctx) {
     const userInput = h('input', {type: 'text', value: state.ssh_user, maxlength: 32, class: 'mono', oninput: e => state.ssh_user = e.target.value});
     const repoInput = h('input', {type: 'text', inputmode: 'url', spellcheck: 'false', placeholder: 'https://github.com/org/repo.git', oninput: e => state.repository = e.target.value});
     const workdirInput = h('input', {type: 'text', placeholder: '~/workspace', class: 'mono', oninput: e => state.workdir = e.target.value});
+    const gitSelect = h('select', {onchange: e => {
+      state.secrets = state.secrets.filter(b => b.env !== GIT_ENV);
+      if (e.target.value) state.secrets.push({name: e.target.value, env: GIT_ENV});
+      renderBindings();
+    }});
     const agentsHost = h('div', {class: 'agent-grid'});
     const bindingsHost = h('div', {class: 'stack-sm'});
     const domainsHost = h('div', {class: 'chip-row'});
@@ -548,6 +573,9 @@ export default function agentic(ctx) {
 
     function renderBindings() {
       const envs = [...new Set(state.agents.flatMap(id => ((data.catalog.find(a => a.id === id) || {}).credentials || []).map(c => c.env)))];
+      const git = state.secrets.find(b => b.env === GIT_ENV);
+      clear(gitSelect, h('option', {value: ''}, 'None (public repositories only)'),
+        data.secrets.map(s => h('option', {value: s.name, selected: !!git && s.name === git.name}, s.name + ' (' + s.fingerprint + ')')));
       clear(bindingsHost,
         state.secrets.length ? state.secrets.map((b, i) => h('div', {class: 'binding-row'},
           h('select', {'aria-label': 'Vault key', onchange: e => {
@@ -623,7 +651,9 @@ export default function agentic(ctx) {
       section(1, 'Machine', 'Agents run as the SSH user on a fresh copy-on-write overlay of the base disk.',
         h('div', {class: 'grid-3'}, field('Name', nameInput), field('Library configuration', configSelect, 'Kernel, disk and hardware defaults.'), field('Base disk', diskSelect, 'Overrides the configuration disk.')),
         h('div', {class: 'grid-3'}, field('vCPUs', cpuInput), field('Memory (MiB)', memInput), field('SSH user', userInput, 'Gets the generated VM key.')),
-        h('div', {class: 'grid-2'}, field('Clone repository (optional)', repoInput, 'Cloned into the work directory with the bound GitHub token.'), field('Work directory', workdirInput))),
+        h('div', {class: 'grid-3'}, field('Clone repository (optional)', repoInput, 'Cloned into the work directory.'),
+          field('Git credentials', gitSelect, 'Vault key bound as ' + GIT_ENV + '. git pulls and pushes with it; commits use its GitHub account.'),
+          field('Work directory', workdirInput))),
       section(2, 'Agents', 'Selected agents are installed if missing, configured, and started after keys are injected.', agentsHost, installHint),
       section(3, 'API keys', 'Bind vault keys to environment variables. Keys stay out of the disk image and the VM disk.',
         bindingsHost,
@@ -936,7 +966,9 @@ export default function agentic(ctx) {
     function render(s) {
       clear(phases, (s.phases || []).map(p => h('li', {class: 'phase phase-' + p.state},
         h('span', {class: 'phase-dot', 'aria-hidden': 'true'}, p.state === 'done' ? '✓' : p.state === 'failed' ? '!' : ''),
-        h('div', null, h('strong', null, p.label), h('small', {class: 'muted'}, [p.detail, p.started_at ? duration(p.started_at, p.finished_at) : ''].filter(Boolean).join(' · '))))));
+        h('div', {class: 'phase-body'}, h('strong', null, p.label),
+          p.detail ? h('small', {class: 'muted phase-detail', title: p.detail}, p.detail) : null,
+          p.started_at && p.state !== 'skipped' && p.state !== 'pending' ? h('small', {class: 'muted mono phase-time'}, stepDuration(p.started_at, p.finished_at)) : null))));
       pane.setStatus(s.state === 'provisioning' ? 'live' : s.state === 'failed' ? 'error' : 'closed', s.state);
     }
     render(session);

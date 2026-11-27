@@ -810,6 +810,9 @@ body.console-only { overflow: hidden; }
 .phase-done:not(:last-child)::before { background: var(--ok); }
 .phase strong { display: block; font-size: 13px; font-weight: 500; }
 .phase small { display: block; font-size: 11.5px; }
+.phase-body { flex: 1; min-width: 0; }
+.phase-detail { overflow-wrap: anywhere; }
+.phase-time { font-variant-numeric: tabular-nums; }
 .phase-dot { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--border-strong, var(--border)); background: var(--surface); color: #fff; font: 700 11px var(--font-sans); }
 .phase-done .phase-dot { background: var(--ok); border-color: var(--ok); }
 .phase-running .phase-dot { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); animation: phase-pulse 1.4s ease-in-out infinite; }

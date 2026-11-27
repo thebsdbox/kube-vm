@@ -41,7 +41,7 @@ var installDomains = []string{
 var catalog = []Agent{
 	{
 		ID: "copilot", Name: "GitHub Copilot CLI",
-		Description: "Agentic coding with GitHub Copilot models; runs copilot -p non-interactively with all tools allowed inside the VM.",
+		Description: "Agentic coding with GitHub Copilot models; runs copilot -p non-interactively with all tools, paths and URLs allowed inside the VM.",
 		Credentials: []Credential{
 			{Env: "COPILOT_GITHUB_TOKEN", Description: "Fine-grained PAT with the Copilot Requests permission"},
 			{Env: "GH_TOKEN", Description: "GitHub token (also used for git and gh)"},
