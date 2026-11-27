@@ -51,6 +51,32 @@ The general memory-file mechanism is described in
 
 ![Vault](images/agentic/08-vault.png)
 
+## Git credentials
+
+To let agents push and pull private repositories, store a GitHub token in the
+vault and bind it to `GH_TOKEN`: pick it under **Git credentials** next to
+**Clone repository**, or pass `--secret NAME=GH_TOKEN`. Use a fine-grained
+personal access token limited to the repositories the agent works on, with
+**Contents: read and write** (and **Pull requests: read and write** if agents
+should open pull requests through the GitHub API).
+
+During provisioning the helper configures git for the SSH user to ask
+`kube-vm-agent git-credential` for `https://github.com` and the cloned
+repository's host. The helper answers with `x-access-token` and the first of
+`GH_TOKEN`, `GITHUB_TOKEN` or `COPILOT_GITHUB_TOKEN` it finds in the injected
+keys. The token is read from memory on every request and never written to
+`~/.git-credentials` or the git configuration, so re-injecting a rotated key
+takes effect immediately, and the clone, prompt runs and the **Shell** tab
+all use it. Other credential helpers (such as a system
+`credential.helper store`) are disabled for these hosts.
+
+If `user.email` is not set, commits are attributed to the token's GitHub
+account (`ID+login@users.noreply.github.com`), looked up through
+`api.github.com`. Copilot's default domains and the `GitHub` preset allow it
+and `github.com`; with other agents, add the `GitHub` preset so that git can
+reach GitHub. Without a token, public repositories can still be cloned and
+pulled, but pushes fail.
+
 ## Egress control
 
 The egress filter works at layer 7. iptables redirects the guest's DNS,
@@ -113,6 +139,28 @@ presets. `create` also accepts `--template`, `--payload-file`, `--mem`,
 `--cpu`, `--ssh-user`, `--workdir`, `--transport`, `--egress-mode open` and
 `--allow-private`.
 
+## Prompt runs
+
+Prompts run headless: no one can answer a permission prompt, so the VM is the
+sandbox and each agent is started with its permission checks granted up
+front:
+
+| Agent | Command |
+| --- | --- |
+| Copilot | `copilot -p PROMPT --allow-all --no-ask-user` (tools, paths and URLs) |
+| Claude Code | `claude -p PROMPT --dangerously-skip-permissions` |
+| Codex | `codex exec --color always --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox PROMPT` |
+| Gemini CLI | `gemini -p PROMPT --yolo --skip-trust` (without `--skip-trust`, Gemini ignores `--yolo` in untrusted folders) |
+| OpenClaw | `openclaw agent --local --session-id ID --message PROMPT` |
+
+Runs set `TERM=xterm-256color` and `COLORTERM=truecolor` and unset
+`NO_COLOR`, and the web UI renders ANSI colour. Output is piped rather than
+sent to a terminal, so only agents that colour piped output (such as Codex,
+with `--color always`) are coloured; Copilot and Claude Code print plain text.
+For the full interactive interface, run the agent in the **Shell** tab.
+Injected key values are redacted even when colour or other escape sequences
+split them.
+
 ## Models
 
 `kubevmctl agent models SESSION [--agent A] [--refresh] [--json]` and the
@@ -156,8 +204,11 @@ tabs:
 - **Prompts**: a prompt composer (agent, model, continue, timeout) with live
   streamed output, history, cancel and re-run. The model field suggests the
   listed models (see [Models](#models)).
-- **Terminal**: an interactive shell as the agent user.
-- **Provisioning**: the live provisioning log.
+- **Shell**: an interactive shell as the agent user. It answers the
+  colour queries (OSC 4, 10, 11 and 12) agents' interactive interfaces send
+  to choose their theme.
+- **Provisioning**: each step with its duration in milliseconds, and the
+  live provisioning log.
 - **Egress**: the policy, counters and recent decisions.
 - **Audit**: the session's events, with chain verification.
 
@@ -183,8 +234,7 @@ docker build -f Dockerfiles/agentic --build-arg AGENTS="copilot claude" -t kube-
 
 Convert the image to a disk with the builder ([Build & sign images](images.md)).
 Then create sessions with `--install never`. With other images, the helper
-installs git, Node.js and the missing agents over the egress allowlist. Agent
-folder-trust settings are left at their defaults.
+installs git, Node.js and the missing agents over the egress allowlist.
 
 Unless `--install never` is set, the helper installs git (and curl) with the
 guest's package manager (`apt-get`, `dnf`, `yum`, `apk` or `zypper`) when the
