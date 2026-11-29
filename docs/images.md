@@ -13,7 +13,7 @@ and has no imports from kube-vm. kube-vm requires the
 client/protocol; the VM runner and `kube-vmctl` do not import Docker or
 image-build code. `make build` does not build or launch the builder.
 
-Build it with `make build-builder`, which installs the version pinned in
+Build it with `make build-builder`, which builds the version pinned in
 `go.mod` into `bin/`, or independently from its repository:
 
 ```sh

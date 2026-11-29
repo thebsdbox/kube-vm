@@ -45,7 +45,7 @@ repository and has no imports from kube-vm. kube-vm requires the
 <code>github.com/thebsdbox/kube-vm-builder</code> module only to share its socket
 client/protocol; the VM runner and <code>kube-vmctl</code> do not import Docker or
 image-build code. <code>make build</code> does not build or launch the builder.</p>
-<p>Build it with <code>make build-builder</code>, which installs the version pinned in
+<p>Build it with <code>make build-builder</code>, which builds the version pinned in
 <code>go.mod</code> into <code>bin/</code>, or independently from its repository:</p>
 <pre><code class="language-sh">git clone https://github.com/thebsdbox/kube-vm-builder
 cd kube-vm-builder &amp;&amp; make build

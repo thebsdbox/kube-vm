@@ -54,7 +54,7 @@ For example, `make install PREFIX="$HOME/.local"` installs without sudo, and
 - `make build`: build daemon and client
 - `make build-vm`: build `kube-vm`
 - `make build-client`: build `kube-vmctl`
-- `make build-builder`: install the separate `kube-vm-builder` binary (the version pinned in `go.mod`, fetched via the Go module proxy) to `bin/`
+- `make build-builder`: build the separate `kube-vm-builder` binary (the version pinned in `go.mod`, fetched via the Go module proxy) into `bin/`
 - `make install`: build and install all three binaries (requires write access to `BINDIR`)
 - `make clean`: remove binaries
 - `make demo`: start the demo screen session using installed binaries

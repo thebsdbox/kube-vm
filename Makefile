@@ -3,8 +3,6 @@ BIN ?= kube-vm
 CLIENT ?= kubevmctl
 BUILDER ?= kube-vm-builder
 BUILDER_MODULE ?= github.com/thebsdbox/kube-vm-builder
-# Defaults to the version pinned in go.mod so the daemon matches the client/protocol kube-vm uses.
-BUILDER_VERSION ?= $(shell $(GO) list -m -f '{{.Version}}' $(BUILDER_MODULE))
 # Unset uses shared config, then /run/kube-vm-builder/builder.sock.
 BUILDER_SOCKET ?=
 OUTDIR ?= bin
@@ -33,10 +31,13 @@ build-vm:
 build-client:
 	$(GO) build -ldflags "$(LDFLAGS)" -o "$(OUTDIR)/$(CLIENT)" ./cmd/kubevmctl
 
+# Builds the version pinned in go.mod (checked against go.sum) so the daemon matches the client/protocol
+# kube-vm uses. `go install module@version` is avoided: it also resolves @latest, which fails whenever
+# the Go proxy has a stale "no versions" answer cached for the module.
 build-builder:
-	@test -n "$(BUILDER_VERSION)" || { echo "cannot determine $(BUILDER_MODULE) version from go.mod; set BUILDER_VERSION" >&2; exit 1; }
-	GOBIN="$(abspath $(OUTDIR))" $(GO) install -ldflags "$(LDFLAGS)" $(BUILDER_MODULE)/cmd/kube-vm-builder@$(BUILDER_VERSION)
-	@test "$(BUILDER)" = kube-vm-builder || mv -f "$(OUTDIR)/kube-vm-builder" "$(OUTDIR)/$(BUILDER)"
+	$(GO) mod download $(BUILDER_MODULE)
+	cd "$$($(GO) list -m -f '{{.Dir}}' $(BUILDER_MODULE))" && \
+		$(GO) build -buildvcs=false -ldflags "$(LDFLAGS)" -o "$(abspath $(OUTDIR))/$(BUILDER)" ./cmd/kube-vm-builder
 
 install:
 	$(INSTALL) -d "$(DESTDIR)$(BINDIR)"
