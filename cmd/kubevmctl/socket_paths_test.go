@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"kube-vm-builder/pkg/protocol"
+	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 )
 
 func TestSocketPathDefaultsAndOverrides(t *testing.T) {

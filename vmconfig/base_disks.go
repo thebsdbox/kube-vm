@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	sharedconfig "kube-vm-builder/pkg/config"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
 )
 
 const DefaultBaseDiskDir = sharedconfig.DefaultImageDir

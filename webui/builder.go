@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"kube-vm-builder/pkg/frontend"
-	"kube-vm-builder/pkg/protocol"
+	"github.com/thebsdbox/kube-vm-builder/pkg/frontend"
+	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 )
 
 func builderEnabled(socket, token string) bool {

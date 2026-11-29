@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	sharedconfig "kube-vm-builder/pkg/config"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
 )
 
 func TestServeGeneratedTLS(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
-	sharedconfig "kube-vm-builder/pkg/config"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
 )
 
 func TestSharedSocketConfiguration(t *testing.T) {

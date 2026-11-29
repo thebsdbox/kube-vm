@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"kube-vm-builder/pkg/protocol"
+	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 )
 
 func TestBuilderHandoffUsesSeparateSocketAndClientDockerfileContents(t *testing.T) {

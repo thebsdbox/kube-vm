@@ -3,7 +3,7 @@ package kubevm
 import (
 	"testing"
 
-	"kube-vm-builder/pkg/protocol"
+	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 )
 
 func TestDefaultOptionsControlSocket(t *testing.T) {
