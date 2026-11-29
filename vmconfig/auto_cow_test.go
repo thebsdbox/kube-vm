@@ -3,10 +3,12 @@ package vmconfig
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -113,8 +115,22 @@ func TestPrepareAutoCOWReusesButNeverDeletesExistingOverlay(t *testing.T) {
 	if err != nil || !bytes.Equal(got, contents) {
 		t.Fatalf("existing overlay removed or changed: %v", err)
 	}
-	if _, _, err := PrepareAutoCOW("vm1", []string{base}, true); err == nil {
-		t.Fatal("provisioning accepted an existing overlay")
+	fresh, cleanup, err := PrepareAutoCOW("vm1", []string{base}, true)
+	if err != nil {
+		t.Fatalf("provisioned relaunch rejected: %v", err)
+	}
+	u, _ = url.Parse(fresh[0])
+	next := u.Query().Get("overlay")
+	if next == overlay || filepath.Dir(next) != filepath.Dir(overlay) {
+		t.Fatalf("provisioning reused an existing overlay: %s", next)
+	}
+	if _, err := os.Lstat(next); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("provisioning target was precreated: %v", err)
+	}
+	cleanup()
+	got, err = os.ReadFile(overlay)
+	if err != nil || !bytes.Equal(got, contents) {
+		t.Fatalf("provisioning changed the existing overlay: %v", err)
 	}
 }
 
@@ -157,6 +173,24 @@ func TestPrepareAutoCOWRejectsUnsafeStorage(t *testing.T) {
 	}
 	if _, _, err := PrepareAutoCOW("vm1", []string{base}, false); err == nil {
 		t.Fatal("accepted base/overlay hard-link alias")
+	}
+}
+
+func TestPrepareAutoCOWExplainsBlockedStorageDirectory(t *testing.T) {
+	base, root := autoCOWTestStorage(t)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(root, "vm1")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := PrepareAutoCOW("vm1", []string{base}, true)
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q already exists but is not a real directory; remove it or choose another VM uid", blocked)) {
+		t.Fatalf("PrepareAutoCOW error = %v", err)
+	}
+	if info, statErr := os.Lstat(blocked); statErr != nil || !info.Mode().IsRegular() {
+		t.Fatalf("blocking file was changed: %v", statErr)
 	}
 }
 

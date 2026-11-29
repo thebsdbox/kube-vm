@@ -70,7 +70,9 @@ const ICONS = {
   lock: '<path d="M7 10V7a5 5 0 0 1 10 0v3h2v12H5V10zm2 0h6V7a3 3 0 0 0-6 0zm3 4a2 2 0 0 0-1 3.7V20h2v-2.3a2 2 0 0 0-1-3.7z"/>',
   idle: '<path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-3 6h2v8H9zm4 0h2v8h-2z"/>',
   upload: '<path d="M11 16V7.8L7.4 11.4 6 10l6-6 6 6-1.4 1.4L13 7.8V16zm-7 2h16v2H4z"/>',
-  download: '<path d="M11 4h2v8.2l3.6-3.6L18 10l-6 6-6-6 1.4-1.4 3.6 3.6zm-7 14h16v2H4z"/>'
+  download: '<path d="M11 4h2v8.2l3.6-3.6L18 10l-6 6-6-6 1.4-1.4 3.6 3.6zm-7 14h16v2H4z"/>',
+  agent: '<path d="M11 2h2v3h4a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3h4zM7 7a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1zm2 3a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM1 10h2v5H1zm20 0h2v5h-2zM8 20h8v2H8z"/>',
+  audit: '<path d="M6 2h9l5 5v15H6zm2 2v16h10V8h-4V4zm2 7h6v2h-6zm0 4h6v2h-6zm0-8h2v2h-2z"/>'
 };
 
 export function icon(name, cls) {

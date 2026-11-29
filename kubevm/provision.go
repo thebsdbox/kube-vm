@@ -2,6 +2,8 @@ package kubevm
 
 import (
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"strings"
@@ -69,7 +71,7 @@ func prepareProvisioningStorage(uid string, payload map[string]any, entries []di
 		var err error
 		base, overlay, cleanupDir, err = vmconfig.NewProvisioningOverlay(uid, baseDisk)
 		if err != nil {
-			return nil, errors.New("vm: cannot prepare private provisioning storage")
+			return nil, fmt.Errorf("vm: cannot prepare private provisioning storage: %w", err)
 		}
 		spec, err := vmconfig.EncodeCOWBlockSpec(base, overlay)
 		if err != nil {
@@ -132,17 +134,21 @@ func (s *vmServer) reserveStart(uid string) (func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.starting[uid] {
-		return nil, errors.New("vm: uid already exists")
+		return nil, fmt.Errorf("vm: uid already exists: VM %q is already starting", uid)
 	}
 	if vm, exists := s.vms[uid]; exists {
 		if vm == nil || !vm.isClosed() {
-			return nil, errors.New("vm: uid already exists")
+			state := "registered"
+			if vm != nil {
+				state = vm.Status()
+			}
+			return nil, fmt.Errorf("vm: uid already exists: VM %q is %s; stop it or choose another uid", uid, state)
 		}
 		if vm.runDone != nil {
 			select {
 			case <-vm.runDone:
 			default:
-				return nil, errors.New("vm: previous instance is still stopping")
+				return nil, fmt.Errorf("vm: previous instance of %q is still stopping; retry shortly", uid)
 			}
 		}
 	}
@@ -155,4 +161,26 @@ func (s *vmServer) reserveStart(uid string) (func(), error) {
 		delete(s.starting, uid)
 		s.mu.Unlock()
 	}, nil
+}
+
+// removeStaleVSockSocket deletes a VM's vsock socket left behind by a daemon
+// that exited without stopping the VM. The daemon owns the sockets beside its
+// control socket (which control.Serve also replaces), and reserveStart rules
+// out a live VM with this uid, so an existing socket is stale.
+func removeStaleVSockSocket(log *slog.Logger, path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("vm: vsock socket %q: %w", path, err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("vm: vsock socket path %q already exists and is not a socket; remove it or choose another uid", path)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("vm: remove stale vsock socket %q: %w", path, err)
+	}
+	log.Info("Removed stale vsock socket from an earlier run", "path", path)
+	return nil
 }

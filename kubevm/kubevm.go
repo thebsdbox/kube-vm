@@ -26,6 +26,8 @@ import (
 	"kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	"kube-vm/hoststats"
+	"kube-vm/pkg/agentic"
+	"kube-vm/pkg/agentic/egress"
 	"kube-vm/pkg/automation"
 	"kube-vm/pkg/diskimage"
 	"kube-vm/pkg/memorycrypt"
@@ -207,6 +209,10 @@ func Run(ctx context.Context, opts Options) error {
 	if len(opts.BlockSpecs) > 0 {
 		server.defaultStart["block"] = append([]string(nil), opts.BlockSpecs...)
 	}
+	server.startAgentic()
+	if server.agentic != nil {
+		defer server.agentic.Close()
+	}
 	var automations *automation.Manager
 	if opts.WebPort > 0 {
 		var err error
@@ -236,6 +242,7 @@ func Run(ctx context.Context, opts Options) error {
 			slog.Info("Web frontend listening", "url", scheme+"://"+addr)
 			svc := webui.Service{
 				Automations: automations,
+				Agentic:     server.agentic,
 				TLSCert:     opts.TLSCert, TLSKey: opts.TLSKey,
 				BuilderSocket: opts.BuilderSocket,
 				SwitchEnabled: opts.SwitchSocket != "" && opts.WebToken != "",
@@ -379,6 +386,8 @@ type vmServer struct {
 	starting      map[string]bool
 	provisionDisk provisionFunc
 	provisionSSH  provisionSSHFunc
+	agentic       *agentic.Manager
+	agenticErr    error
 }
 
 // vmLogger returns the structured logger used for events about one VM.
@@ -607,7 +616,12 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	if err != nil {
 		return "", errors.New("vm: invalid ssh_access request")
 	}
+	egressPolicy, err := parseEgressPolicy(payload)
+	if err != nil {
+		return "", err
+	}
 	payload = withoutProvision(payload)
+	delete(payload, "egress")
 	if err := normalizeCOWPayload(payload); err != nil {
 		return "", err
 	}
@@ -746,6 +760,11 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		}
 	})
 	payload["uid"] = uid
+	if asInt(payload, "vsock", 0) != 0 {
+		if err := removeStaleVSockSocket(log, vmconfig.VSockSocketPath(s.socketPath, uid)); err != nil {
+			return "", err
+		}
+	}
 	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
 		UID:                  uid,
 		SnapshotPath:         asString(payload, "snapshot", ""),
@@ -846,6 +865,13 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}
 
 	vmc.vm = m
+	if egressPolicy != nil {
+		if err := vmc.startEgress(*egressPolicy, s.recordEgress); err != nil {
+			log.Error("Egress filter startup failed", "error", err)
+			_ = vmc.Shutdown()
+			return "", fmt.Errorf("vm: egress filter: %w", err)
+		}
+	}
 	if err := vmc.registerSwitchPorts(func(name string) error {
 		return exec.Command("ip", "link", "set", "dev", name, "up").Run()
 	}); err != nil {
@@ -1190,6 +1216,7 @@ type vmController struct {
 	lastCPUSec            float64
 	consoleSession        *control.ConsoleSession
 	vm                    *vmm.VM
+	egress                *egress.Filter
 	shuttingDown          bool
 	runDone               chan struct{}
 }
@@ -1415,6 +1442,9 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 	}
 	if err == nil && c.closeDisks != nil {
 		c.closeDisks()
+	}
+	if err == nil {
+		c.closeEgress()
 	}
 	c.switchMu.Lock()
 	if len(c.switchPorts) > 0 {

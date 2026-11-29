@@ -544,7 +544,7 @@ const combined = lastStart();
 assert.deepEqual(combined.ssh_access, {user: 'guest', home: '/home/guest'});
 assert.equal(combined.provision[0].path, '/etc/also-uploaded');
 assert.equal(provRows().length, 0);
-go test ./...const oneShot = {kernel: 'k', base_disk: '/base.img', ssh_access: combined.ssh_access, provision: entries};
+const oneShot = {kernel: 'k', base_disk: '/base.img', ssh_access: combined.ssh_access, provision: entries};
 assert.deepEqual(normalizeConfigPayload(oneShot).ssh_access, combined.ssh_access);
 assert.deepEqual(normalizeConfigPayload({...oneShot, ssh_access: {...combined.ssh_access, private_key: 'secret'}}).ssh_access, combined.ssh_access);
 await saveConfig(oneShot, 'safe');
@@ -1476,7 +1476,7 @@ for (const child of nav.children) {
 assert.deepEqual(Object.keys(groups), ['Overview', 'Provision', 'Infrastructure', 'Tools']);
 const labels = g => groups[g].map(a => a.querySelector('.nav-label').textContent);
 assert.deepEqual(labels('Overview'), ['Dashboard', 'Machines']);
-assert.deepEqual(labels('Provision'), ['New machine', 'Library', 'Automation']);
+assert.deepEqual(labels('Provision'), ['New machine', 'Library', 'Automation', 'Agentic']);
 assert.deepEqual(labels('Infrastructure'), ['Network switch', 'Guest web ports', 'Memory keys']);
 assert.deepEqual(labels('Tools'), ['Image builder']);
 // Every sidebar link targets a real route.

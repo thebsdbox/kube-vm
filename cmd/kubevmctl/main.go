@@ -139,6 +139,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newDiskCmd())
 	rootCmd.AddCommand(newBaseDiskCmd())
 	rootCmd.AddCommand(newTemplateCmd())
+	rootCmd.AddCommand(newAgentCmd())
 
 	return rootCmd
 }

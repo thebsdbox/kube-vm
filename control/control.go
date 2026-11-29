@@ -182,6 +182,7 @@ type Response struct {
 	State      string              `json:"state,omitempty"`
 	VMs        []VMSummary         `json:"vms,omitempty"`
 	VM         *VMDetails          `json:"vm,omitempty"`
+	Data       json.RawMessage     `json:"data,omitempty"`
 	Message    string              `json:"message,omitempty"`
 	Error      string              `json:"error,omitempty"`
 }
@@ -298,6 +299,22 @@ func handleRequest(req Request, handler Handler) Response {
 		}
 		snapshot := provider.Statistics()
 		return Response{OK: true, Stats: &snapshot}
+	case "agent":
+		agents, ok := handler.(AgentHandler)
+		if !ok {
+			return Response{Error: "agentic sessions are not supported by this daemon; upgrade kube-vm"}
+		}
+		op, _ := req.Payload["op"].(string)
+		actor, _ := req.Payload["actor"].(string)
+		result, err := agents.Agent(actor, op, req.Payload)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return Response{Error: "agent response could not be encoded"}
+		}
+		return Response{OK: true, Data: data}
 	case "configs-list", "config-save", "config-delete", "config-promote":
 		catalog, ok := handler.(ConfigHandler)
 		if !ok {
@@ -494,6 +511,12 @@ type ConfigHandler interface {
 	SaveConfig(map[string]any) (map[string]any, error)
 	DeleteConfig(string) error
 	PromoteConfig(string) (map[string]any, error)
+}
+
+// AgentHandler serves agentic session operations. actor is the
+// client-reported user and is advisory: socket permissions control access.
+type AgentHandler interface {
+	Agent(actor, op string, payload map[string]any) (any, error)
 }
 
 func uidFromPayload(payload map[string]any) string {

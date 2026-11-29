@@ -5,7 +5,9 @@
 // rely on: carriage return, backspace, tabs, cursor movement, erase in
 // line/display (which is how readline removes deleted characters), insert and
 // delete characters/lines, scroll regions, the alternate screen, DEC line
-// drawing and SGR colours. Terminal renders a Screen into the DOM.
+// drawing and SGR colours. It answers the colour queries (OSC 4, 10, 11 and
+// 12) that agent TUIs send to pick a theme. Terminal renders a Screen into the
+// DOM.
 
 const BOLD = 1, DIM = 2, ITALIC = 4, UNDERLINE = 8, BLINK = 16, INVERSE = 32, HIDDEN = 64, STRIKE = 128;
 export const FLAGS = {BOLD, DIM, ITALIC, UNDERLINE, BLINK, INVERSE, HIDDEN, STRIKE};
@@ -32,6 +34,14 @@ const COMBINING = /^[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-
 
 const GROUND = 0, ESC = 1, CSI = 2, OSC = 3, STR = 4, CHARSET = 5, ESC_HASH = 6;
 
+// DEFAULT_COLORS mirrors the --term-* variables in app.css; colour queries are
+// answered from it.
+export const DEFAULT_COLORS = Object.freeze({
+  fg: '#d7deea', bg: '#070b14', cursor: '#7aa2ff',
+  ansi: Object.freeze(['#1b2333', '#f0716f', '#5fd18f', '#e8c15d', '#6a9bff', '#c48bf5', '#4fd1d9', '#c7cfdc',
+    '#56627a', '#ff8f8d', '#8ae6ad', '#f6da86', '#94b6ff', '#dcadff', '#84e6ec', '#f4f7fb'])
+});
+
 function blankLine(cols, style = DEFAULT_STYLE) {
   return {chars: new Array(cols).fill(' '), styles: new Array(cols).fill(style), wrapped: false};
 }
@@ -46,6 +56,7 @@ export class Screen {
     this.onClearScrollback = opts.onClearScrollback || null;
     this.onTitle = opts.onTitle || null;
     this.onBell = opts.onBell || null;
+    this.colors = opts.colors || DEFAULT_COLORS;
     this.scrollback = [];
     this.reset();
   }
@@ -149,9 +160,9 @@ export class Screen {
         return;
       case OSC:
       case STR:
-        if (code === 0x07) return this.endString();
+        if (code === 0x07) return this.endString('\x07');
         if (code === 0x1b) {
-          this.endString();
+          this.endString('\x1b\\');
           this.state = ESC;
           return;
         }
@@ -168,13 +179,39 @@ export class Screen {
     }
   }
 
-  endString() {
+  // endString finishes an OSC or other string; st is its terminator (BEL or
+  // ESC \), which replies repeat as xterm does.
+  endString(st = '\x07') {
     if (this.state === OSC) {
       const m = /^(\d+);(.*)$/s.exec(this.oscData);
       if (m && (m[1] === '0' || m[1] === '2') && this.onTitle) this.onTitle(m[2]);
+      else if (m && m[1] === '4') this.paletteQuery(m[2], st);
+      else if (m && (m[1] === '10' || m[1] === '11' || m[1] === '12')) this.colorQuery(Number(m[1]), m[2], st);
     }
     this.oscData = '';
     this.state = GROUND;
+  }
+
+  // paletteQuery answers OSC 4 ; index ; ? pairs. Setting colours is ignored.
+  paletteQuery(arg, st) {
+    const parts = arg.split(';');
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const n = /^\d{1,3}$/.test(parts[i]) ? Number(parts[i]) : -1;
+      if (parts[i + 1] !== '?' || n < 0 || n > 255) continue;
+      const color = xcolor(n < 16 ? this.colors.ansi[n] : paletteColor(n));
+      if (color) this.respond('\x1b]4;' + n + ';' + color + st);
+    }
+  }
+
+  // colorQuery answers OSC 10 (foreground), 11 (background) and 12 (cursor).
+  // Each further ";?" queries the next of them, as in xterm.
+  colorQuery(code, arg, st) {
+    const parts = arg.split(';');
+    for (let i = 0; i < parts.length && code + i <= 12; i++) {
+      if (parts[i] !== '?') continue;
+      const color = xcolor([this.colors.fg, this.colors.bg, this.colors.cursor][code + i - 10]);
+      if (color) this.respond('\x1b]' + (code + i) + ';' + color + st);
+    }
   }
 
   control(code) {
@@ -796,6 +833,13 @@ function clampColor(n) {
 function rgbHex(rgb) {
   if (rgb.some(v => !Number.isInteger(v) || v < 0 || v > 255)) return null;
   return '#' + rgb.map(v => v.toString(16).padStart(2, '0')).join('');
+}
+
+// xcolor formats #rrggbb as the X11 rgb:rrrr/gggg/bbbb form colour queries
+// return.
+function xcolor(hex) {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '');
+  return m ? 'rgb:' + [m[1], m[2], m[3]].map(v => (v + v).toLowerCase()).join('/') : '';
 }
 
 export function paletteColor(index) {

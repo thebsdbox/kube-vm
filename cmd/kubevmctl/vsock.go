@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"kube-vm/pkg/memfile"
 	"kube-vm/vmconfig"
 )
 
@@ -115,26 +115,5 @@ func forwardVSock(local net.Conn, backend, guestPath string) error {
 }
 
 func readVSockStatus(remote io.Reader) error {
-	var status [1]byte
-	if _, err := io.ReadFull(remote, status[:]); err != nil {
-		return err
-	}
-	if status[0] != 0 {
-		if status[0] != 1 {
-			return fmt.Errorf("unexpected guest socket status %d", status[0])
-		}
-		var message []byte
-		for len(message) < 4096 {
-			var b [1]byte
-			if _, err := io.ReadFull(remote, b[:]); err != nil {
-				return fmt.Errorf("read guest socket error: %w", err)
-			}
-			if b[0] == '\n' {
-				return fmt.Errorf("guest socket: %s", message)
-			}
-			message = append(message, b[0])
-		}
-		return errors.New("guest socket error exceeds 4096 bytes")
-	}
-	return nil
+	return memfile.ReadStatus(remote)
 }

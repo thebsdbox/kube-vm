@@ -1,24 +1,20 @@
 package main
 
 import (
-	"bytes"
-	"encoding/binary"
+	"context"
 	"fmt"
 	"io"
-	"net"
 	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
+	"kube-vm/pkg/memfile"
 	"kube-vm/vmconfig"
 )
 
-const maxInjectedFile = 1 << 20
+const maxInjectedFile = memfile.MaxSize
 
 func newInjectFileCmd() *cobra.Command {
 	var source, modeText string
@@ -33,8 +29,8 @@ func newInjectFileCmd() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			path := args[0]
-			if !filepath.IsAbs(path) || path == "/" || filepath.Clean(path) != path || len(path) > 4096 || strings.ContainsAny(path, "\x00\n\r") {
-				return fmt.Errorf("guest path must be a clean absolute file path of at most 4096 bytes")
+			if err := memfile.ValidatePath(path); err != nil {
+				return err
 			}
 			mode, err := strconv.ParseUint(modeText, 8, 32)
 			if err != nil || mode == 0 || mode&^0o444 != 0 {
@@ -107,33 +103,5 @@ func newInjectFileCmd() *cobra.Command {
 }
 
 func injectFile(backend, path string, data []byte, mode, owner, group uint32) error {
-	conn, err := net.DialTimeout("unix", backend, 10*time.Second)
-	if err != nil {
-		return fmt.Errorf("connect VM vsock bridge: %w", err)
-	}
-	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
-		return err
-	}
-	// Zero is outside the legacy socket-path length range.
-	header := make([]byte, 28)
-	copy(header[2:], "KVMFILE1")
-	binary.LittleEndian.PutUint16(header[10:], uint16(len(path)))
-	binary.LittleEndian.PutUint32(header[12:], uint32(len(data)))
-	binary.LittleEndian.PutUint32(header[16:], mode)
-	binary.LittleEndian.PutUint32(header[20:], owner)
-	binary.LittleEndian.PutUint32(header[24:], group)
-	if _, err := io.Copy(conn, strings.NewReader(string(header)+path)); err != nil {
-		return fmt.Errorf("send injection header: %w", err)
-	}
-	if err := readVSockStatus(conn); err != nil {
-		return fmt.Errorf("guest rejected injection (requires memory-file support in kube-vm-init): %w", err)
-	}
-	if _, err := io.Copy(conn, bytes.NewReader(data)); err != nil {
-		return fmt.Errorf("send file contents: %w", err)
-	}
-	if err := readVSockStatus(conn); err != nil {
-		return fmt.Errorf("mount guest file: %w", err)
-	}
-	return nil
+	return memfile.Inject(context.Background(), backend, path, data, mode, owner, group)
 }

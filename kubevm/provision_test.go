@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,8 +121,9 @@ func TestProvisioningUIDReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = s.Shutdown("test") // Stopping an absent VM cannot erase a pending start.
-	if _, err := s.Start("test", map[string]any{"provision": provisionEntries()}); err == nil {
-		t.Fatal("duplicate startup accepted")
+	if _, err := s.Start("test", map[string]any{"provision": provisionEntries()}); err == nil ||
+		!strings.Contains(err.Error(), `VM "test" is already starting`) {
+		t.Fatalf("duplicate startup error = %v", err)
 	}
 	release()
 	release, err = s.reserveStart("test")
@@ -127,6 +131,36 @@ func TestProvisioningUIDReservation(t *testing.T) {
 		t.Fatal("failed startup retained reservation")
 	}
 	release()
+}
+
+func TestRemoveStaleVSockSocket(t *testing.T) {
+	dir := t.TempDir()
+	stale := filepath.Join(dir, "kube-vm.sock.vsock-0123")
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.SetUnlinkOnClose(false)
+	l.Close() // As if the daemon exited without stopping the VM.
+	if err := removeStaleVSockSocket(slog.Default(), stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale socket remains: %v", err)
+	}
+	if err := removeStaleVSockSocket(slog.Default(), stale); err != nil {
+		t.Fatalf("absent socket: %v", err)
+	}
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeStaleVSockSocket(slog.Default(), file); err == nil || !strings.Contains(err.Error(), "is not a socket") {
+		t.Fatalf("non-socket error = %v", err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("non-socket path was removed: %v", err)
+	}
 }
 
 func TestProvisioningAutoStorage(t *testing.T) {
@@ -142,6 +176,17 @@ func TestProvisioningAutoStorage(t *testing.T) {
 			t.Fatalf("unsafe UID %q accepted", uid)
 		}
 
+	}
+	blocked := filepath.Join(dir, "vms", "blocked")
+	if err := os.MkdirAll(filepath.Dir(blocked), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := vmconfig.NewProvisioningOverlay("blocked", "base"); err == nil ||
+		!strings.Contains(err.Error(), "already exists but is not a real directory; remove it or choose another VM uid") {
+		t.Fatalf("blocked VM storage error = %v", err)
 	}
 	payload := map[string]any{"base_disk": "base", "block": []string{"mem:8192"}}
 	var overlay string
@@ -165,6 +210,114 @@ func TestProvisioningAutoStorage(t *testing.T) {
 	cleanup()
 	if _, err := os.Stat(filepath.Dir(overlay)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("failed startup retained empty private directory")
+	}
+}
+
+func TestProvisioningRelaunchKeepsEarlierOverlay(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KUBE_VM_BASE_DISK_DIR", dir)
+	t.Setenv("KUBE_VM_VM_DIR", filepath.Join(dir, "vms"))
+	if err := os.WriteFile(filepath.Join(dir, "base"), []byte("base"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launch := func() (string, func(), error) {
+		var overlay string
+		payload := map[string]any{"base_disk": "base"}
+		cleanup, err := prepareProvisioning("test", payload, []diskimage.Entry{{Path: "/file"}}, func(_, path string, _ []diskimage.Entry) error {
+			overlay = path
+			return os.WriteFile(path, []byte(path), 0o600)
+		})
+		if err == nil {
+			u, parseErr := url.Parse(asStringSlice(payload, "block")[0])
+			if parseErr != nil || u.Query().Get("overlay") != overlay {
+				t.Fatal("block does not reference the provisioned overlay")
+			}
+		}
+		return overlay, cleanup, err
+	}
+	// A successful start keeps its overlay after the VM stops.
+	first, _, err := launch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, cleanup, err := launch()
+	if err != nil {
+		t.Fatalf("relaunch with the same UID failed: %v", err)
+	}
+	if second == first || filepath.Dir(second) != filepath.Dir(first) {
+		t.Fatalf("relaunch did not get a fresh overlay: %s", second)
+	}
+	cleanup()
+	if data, err := os.ReadFile(first); err != nil || string(data) != first {
+		t.Fatal("relaunch changed the earlier overlay")
+	}
+	if _, err := os.Stat(second); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("failed relaunch retained its overlay")
+	}
+
+	// Automatic CoW may have created the directory earlier in the same start.
+	precreated := filepath.Join(dir, "vms", "auto")
+	if err := os.Mkdir(precreated, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cleanup, err = prepareProvisioning("auto", map[string]any{"base_disk": "base"}, []diskimage.Entry{{Path: "/file"}}, func(_, path string, _ []diskimage.Entry) error {
+		return os.WriteFile(path, nil, 0o600)
+	})
+	if err != nil {
+		t.Fatalf("existing VM directory rejected: %v", err)
+	}
+	cleanup()
+	if _, err := os.Stat(precreated); err != nil {
+		t.Fatal("cleanup removed a directory it did not create")
+	}
+
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(dir, "vms", "link")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = prepareProvisioning("link", map[string]any{"base_disk": "base"}, []diskimage.Entry{{Path: "/file"}}, func(string, string, []diskimage.Entry) error {
+		t.Fatal("symlinked VM directory reached provisioning")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "provisioning storage") {
+		t.Fatalf("symlinked VM directory accepted: %v", err)
+	}
+}
+
+func TestProvisioningStartWithExistingVMStorage(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KUBE_VM_BASE_DISK_DIR", dir)
+	t.Setenv("KUBE_VM_VM_DIR", filepath.Join(dir, "vms"))
+	if err := os.WriteFile(filepath.Join(dir, "base"), []byte("base"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	earlier := filepath.Join(dir, "vms", "test", "base")
+	if err := os.MkdirAll(filepath.Dir(earlier), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(earlier, []byte("earlier run"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var provisioned string
+	s := &vmServer{ctx: context.Background(), provisionDisk: func(_, overlay string, _ []diskimage.Entry) error {
+		provisioned = overlay
+		return os.WriteFile(overlay, nil, 0o600)
+	}}
+	_, err := s.Start("test", map[string]any{
+		"base_disk": "base", "provision": provisionEntries(), "auto_cow": true,
+		"kernel": filepath.Join(dir, "missing-kernel"),
+	})
+	if err == nil || strings.Contains(err.Error(), "provisioning") {
+		t.Fatalf("expected post-provision configuration failure: %v", err)
+	}
+	if provisioned == "" || provisioned == earlier {
+		t.Fatalf("relaunch did not provision a fresh overlay: %q", provisioned)
+	}
+	if data, err := os.ReadFile(earlier); err != nil || string(data) != "earlier run" {
+		t.Fatal("relaunch changed the earlier overlay")
+	}
+	if _, err := os.Stat(provisioned); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("configuration failure retained the new overlay")
 	}
 }
 
