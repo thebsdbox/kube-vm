@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,6 +31,13 @@ type Config struct {
 }
 
 const dhcpLeaseSeconds = 3600
+
+// natSubnetSlots is the number of /30 subnets available in 10.249.0.0/16.
+const natSubnetSlots = 256 * 64
+
+// natLockPath serializes subnet allocation across kube-vm processes so
+// concurrent VMs never assign the same gateway address to different TAPs.
+var natLockPath = "/run/kube-vm/nat.lock"
 
 type backend struct {
 	io.ReadWriteCloser
@@ -68,21 +76,13 @@ func OpenBackend(uid string) (io.ReadWriteCloser, Config, error) {
 	log = log.With("tap", tapName)
 	log.Debug("NAT TAP device created")
 
-	cfg, err := allocateSubnet(uid)
+	cfg, err := assignSubnet(uid, tapName)
 	if err != nil {
 		_ = tap.Close()
 		return nil, Config{}, err
 	}
 	cfg.TapName = tapName
-
-	if err := runCmd("ip", "link", "set", "dev", tapName, "up"); err != nil {
-		_ = tap.Close()
-		return nil, Config{}, fmt.Errorf("nat link up %s: %w", tapName, err)
-	}
-	if err := runCmd("ip", "addr", "add", cfg.GatewayIP+"/30", "dev", tapName); err != nil {
-		_ = tap.Close()
-		return nil, Config{}, fmt.Errorf("nat address assign %s: %w", tapName, err)
-	}
+	log.Debug("NAT subnet assigned", "subnet", cfg.SubnetCIDR)
 	if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o644); err != nil {
 		_ = tap.Close()
 		return nil, Config{}, fmt.Errorf("nat enable ip_forward: %w", err)
@@ -90,7 +90,12 @@ func OpenBackend(uid string) (io.ReadWriteCloser, Config, error) {
 
 	forwardIn := []string{"-A", "FORWARD", "-i", tapName, "-j", "ACCEPT"}
 	forwardOut := []string{"-A", "FORWARD", "-o", tapName, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"}
-	masq := []string{"-t", "nat", "-A", "POSTROUTING", "-s", cfg.SubnetCIDR, "-j", "MASQUERADE"}
+	// Only masquerade guest traffic leaving through other interfaces. Without
+	// "! -o", host-originated DHCP replies from the gateway address would be
+	// NAT-tracked against this TAP and dropped (EPERM) if the same tuple is
+	// later seen on another TAP. It also keeps each VM's rule unique so
+	// concurrent cleanups cannot delete another VM's rule.
+	masq := []string{"-t", "nat", "-A", "POSTROUTING", "-s", cfg.SubnetCIDR, "!", "-o", tapName, "-j", "MASQUERADE"}
 	dhcpIn := []string{"-A", "INPUT", "-i", tapName, "-p", "udp", "--sport", "68", "--dport", "67", "-j", "ACCEPT"}
 	dhcpOut := []string{"-A", "OUTPUT", "-o", tapName, "-p", "udp", "--sport", "67", "--dport", "68", "-j", "ACCEPT"}
 
@@ -154,18 +159,101 @@ func OpenBackend(uid string) (io.ReadWriteCloser, Config, error) {
 	return n, cfg, nil
 }
 
-func allocateSubnet(uid string) (Config, error) {
+// assignSubnet brings the TAP up and assigns it a gateway address from a /30
+// that no other host interface is using. The host-wide lock is held until the
+// address is assigned so concurrent VMs observe each other's allocations.
+func assignSubnet(uid, tapName string) (Config, error) {
+	unlock, err := lockNATAllocation()
+	if err != nil {
+		return Config{}, err
+	}
+	defer unlock()
+
+	inUse, err := hostIPv4Networks()
+	if err != nil {
+		return Config{}, fmt.Errorf("nat list host addresses: %w", err)
+	}
+	cfg, err := allocateSubnet(uid, inUse)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := runCmd("ip", "link", "set", "dev", tapName, "up"); err != nil {
+		return Config{}, fmt.Errorf("nat link up %s: %w", tapName, err)
+	}
+	if err := runCmd("ip", "addr", "add", cfg.GatewayIP+"/30", "dev", tapName); err != nil {
+		return Config{}, fmt.Errorf("nat address assign %s: %w", tapName, err)
+	}
+	return cfg, nil
+}
+
+func lockNATAllocation() (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(natLockPath), 0o755); err != nil {
+		return nil, fmt.Errorf("nat allocation lock dir: %w", err)
+	}
+	f, err := os.OpenFile(natLockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("nat allocation lock: %w", err)
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("nat allocation lock: %w", err)
+	}
+	return func() {
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
+
+func hostIPv4Networks() ([]*net.IPNet, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	var out []*net.IPNet
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok || ipn.IP.To4() == nil {
+			continue
+		}
+		out = append(out, ipn)
+	}
+	return out, nil
+}
+
+// allocateSubnet picks the /30 derived from uid, or the next free slot when
+// that subnet overlaps an address already present on the host (for example
+// another VM with the same or a colliding network identity).
+func allocateSubnet(uid string, inUse []*net.IPNet) (Config, error) {
 	h := sha1.Sum([]byte(uid))
-	idx := int(h[0])<<8 | int(h[1])
-	idx = idx % (256 * 64)
+	start := (int(h[0])<<8 | int(h[1])) % natSubnetSlots
+	for i := 0; i < natSubnetSlots; i++ {
+		cfg, subnet := subnetSlot((start + i) % natSubnetSlots)
+		if !overlapsAny(subnet, inUse) {
+			return cfg, nil
+		}
+	}
+	return Config{}, fmt.Errorf("nat: no free subnet in 10.249.0.0/16")
+}
+
+func subnetSlot(idx int) (Config, *net.IPNet) {
 	third := idx / 64
 	fourth := (idx % 64) * 4
-	netPrefix := fmt.Sprintf("10.249.%d.%d", third, fourth)
-	return Config{
-		SubnetCIDR: netPrefix + "/30",
+	cfg := Config{
+		SubnetCIDR: fmt.Sprintf("10.249.%d.%d/30", third, fourth),
 		GatewayIP:  fmt.Sprintf("10.249.%d.%d", third, fourth+1),
 		GuestIP:    fmt.Sprintf("10.249.%d.%d", third, fourth+2),
-	}, nil
+	}
+	return cfg, &net.IPNet{IP: net.IPv4(10, 249, byte(third), byte(fourth)).To4(), Mask: net.CIDRMask(30, 32)}
+}
+
+func overlapsAny(subnet *net.IPNet, nets []*net.IPNet) bool {
+	for _, n := range nets {
+		base := &net.IPNet{IP: n.IP.Mask(n.Mask), Mask: n.Mask}
+		if base.Contains(subnet.IP) || subnet.Contains(base.IP) {
+			return true
+		}
+	}
+	return false
 }
 
 func swapAppendDelete(rule []string) []string {
