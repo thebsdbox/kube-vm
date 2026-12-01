@@ -193,8 +193,8 @@ Both builder UIs include selectable Dockerfile presets from <code>/Dockerfiles</
 embedded at compile time with no runtime file dependency. Selecting a preset
 populates the Dockerfile editor; edits are submitted with the build. Choose
 <strong>Custom / Existing Docker image</strong> to keep editing, or clear the editor to export
-an existing image. Embedded copies in <code>kube-vm-builder/pkg/frontend/Dockerfiles</code>
-must remain byte-identical to the root examples (checked by tests).
+an existing image. Embedded copies in the kube-vm-builder repository's <code>pkg/frontend/Dockerfiles</code>
+must remain byte-identical to the root examples (checked by the <code>webui</code> tests).
 The Ubuntu example includes the demo login <strong>ubuntu/ubuntu</strong> and passwordless
 sudo; change these before deployment. Build it with tag <strong>ubuntu:systemd</strong>
 before using the Kubernetes preset, which depends on that base image.

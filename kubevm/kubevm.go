@@ -22,8 +22,8 @@ import (
 	"sync"
 	"time"
 
-	sharedconfig "kube-vm-builder/pkg/config"
-	"kube-vm-builder/pkg/protocol"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
+	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	"kube-vm/hoststats"
 	"kube-vm/pkg/agentic"

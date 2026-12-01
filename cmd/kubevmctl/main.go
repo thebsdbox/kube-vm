@@ -21,9 +21,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
-	builderclient "kube-vm-builder/pkg/client"
-	sharedconfig "kube-vm-builder/pkg/config"
-	"kube-vm-builder/pkg/protocol"
+	builderclient "github.com/thebsdbox/kube-vm-builder/pkg/client"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
+	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	"kube-vm/pkg/diskimage"
 	"kube-vm/pkg/identity"

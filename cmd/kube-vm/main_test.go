@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"testing"
 
-	sharedconfig "kube-vm-builder/pkg/config"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
 	"kube-vm/kubevm"
 	"kube-vm/vmconfig"
 )

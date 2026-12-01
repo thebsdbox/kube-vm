@@ -6,17 +6,19 @@ Build ext4 disks from Docker images with the separate builder and manage signed 
 
 ## Standalone image builder and signer
 
-`kube-vm-builder/` is an independent Go module staged here for extraction into
-the separate **kube-vm-builder** repository. It has no imports from kube-vm.
-The root module uses a local `replace` only to share its socket client/protocol;
-the VM runner and `kube-vmctl` no longer import Docker or image-build code.
-`make build` does not build or launch the builder.
+The builder lives in the separate
+[**kube-vm-builder**](https://github.com/thebsdbox/kube-vm-builder) repository
+and has no imports from kube-vm. kube-vm requires the
+`github.com/thebsdbox/kube-vm-builder` module only to share its socket
+client/protocol; the VM runner and `kube-vmctl` do not import Docker or
+image-build code. `make build` does not build or launch the builder.
 
-Build it with `make build-builder`, or independently:
+Build it with `make build-builder`, which builds the version pinned in
+`go.mod` into `bin/`, or independently from its repository:
 
 ```sh
-cd kube-vm-builder
-go build -o ../bin/kube-vm-builder ./cmd/kube-vm-builder
+git clone https://github.com/thebsdbox/kube-vm-builder
+cd kube-vm-builder && make build
 ```
 
 Operator setup (use an owner-only directory whose parents are not

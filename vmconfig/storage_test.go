@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	sharedconfig "kube-vm-builder/pkg/config"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
 )
 
 func TestManagedLegacyBaseDiskDiscovery(t *testing.T) {

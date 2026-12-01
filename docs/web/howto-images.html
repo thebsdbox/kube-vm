@@ -39,14 +39,16 @@
 
 
 <h2 id="standalone-image-builder-and-signer">Standalone image builder and signer</h2>
-<p><code>kube-vm-builder/</code> is an independent Go module staged here for extraction into
-the separate <strong>kube-vm-builder</strong> repository. It has no imports from kube-vm.
-The root module uses a local <code>replace</code> only to share its socket client/protocol;
-the VM runner and <code>kube-vmctl</code> no longer import Docker or image-build code.
-<code>make build</code> does not build or launch the builder.</p>
-<p>Build it with <code>make build-builder</code>, or independently:</p>
-<pre><code class="language-sh">cd kube-vm-builder
-go build -o ../bin/kube-vm-builder ./cmd/kube-vm-builder
+<p>The builder lives in the separate
+<a href="https://github.com/thebsdbox/kube-vm-builder"><strong>kube-vm-builder</strong></a>
+repository and has no imports from kube-vm. kube-vm requires the
+<code>github.com/thebsdbox/kube-vm-builder</code> module only to share its socket
+client/protocol; the VM runner and <code>kube-vmctl</code> do not import Docker or
+image-build code. <code>make build</code> does not build or launch the builder.</p>
+<p>Build it with <code>make build-builder</code>, which builds the version pinned in
+<code>go.mod</code> into <code>bin/</code>, or independently from its repository:</p>
+<pre><code class="language-sh">git clone https://github.com/thebsdbox/kube-vm-builder
+cd kube-vm-builder &amp;&amp; make build
 </code></pre>
 <p>Operator setup (use an owner-only directory whose parents are not
 group/world-writable):</p>

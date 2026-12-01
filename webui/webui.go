@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	sharedconfig "kube-vm-builder/pkg/config"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
 	"kube-vm/control"
 	"kube-vm/pkg/agentic"
 	"kube-vm/pkg/automation"

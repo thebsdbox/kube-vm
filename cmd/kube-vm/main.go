@@ -10,8 +10,8 @@ import (
 	"os/signal"
 	"path/filepath"
 
-	sharedconfig "kube-vm-builder/pkg/config"
-	"kube-vm-builder/pkg/protocol"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
+	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	kubevm "kube-vm/kubevm"
 	"kube-vm/pkg/logging"

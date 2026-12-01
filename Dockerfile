@@ -3,8 +3,10 @@
 FROM golang:1.26 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
-COPY kube-vm-builder/go.mod kube-vm-builder/go.sum ./kube-vm-builder/
-RUN go mod download && cd kube-vm-builder && go mod download
+# Also prefetch the builder's own dependencies; make build-builder compiles it from the module cache.
+RUN go mod download \
+	&& cd "$(go list -m -f '{{.Dir}}' github.com/thebsdbox/kube-vm-builder)" \
+	&& go mod download
 COPY . .
 RUN CGO_ENABLED=0 make build build-builder LDFLAGS="-s -w" OUTDIR=/out
 
