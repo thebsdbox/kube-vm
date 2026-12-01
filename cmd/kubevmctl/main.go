@@ -124,6 +124,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(newResumeCmd())
 	rootCmd.AddCommand(newActivityTimeoutCmd())
 	rootCmd.AddCommand(newConsoleCmd())
+	rootCmd.AddCommand(newInitLogsCmd())
 	rootCmd.AddCommand(newVSockCmd())
 	rootCmd.AddCommand(newInjectFileCmd())
 	rootCmd.AddCommand(newSSHCmd())

@@ -503,6 +503,10 @@ select { appearance: none; padding-right: 32px; cursor: pointer;
 .cell-metric { display: flex; align-items: center; gap: 10px; }
 .table td.cell-metric { display: table-cell; }
 .cell-metric .num { display: inline-block; min-width: 52px; }
+.init-log-table td { vertical-align: top; padding: 8px 12px; }
+.init-log-table td.nowrap { white-space: nowrap; }
+.init-log-msg { white-space: pre-wrap; word-break: break-word; }
+.init-log-msg .badge { margin-left: 6px; }
 .cell-metric .spark { display: inline-block; vertical-align: middle; }
 .cell-actions { text-align: right; }
 .cell-actions .btn-row { justify-content: flex-end; flex-wrap: nowrap; }
