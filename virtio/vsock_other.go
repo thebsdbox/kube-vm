@@ -31,3 +31,7 @@ func (*VSOCK) Close() error {
 func OpenVSOCK(port uint32, path string) (*VSOCK, error) {
 	return nil, fmt.Errorf("virtio-vsock backend is only supported on linux")
 }
+
+func vsockServicePipe() (*net.UnixConn, *net.UnixConn, error) {
+	return nil, nil, fmt.Errorf("virtio-vsock host services are only supported on linux")
+}

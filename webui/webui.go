@@ -19,6 +19,7 @@ import (
 	"kube-vm/control"
 	"kube-vm/pkg/agentic"
 	"kube-vm/pkg/automation"
+	"kube-vm/pkg/guestlog"
 	"kube-vm/switchclient"
 	"kube-vm/vmconfig"
 )
@@ -56,6 +57,8 @@ type Service struct {
 	DeleteConfig        func(id string) error
 	ConsoleSocket       func(uid string) (string, error)
 	GuestIP             func(uid string) (string, error)
+	// InitLogs returns kube-vm-init records received over vsock after a cursor.
+	InitLogs func(uid string, after uint64) (guestlog.Snapshot, error)
 }
 
 // Serve runs the web frontend and API on addr.
@@ -534,6 +537,38 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": uid})
+	}))
+
+	mux.HandleFunc("/api/v1/vms/init-logs", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			return
+		}
+		uid := strings.TrimSpace(r.URL.Query().Get("uid"))
+		if uid == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "uid is required"})
+			return
+		}
+		var after uint64
+		if raw := strings.TrimSpace(r.URL.Query().Get("after")); raw != "" {
+			parsed, err := strconv.ParseUint(raw, 10, 64)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "after must be a non-negative integer"})
+				return
+			}
+			after = parsed
+		}
+		if svc.InitLogs == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "guest init logs are not available"})
+			return
+		}
+		logs, err := svc.InitLogs(uid, after)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": uid, "init_logs": logs})
 	}))
 
 	mux.HandleFunc("/api/v1/vms/stop", api(func(w http.ResponseWriter, r *http.Request) {

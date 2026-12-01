@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"kube-vm/pkg/guestlog"
 	"kube-vm/pkg/memorycrypt"
 	"kube-vm/virtio"
 )
@@ -174,6 +175,7 @@ type Request struct {
 // Response is sent back over the control socket.
 type Response struct {
 	MemoryKeys *memorycrypt.Status `json:"memory_keys,omitempty"`
+	InitLogs   *guestlog.Snapshot  `json:"init_logs,omitempty"`
 	Stats      *StatsSnapshot      `json:"stats,omitempty"`
 	Configs    []map[string]any    `json:"configs,omitempty"`
 	Config     map[string]any      `json:"config,omitempty"`
@@ -350,6 +352,9 @@ func handleRequest(req Request, handler Handler) Response {
 	case "list":
 		vms := handler.List()
 		return Response{OK: true, VMs: vms, State: handler.Status(""), Message: "vm instances listed"}
+
+	case "init-logs":
+		return handleInitLogs(uid, req.Payload, handler)
 
 	case "examine":
 		vm, err := handler.Examine(uid)

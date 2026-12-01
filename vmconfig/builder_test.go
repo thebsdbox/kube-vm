@@ -2,7 +2,9 @@ package vmconfig
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,5 +272,75 @@ func TestNormalizeConsoleCmdlineUsesTTYS0WhenSerialConsoleEnabled(t *testing.T) 
 	custom := "console=ttyS1 root=/dev/vda"
 	if got := normalizeConsoleCmdline(custom, true); got != custom {
 		t.Fatalf("normalizeConsoleCmdline(custom, true) = %q, want %q", got, custom)
+	}
+}
+
+func TestBuildAttachesInitLogService(t *testing.T) {
+	kernel := filepath.Join(t.TempDir(), "kernel")
+	if err := os.WriteFile(kernel, []byte("kernel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := virtio.VSockService(func(conn net.Conn) { _ = conn.Close() })
+	for _, tt := range []struct {
+		cmdline string
+		port    uint32
+	}{
+		{"console=hvc0", DefaultInitLogPort},
+		{"console=hvc0 ginit.log_port=7000", 7000},
+	} {
+		cfg, _, err := Build(Options{KernelPath: kernel, VSOCKPort: 9000, VSOCKSocket: filepath.Join(t.TempDir(), "host.sock"), Cmdline: tt.cmdline, InitLogService: service})
+		if err != nil {
+			t.Fatal(err)
+		}
+		device := cfg.Devices[0].(*virtio.VSockDevice)
+		if len(device.HostServices) != 1 || device.HostServices[tt.port] == nil {
+			t.Fatalf("services: %v", device.HostServices)
+		}
+		if got := strings.Count(cfg.SnapshotConfig.Cmdline, "ginit.log_port="); got != 1 || !strings.Contains(cfg.SnapshotConfig.Cmdline, fmt.Sprintf("ginit.log_port=%d", tt.port)) {
+			t.Fatalf("cmdline: %s", cfg.SnapshotConfig.Cmdline)
+		}
+		_ = device.Backend.Close()
+	}
+
+	// Without the kube-vm-init vsock proxy there is no log channel.
+	cfg, _, err := Build(Options{KernelPath: kernel, InitLogService: service})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Devices) != 0 || strings.Contains(cfg.SnapshotConfig.Cmdline, "ginit.log_port") {
+		t.Fatalf("log channel without vsock: %#v %s", cfg.Devices, cfg.SnapshotConfig.Cmdline)
+	}
+	// Without a service the cmdline is unchanged.
+	cfg, _, err = Build(Options{KernelPath: kernel, VSOCKPort: 9000, VSOCKSocket: filepath.Join(t.TempDir(), "host.sock")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := cfg.Devices[0].(*virtio.VSockDevice)
+	if len(device.HostServices) != 0 || strings.Contains(cfg.SnapshotConfig.Cmdline, "ginit.log_port") {
+		t.Fatalf("unexpected log channel: %v %s", device.HostServices, cfg.SnapshotConfig.Cmdline)
+	}
+	_ = device.Backend.Close()
+}
+
+func TestBuildRejectsInvalidInitLogPort(t *testing.T) {
+	service := virtio.VSockService(func(conn net.Conn) { _ = conn.Close() })
+	for _, cmdline := range []string{"ginit.log_port=0", "ginit.log_port=nope", "ginit.log_port=4294967296"} {
+		_, _, err := build(Options{Cmdline: cmdline, VSOCKPort: 9000, InitLogService: service}, nil)
+		if err == nil || !strings.Contains(err.Error(), "invalid ginit.log_port") {
+			t.Fatalf("cmdline=%q: error=%v", cmdline, err)
+		}
+	}
+	kernel := filepath.Join(t.TempDir(), "kernel")
+	if err := os.WriteFile(kernel, []byte("kernel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(t.TempDir(), "host.sock")
+	_, _, err := Build(Options{KernelPath: kernel, VSOCKPort: 9000, VSOCKSocket: socket, InitLogService: service,
+		VSOCKForwards: []string{fmt.Sprintf("%d=/run/other.sock", DefaultInitLogPort)}})
+	if err == nil || !strings.Contains(err.Error(), "guest init logs") {
+		t.Fatalf("port collision: %v", err)
+	}
+	if _, err := os.Lstat(socket); !os.IsNotExist(err) {
+		t.Fatalf("bridge socket leaked after collision: %v", err)
 	}
 }
