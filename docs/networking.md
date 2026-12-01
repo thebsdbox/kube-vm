@@ -84,6 +84,10 @@ Notes:
 
 - `-nat` and `-tap` are mutually exclusive.
 - NAT mode runs a DHCP service per NAT interface and hands out one lease on each.
+- Each NAT interface gets a /30 in `10.249.0.0/16` derived from the VM's network
+  identity. If that subnet is already used on the host (for example by another
+  VM with a colliding identity, concurrent direct boots, or a restored
+  checkpoint whose original is still running), the next free /30 is used.
 - Additional NAT interfaces use distinct UID-derived subnets. The top-level
   `nat_guest_ip` reports the first NAT interface; `network_interfaces` includes
   each NAT interface's address and gateway.
