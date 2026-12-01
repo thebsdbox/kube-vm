@@ -54,13 +54,19 @@ type Options struct {
 	VSOCKForwards        []string
 	// VSOCKSocket is the host Unix socket path for connections to VSOCKPort.
 	VSOCKSocket string
-	ConsoleIn   io.Reader
-	ConsoleOut  io.Writer
+	// InitLogService receives kube-vm-init log streams. It is attached only
+	// with the guest vsock proxy (VSOCKPort); the guest learns the host port
+	// from ginit.log_port, which defaults to DefaultInitLogPort.
+	InitLogService virtio.VSockService
+	ConsoleIn      io.Reader
+	ConsoleOut     io.Writer
 	// OnBlockDevice transfers access to newly opened storage for caller cleanup.
 	OnBlockDevice func(*virtio.BlockDevice)
 }
 
 const (
+	// DefaultInitLogPort is the host vsock port (CID 2) for kube-vm-init logs.
+	DefaultInitLogPort          = 1025
 	DefaultIOUringQueueDepth    = 32
 	DefaultVirtioConsoleCmdline = "console=hvc0 root=/dev/vda reboot=t"
 	DefaultSerialConsoleCmdline = "console=ttyS0 root=/dev/vda reboot=t"
@@ -158,6 +164,19 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 			}
 		} else if opts.VSOCKPort != 0 {
 			cmdline += fmt.Sprintf(" ginit.vsock_port=%d", opts.VSOCKPort)
+		}
+	}
+	var initLogPort uint32
+	if state == nil && opts.VSOCKPort != 0 && opts.InitLogService != nil {
+		if port, present := cmdlineValue(cmdline, "ginit.log_port"); present {
+			parsed, err := strconv.ParseUint(port, 10, 32)
+			if err != nil || parsed == 0 {
+				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: invalid ginit.log_port %q (must be between 1 and 4294967295)", port)
+			}
+			initLogPort = uint32(parsed)
+		} else {
+			initLogPort = DefaultInitLogPort
+			cmdline += fmt.Sprintf(" ginit.log_port=%d", initLogPort)
 		}
 	}
 	interfaces := opts.NetworkInterfaces
@@ -345,7 +364,15 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 			_ = backend.Close()
 			return vmm.Config{}, vmnet.Config{}, err
 		}
-		cfg.Devices = append(cfg.Devices, &virtio.VSockDevice{GuestCID: cid, Backend: backend, HostForwards: forwards})
+		var services map[uint32]virtio.VSockService
+		if initLogPort != 0 {
+			if _, exists := forwards[initLogPort]; exists {
+				_ = backend.Close()
+				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: vsock-connect port %d is used for guest init logs; set ginit.log_port to another port", initLogPort)
+			}
+			services = map[uint32]virtio.VSockService{initLogPort: opts.InitLogService}
+		}
+		cfg.Devices = append(cfg.Devices, &virtio.VSockDevice{GuestCID: cid, Backend: backend, HostForwards: forwards, HostServices: services})
 	}
 
 	console := opts.ConsoleIn != nil && opts.ConsoleOut != nil

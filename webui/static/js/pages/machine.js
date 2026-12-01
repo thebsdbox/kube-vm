@@ -8,11 +8,13 @@ import {consoleView, openConsole, hasConsole} from '../console.js';
 import {AUTOCONNECT_KEY} from '../api.js';
 import {vmActionButtons, stat, card, kv, balloonStatus, vmGuestIP} from './common.js';
 import {portPanel, portEligible} from './ports.js';
+import {initLogsView} from './initlogs.js';
 
 const TABS = [
   ['overview', 'Overview', 'dashboard'],
   ['metrics', 'Metrics', 'cpu'],
   ['console', 'Console', 'terminal'],
+  ['logs', 'Init logs', 'audit'],
   ['network', 'Network', 'network'],
   ['storage', 'Storage', 'disk'],
   ['web', 'Web port', 'globe'],
@@ -47,7 +49,7 @@ export default function machine(ctx) {
   let lastActionKey = '';
   let missing = false;
 
-  const views = {overview: overviewView, metrics: metricsView, console: consoleTab, network: networkView, storage: storageView, web: webView, settings: settingsView};
+  const views = {overview: overviewView, metrics: metricsView, console: consoleTab, logs: uid => initLogsView(uid), network: networkView, storage: storageView, web: webView, settings: settingsView};
   view = views[tab](uid, ctx);
   body.appendChild(view.el);
 

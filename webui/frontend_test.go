@@ -1285,7 +1285,7 @@ await flush(20);
 assert.equal(content.dataset.page, 'machine');
 uniqueIDs('machine');
 const tabs = content.querySelectorAll('.tabs .tab');
-assert.deepEqual(tabs.map(t => t.textContent), ['Overview', 'Metrics', 'Console', 'Network', 'Storage', 'Web port', 'Settings']);
+assert.deepEqual(tabs.map(t => t.textContent), ['Overview', 'Metrics', 'Console', 'Init logs', 'Network', 'Storage', 'Web port', 'Settings']);
 assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
 assert.equal(tabs[2].getAttribute('href'), '#/machines/vm-a/console');
 assert.equal(content.querySelectorAll('details[open]').length, 0);

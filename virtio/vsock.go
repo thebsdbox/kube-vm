@@ -43,7 +43,15 @@ type VSockDevice struct {
 	// HostForwards permits guest connections to specific host-CID ports only.
 	// Values are operator-owned Unix sockets, never paths supplied by the guest.
 	HostForwards map[uint32]string
+	// HostServices handles guest connections to specific host-CID ports inside
+	// this process, without exposing a host socket. Ports must not overlap
+	// HostForwards.
+	HostServices map[uint32]VSockService
 }
+
+// VSockService serves one guest-initiated stream. It owns conn and must close
+// it; conn reports EOF when the guest closes the stream or the device stops.
+type VSockService func(conn net.Conn)
 
 type vsockPacket struct {
 	srcCID, dstCID          uint64
@@ -127,7 +135,7 @@ func (cfg VSockDevice) NewHandler() (DeviceHandler, error) {
 	if cfg.GuestCID <= vsockCIDHost {
 		return nil, errors.New("vsock guest CID must be greater than 2")
 	}
-	if cfg.Backend == nil && len(cfg.HostForwards) == 0 {
+	if cfg.Backend == nil && len(cfg.HostForwards) == 0 && len(cfg.HostServices) == 0 {
 		return nil, errors.New("vsock device backend is nil")
 	}
 	forwards := make(map[uint32]string, len(cfg.HostForwards))
@@ -137,7 +145,17 @@ func (cfg VSockDevice) NewHandler() (DeviceHandler, error) {
 		}
 		forwards[port] = path
 	}
-	cfg.HostForwards = forwards
+	services := make(map[uint32]VSockService, len(cfg.HostServices))
+	for port, service := range cfg.HostServices {
+		if port == 0 || service == nil {
+			return nil, errors.New("vsock host services require a nonzero port and handler")
+		}
+		if _, exists := forwards[port]; exists {
+			return nil, fmt.Errorf("vsock host port %d is configured as both a forward and a service", port)
+		}
+		services[port] = service
+	}
+	cfg.HostForwards, cfg.HostServices = forwards, services
 	ctx, cancel := context.WithCancel(context.Background())
 	return &vsockHandler{cfg: cfg, stop: make(chan struct{}), rxWake: make(chan struct{}, 1),
 		conns: make(map[uint64]*vsockConn), nextPort: 1023, ctx: ctx, cancel: cancel}, nil
@@ -450,7 +468,7 @@ func (h *vsockHandler) handlePacket(p vsockPacket) {
 	key := uint64(p.dstPort)<<32 | uint64(p.srcPort)
 	c := h.conns[key]
 	if c == nil && p.op == vsockRequest {
-		if path, ok := h.cfg.HostForwards[p.dstPort]; ok && len(h.conns) < 256 {
+		if dial := h.hostDialer(p.dstPort); dial != nil && len(h.conns) < 256 {
 			c = &vsockConn{port: p.dstPort, guestPort: p.srcPort, peerAlloc: p.bufAlloc,
 				peerFwd: p.fwdCnt, wake: make(chan struct{}, 1), writes: make(chan []byte, vsockWindow/vsockChunk),
 				writeStop: make(chan struct{}), done: make(chan struct{})}
@@ -458,7 +476,7 @@ func (h *vsockHandler) handlePacket(p vsockPacket) {
 			if p.fwdCnt == 0 {
 				h.conns[key] = c
 				h.wg.Add(1)
-				go func() { defer h.wg.Done(); h.connectGuest(c, path) }()
+				go func() { defer h.wg.Done(); h.connectGuest(c, dial) }()
 				h.mu.Unlock()
 				return
 			}
@@ -540,12 +558,40 @@ func (h *vsockHandler) handlePacket(p vsockPacket) {
 	h.mu.Unlock()
 }
 
-func (h *vsockHandler) connectGuest(c *vsockConn, path string) {
+type vsockHostDialer func(context.Context) (*net.UnixConn, error)
+
+// hostDialer returns how to reach the host endpoint for a guest-initiated
+// stream to port, or nil when the port is not exposed to the guest.
+func (h *vsockHandler) hostDialer(port uint32) vsockHostDialer {
+	if path, ok := h.cfg.HostForwards[port]; ok {
+		return func(ctx context.Context) (*net.UnixConn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+			if err != nil {
+				slog.Warn("virtio-vsock host forward connect failed", "port", port, "path", path, "error", err)
+				return nil, err
+			}
+			return conn.(*net.UnixConn), nil
+		}
+	}
+	if service, ok := h.cfg.HostServices[port]; ok {
+		return func(context.Context) (*net.UnixConn, error) {
+			local, remote, err := vsockServicePipe()
+			if err != nil {
+				slog.Warn("virtio-vsock host service connect failed", "port", port, "error", err)
+				return nil, err
+			}
+			go service(remote)
+			return local, nil
+		}
+	}
+	return nil
+}
+
+func (h *vsockHandler) connectGuest(c *vsockConn, dial vsockHostDialer) {
 	ctx, cancel := context.WithTimeout(h.ctx, 2*time.Second)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	conn, err := dial(ctx)
 	if err != nil {
-		slog.Warn("virtio-vsock host forward connect failed", "port", c.port, "path", path, "error", err)
 		h.remove(c, true)
 		return
 	}
@@ -555,7 +601,7 @@ func (h *vsockHandler) connectGuest(c *vsockConn, path string) {
 		_ = conn.Close()
 		return
 	}
-	c.conn = conn.(*net.UnixConn)
+	c.conn = conn
 	c.ready = true
 	h.reply(c, vsockResponse, 0, nil)
 	h.wg.Add(2)

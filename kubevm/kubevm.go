@@ -30,6 +30,7 @@ import (
 	"kube-vm/pkg/agentic/egress"
 	"kube-vm/pkg/automation"
 	"kube-vm/pkg/diskimage"
+	"kube-vm/pkg/guestlog"
 	"kube-vm/pkg/memorycrypt"
 	"kube-vm/switchclient"
 	"kube-vm/virtio"
@@ -272,6 +273,7 @@ func Run(ctx context.Context, opts Options) error {
 				DeleteConfig:        server.deleteConfig,
 				Delete:              server.Delete,
 				ConsoleSocket:       server.consoleSocket,
+				InitLogs:            server.InitLogs,
 				GuestIP: func(uid string) (string, error) {
 					vm, err := server.Examine(uid)
 					if err != nil {
@@ -489,6 +491,19 @@ func (s *vmServer) Examine(uid string) (control.VMDetails, error) {
 		return control.VMDetails{}, errors.New("vm: instance is not running")
 	}
 	return vmDetailsFromSnapshot(vm.snapshot(time.Now())), nil
+}
+
+// InitLogs returns kube-vm-init records the guest sent over vsock with a
+// sequence number greater than after. Records from stopped VMs remain
+// available until the UID is started again or deleted.
+func (s *vmServer) InitLogs(uid string, after uint64) (guestlog.Snapshot, error) {
+	s.mu.Lock()
+	vm, ok := s.vms[uid]
+	s.mu.Unlock()
+	if !ok || vm == nil {
+		return guestlog.Snapshot{}, errors.New("vm: instance not found")
+	}
+	return vm.initLogs.Snapshot(after), nil
 }
 
 func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
@@ -752,6 +767,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		activityTimeout:       activityOptions.Timeout,
 		activityDiskTimeout:   activityOptions.DiskTimeout,
 		activityWakeOnNetwork: activityOptions.WakeOnNetwork,
+		initLogs:              guestlog.NewBuffer(guestlog.DefaultLimit),
 	}
 	consoleSession.SetOnClose(func() {
 		log.Info("Console session closed; stopping VM")
@@ -792,6 +808,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		VSOCKCID:             uint64(asInt(payload, "vsock-cid", 0)),
 		VSOCKPort:            uint32(asInt(payload, "vsock", 0)),
 		VSOCKSocket:          vmconfig.VSockSocketPath(s.socketPath, uid),
+		InitLogService:       vmc.initLogs.Serve,
 		ConsoleIn:            consoleSession,
 		ConsoleOut:           consoleSession,
 	}, provisioned || autoCOW, vmconfig.Build)
@@ -854,6 +871,12 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	for _, device := range cfg.Devices {
 		if block, ok := device.(*virtio.BlockDevice); ok && block.Metrics != nil {
 			vmc.storage = append(vmc.storage, block.Metrics)
+		}
+		if vsock, ok := device.(*virtio.VSockDevice); ok {
+			// The daemon attaches only the kube-vm-init log service in-process.
+			for port := range vsock.HostServices {
+				vmc.initLogs.SetPort(port)
+			}
 		}
 	}
 
@@ -1215,6 +1238,7 @@ type vmController struct {
 	lastCPUAt             time.Time
 	lastCPUSec            float64
 	consoleSession        *control.ConsoleSession
+	initLogs              *guestlog.Buffer
 	vm                    *vmm.VM
 	egress                *egress.Filter
 	shuttingDown          bool

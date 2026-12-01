@@ -160,3 +160,77 @@ func TestVSockHostForwardConnectionLimit(t *testing.T) {
 		t.Fatalf("excess stream not refused: %+v", p)
 	}
 }
+
+func TestVSockGuestInitiatedHostService(t *testing.T) {
+	received := make(chan string, 1)
+	service := func(conn net.Conn) {
+		defer conn.Close()
+		data, _ := io.ReadAll(conn)
+		received <- string(data)
+	}
+	handler, err := (VSockDevice{GuestCID: 3, HostServices: map[uint32]VSockService{1025: service}}).NewHandler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handler.(*vsockHandler)
+	defer h.Close()
+	request := vsockPacket{srcCID: 3, dstCID: 2, srcPort: 49152, dstPort: 1025, op: vsockRequest, bufAlloc: vsockWindow}
+	h.handlePacket(request)
+	if p := nextForwardPacket(t, h); p.op != vsockResponse || p.srcPort != 1025 || p.dstPort != 49152 {
+		t.Fatalf("response: %+v", p)
+	}
+	request.op, request.data = vsockRW, []byte("guest log line\n")
+	h.handlePacket(request)
+	if p := nextForwardPacket(t, h); p.op != vsockCreditUpdate {
+		t.Fatalf("credit update: %+v", p)
+	}
+	request.op, request.data, request.flags = vsockShutdown, nil, vsockShutdownSend
+	h.handlePacket(request)
+	select {
+	case got := <-received:
+		if got != "guest log line\n" {
+			t.Fatalf("service received %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("service did not observe guest EOF")
+	}
+}
+
+func TestVSockHostServiceSeesDeviceClose(t *testing.T) {
+	closed := make(chan struct{})
+	service := func(conn net.Conn) {
+		defer conn.Close()
+		_, _ = io.Copy(io.Discard, conn)
+		close(closed)
+	}
+	handler, err := (VSockDevice{GuestCID: 3, HostServices: map[uint32]VSockService{1025: service}}).NewHandler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handler.(*vsockHandler)
+	h.handlePacket(vsockPacket{srcCID: 3, dstCID: 2, srcPort: 49152, dstPort: 1025, op: vsockRequest, bufAlloc: vsockWindow})
+	if p := nextForwardPacket(t, h); p.op != vsockResponse {
+		t.Fatalf("response: %+v", p)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("service stream stayed open after device close")
+	}
+}
+
+func TestVSockHostServiceValidation(t *testing.T) {
+	service := func(conn net.Conn) { _ = conn.Close() }
+	for _, cfg := range []VSockDevice{
+		{GuestCID: 3, HostServices: map[uint32]VSockService{0: service}},
+		{GuestCID: 3, HostServices: map[uint32]VSockService{1025: nil}},
+		{GuestCID: 3, HostForwards: map[uint32]string{1025: "/run/host.sock"}, HostServices: map[uint32]VSockService{1025: service}},
+	} {
+		if _, err := cfg.NewHandler(); err == nil {
+			t.Fatalf("accepted invalid services: %+v", cfg)
+		}
+	}
+}

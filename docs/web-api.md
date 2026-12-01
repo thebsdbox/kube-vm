@@ -213,6 +213,16 @@ preserve `mlock` guards. See [memory encryption](lifecycle.md#memory-encryption-
   service returns 501, and lifecycle/storage conflicts return 409. Base images,
   external overlays, raw disks, snapshots, configurations and unrecognized
   files are preserved. Cleanup failures retain the VM entry for retry.
+- `GET /api/v1/vms/init-logs?uid=<uid>&after=<seq>` returns records
+  kube-vm-init sent over vsock as
+  `{"ok":true,"uid":"guest","init_logs":{"enabled":true,"port":1025,"started":"...","entries":[...],"dropped":0,"next":12}}`.
+  Each entry has `seq`, host `received` time, optional guest `time`, `level`,
+  `msg`, optional string `attrs` and `truncated`. Pass the previous `next` as
+  `after` to receive only newer records; a changed `started` means the UID was
+  started again and the cursor should restart at `0`. `enabled:false` means
+  the VM has no guest log channel. Requires an exact UID: missing UID or a
+  non-integer `after` returns 400, an unknown VM 404, an unsupported service
+  501. See [Guest init logs over vsock](running.md#guest-init-logs-over-vsock).
 - `POST /api/v1/vms/activity-timeout` accepts
   `{"uid":"guest","activity_timeout":"5m","activity_disk_timeout":"15m","wake_on_network":true}` to replace the live idle policy, or
   `"activity_timeout":"0"` to disable it. `GET /api/v1/vms` includes each VM's
