@@ -267,6 +267,8 @@ Commands:
 - `connect` / `attach`
 - `shutdown` / `stop` / `quit`
 - `delete` / `remove` / `rm` (stopped VMs and managed overlays)
+- `init-logs` (kube-vm-init errors received over vsock; see
+  [Guest init logs over vsock](#guest-init-logs-over-vsock))
 - `provision-disk` (offline; no daemon required)
 - `template list|save|promote|start|delete` (daemon required)
 
@@ -322,6 +324,36 @@ port values fail at launch.
 vsock device. A running VM without the device must be restarted with vsock
 enabled; changing the kernel command-line option cannot hot-plug hardware.
 The host and guest must use compatible builds of kube-vm and kube-vm-init.
+
+### Guest init logs over vsock
+
+When the daemon starts a VM with a guest vsock proxy port (as above), it also
+opens an in-process log channel and appends `ginit.log_port=1025` to the kernel
+command line. A kube-vm-init build with vsock log support connects to
+**CID 2 (the host), port 1025** and sends its errors there as newline-delimited
+`log/slog` JSON records, in addition to its normal console output. If the
+connection is unavailable (older daemon, no vsock device, local mode), the init
+keeps logging to the console only. Read the records with:
+
+```sh
+./bin/kubevmctl init-logs app            # print the retained records
+./bin/kubevmctl init-logs app --follow   # keep printing new records
+./bin/kubevmctl init-logs app --json     # machine-readable snapshot
+```
+
+or open the machine's **Init logs** tab in the web UI. Records remain available
+after the VM stops (for example when the init fails before the OS starts) and
+are cleared when the UID is started again or deleted.
+
+Set `ginit.log_port=N` in `--cmdline` to use another host port. The channel is not attached when restoring
+a snapshot or in local `--server=false` mode, where the serial console already
+shows guest output. The host does not create a socket file for it, so other
+host users cannot inject records.
+
+Guest records are untrusted: the daemon keeps the newest 500 records per VM,
+truncates lines over 8 KiB, accepts at most 8 concurrent streams, limits each
+record to 32 attributes, and replaces control and bidirectional-override
+characters before storing them. Records are not written to the daemon log.
 
 ### Inject memory-only files over vsock
 

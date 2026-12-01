@@ -98,7 +98,7 @@ func runInitLogs(ctx context.Context, out, errOut io.Writer, target string, json
 			if jsonOutput && !follow {
 				return writeInitLogsJSON(out, logs)
 			}
-			fmt.Fprintf(errOut, "guest init logs are not enabled for uid=%s; start it with the kube-vm-init vsock proxy enabled (--vsock-port)\n", target)
+			fmt.Fprintf(errOut, "guest init logs are not enabled for uid=%s; start it with a guest vsock proxy port (kubevmctl start --vsock PORT)\n", target)
 			return nil
 		}
 		if first && logs.Dropped > 0 && !jsonOutput {

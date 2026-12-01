@@ -77,7 +77,7 @@ export function initLogsView(uid, {interval = POLL_MS} = {}) {
     notice.textContent = dropped ? fmtNumber(dropped) + ' older records were discarded; the daemon keeps the most recent records only.' : '';
     if (!logs.enabled) {
       status.textContent = '';
-      showEmpty('Guest init logs are not enabled', 'Start the VM with the kube-vm-init vsock proxy enabled (--vsock-port, default on) to receive init errors over vsock.');
+      showEmpty('Guest init logs are not enabled', 'Set a Guest vsock proxy port when launching (kubevmctl start --vsock PORT) and boot a kube-vm-init initrd with log support to receive init errors over vsock.');
       return true;
     }
     status.textContent = 'Listening on host vsock port ' + logs.port + ' · ' + fmtNumber(rows) + ' record' + (rows === 1 ? '' : 's');
