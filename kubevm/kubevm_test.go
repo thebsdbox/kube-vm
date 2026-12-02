@@ -19,6 +19,48 @@ import (
 	"kube-vm/vmm"
 )
 
+func TestServerStopDrainsStartsAndTeardown(t *testing.T) {
+	s := &vmServer{}
+	release, err := s.reserveStart("vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	go func() { s.stopVMs(); close(stopped) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		releaseOther, err := s.reserveStart("other")
+		if err != nil {
+			break
+		}
+		releaseOther()
+		if time.Now().After(deadline) {
+			t.Fatal("shutdown didn't close admission")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	controller := &vmController{}
+	cleaning, finish := make(chan struct{}), make(chan struct{})
+	controller.closeDisks = func() { close(cleaning); <-finish }
+	go controller.Shutdown()
+	<-cleaning
+	s.mu.Lock()
+	s.vms = map[string]*vmController{"vm": controller}
+	s.mu.Unlock()
+	release()
+	select {
+	case <-stopped:
+		t.Fatal("server exited before teardown completed")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(finish)
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server failed to stop")
+	}
+}
+
 func TestDefaultMemoryKeyDirectory(t *testing.T) {
 	if got := DefaultOptions().MemoryKeyDir; got != "/var/lib/kube-vm/keys" {
 		t.Fatalf("default memory key directory = %q, want /var/lib/kube-vm/keys", got)

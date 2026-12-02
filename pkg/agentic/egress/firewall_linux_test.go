@@ -77,7 +77,7 @@ func testFirewallConfig() Config {
 }
 
 func expectedChains() map[string][]string {
-	return map[string][]string{
+	chains := map[string][]string{
 		"iptables nat PREROUTING": {
 			"-i kvm-tap3 -s 10.249.3.2 -p tcp --dport 443 -j DNAT --to-destination 10.249.3.1:1001",
 			"-i kvm-tap3 -s 10.249.3.2 -p tcp --dport 80 -j DNAT --to-destination 10.249.3.1:1002",
@@ -97,6 +97,12 @@ func expectedChains() map[string][]string {
 		"ip6tables filter FORWARD": {"-i kvm-tap3 -j DROP"},
 		"ip6tables filter INPUT":   {"-i kvm-tap3 -j DROP"},
 	}
+	for _, specs := range chains {
+		for i := range specs {
+			specs[i] += " -m comment --comment kube-vm:egress:kvm-tap3"
+		}
+	}
+	return chains
 }
 
 func equalChains(a, b map[string][]string) bool {
@@ -222,7 +228,7 @@ func TestFilterFirewallLifecycle(t *testing.T) {
 	chains, _ := ft.snapshot()
 	tlsPort, _, _, _ := f.Ports()
 	if !f.Active() || !slices.Contains(chains["iptables nat PREROUTING"],
-		"-i kvm-tap-test -p tcp --dport 443 -j DNAT --to-destination 10.249.3.1:"+strconv.Itoa(tlsPort)) {
+		"-i kvm-tap-test -p tcp --dport 443 -j DNAT --to-destination 10.249.3.1:"+strconv.Itoa(tlsPort)+" -m comment --comment kube-vm:egress:kvm-tap-test") {
 		t.Fatalf("active = %v chains = %q", f.Active(), chains)
 	}
 	if err := f.SetPolicy(Policy{Mode: ModeOpen}); err != nil || f.Active() {
