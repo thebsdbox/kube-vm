@@ -63,7 +63,7 @@ func rules(cfg Config, p listenPorts) []rule {
 			[]string{"-i", tap}, src,
 			[]string{"-d", gw, "-p", proto, "--dport", strconv.Itoa(port), "-j", "ACCEPT"})}
 	}
-	return []rule{
+	rs := []rule{
 		dnat("tcp", 443, p.tls),
 		dnat("tcp", 80, p.http),
 		dnat("udp", 53, p.dnsUDP),
@@ -79,6 +79,10 @@ func rules(cfg Config, p listenPorts) []rule {
 		{bin: "ip6tables", chain: "FORWARD", spec: []string{"-i", tap, "-j", "DROP"}, optional: true},
 		{bin: "ip6tables", chain: "INPUT", spec: []string{"-i", tap, "-j", "DROP"}, optional: true},
 	}
+	for i := range rs {
+		rs[i].spec = append(rs[i].spec, "-m", "comment", "--comment", "kube-vm:egress:"+tap)
+	}
+	return rs
 }
 
 type firewall struct {

@@ -92,3 +92,25 @@ Notes:
   `nat_guest_ip` reports the first NAT interface; `network_interfaces` includes
   each NAT interface's address and gateway.
 - Guest IP hint and gateway are exposed in VM stats (`nat_guest_ip`, `nat_gateway`, `nat_subnet`).
+
+### Diagnosing missing leases and stale firewall rules
+
+If a guest repeatedly sends DHCP DISCOVER but the daemon never logs a request
+at `-log-level debug`, check `sudo iptables -vnxL INPUT --line-numbers` for a
+matching DROP **before** the DHCP allow. A stale FORWARD drop on the same TAP
+can also block traffic after the lease. Rules match TAP *names*, not kernel
+interface identities. NAT now creates a fresh `kvn…` name on each attachment
+instead of reusing `tap0`, `tap1`, etc. Use the actual TAP from VM stats when
+tracing packets. Plain `-tap` attachments still use the configured name.
+
+On normal stop, kube-vm deletes its rules and closes the TAP fd. If it is
+killed before cleanup, the kernel releases the private TAP but iptables rules
+can survive. With VM starts/stops quiesced, run `sudo python3 scripts/prune-nat-rules.py`
+to preview exact deletions. Add `--apply` after review. This only selects
+IPv4/IPv6 rules tagged by kube-vm for private NAT interfaces no longer present.
+
+Older releases did not tag their rules. On upgrade, inspect `sudo iptables-save`,
+`sudo ip6tables-save` and `ip tuntap list`. Match old TAPs and `10.249.*` /30s
+against VM logs and other workloads before deleting any rule by its exact
+specification (`iptables [-t nat] -D CHAIN ...`). A down TAP or a matching
+address alone is not proof of ownership. Don't flush shared firewall chains.

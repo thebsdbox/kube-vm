@@ -133,6 +133,9 @@ func withoutProvision(payload map[string]any) map[string]any {
 func (s *vmServer) reserveStart(uid string) (func(), error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopping {
+		return nil, errors.New("vm: server is shutting down")
+	}
 	if s.starting[uid] {
 		return nil, fmt.Errorf("vm: uid already exists: VM %q is already starting", uid)
 	}
@@ -156,10 +159,12 @@ func (s *vmServer) reserveStart(uid string) (func(), error) {
 		s.starting = make(map[string]bool)
 	}
 	s.starting[uid] = true
+	s.starts.Add(1)
 	return func() {
 		s.mu.Lock()
 		delete(s.starting, uid)
 		s.mu.Unlock()
+		s.starts.Done()
 	}, nil
 }
 

@@ -127,7 +127,7 @@ func main() {
 	}
 	slog.Info("kube-vm starting", "mode", mode, "log_level", logLevel, "log_file", logFile)
 
-	ctx, stop := signal.NotifyContext(context.Background(), unix.SIGINT, unix.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), unix.SIGINT, unix.SIGTERM, unix.SIGHUP)
 	defer stop()
 
 	if err := kubevm.Run(ctx, opts); err != nil {

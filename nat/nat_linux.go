@@ -4,8 +4,10 @@ package nat
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha1"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -41,20 +43,19 @@ var natLockPath = "/run/kube-vm/nat.lock"
 
 type backend struct {
 	io.ReadWriteCloser
-	cleanup []func()
+	cleanup []func() error
+	once    sync.Once
+	err     error
 }
 
 func (n *backend) Close() error {
-	var firstErr error
-	for i := len(n.cleanup) - 1; i >= 0; i-- {
-		n.cleanup[i]()
-	}
-	if n.ReadWriteCloser != nil {
-		if err := n.ReadWriteCloser.Close(); err != nil {
-			firstErr = err
+	n.once.Do(func() {
+		for i := len(n.cleanup) - 1; i >= 0; i-- {
+			n.err = errors.Join(n.err, n.cleanup[i]())
 		}
-	}
-	return firstErr
+		n.err = errors.Join(n.err, n.ReadWriteCloser.Close())
+	})
+	return n.err
 }
 
 func OpenBackend(uid string) (io.ReadWriteCloser, Config, error) {
@@ -69,91 +70,64 @@ func OpenBackend(uid string) (io.ReadWriteCloser, Config, error) {
 		return nil, Config{}, fmt.Errorf("nat mode requires iptables command: %w", err)
 	}
 
-	tap, tapName, err := virtio.OpenTAP("")
+	// iptables matches interface names, not ifindexes. Reusing tap%d can
+	// inherit a dead VM's egress DROP or DNAT even on a different subnet.
+	var id [6]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, Config{}, err
+	}
+	tap, tapName, err := virtio.CreateTAP(fmt.Sprintf("kvn%x", id))
 	if err != nil {
 		return nil, Config{}, fmt.Errorf("nat tap create: %w", err)
 	}
 	log = log.With("tap", tapName)
 	log.Debug("NAT TAP device created")
+	n := &backend{ReadWriteCloser: tap}
+	ready := false
+	defer func() {
+		if !ready {
+			if err := n.Close(); err != nil {
+				log.Warn("NAT rollback incomplete", "error", err)
+			}
+		}
+	}()
 
 	cfg, err := assignSubnet(uid, tapName)
 	if err != nil {
-		_ = tap.Close()
 		return nil, Config{}, err
 	}
 	cfg.TapName = tapName
 	log.Debug("NAT subnet assigned", "subnet", cfg.SubnetCIDR)
 	if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o644); err != nil {
-		_ = tap.Close()
 		return nil, Config{}, fmt.Errorf("nat enable ip_forward: %w", err)
 	}
 
-	forwardIn := []string{"-A", "FORWARD", "-i", tapName, "-j", "ACCEPT"}
-	forwardOut := []string{"-A", "FORWARD", "-o", tapName, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"}
-	// Only masquerade guest traffic leaving through other interfaces. Without
-	// "! -o", host-originated DHCP replies from the gateway address would be
-	// NAT-tracked against this TAP and dropped (EPERM) if the same tuple is
-	// later seen on another TAP. It also keeps each VM's rule unique so
-	// concurrent cleanups cannot delete another VM's rule.
-	masq := []string{"-t", "nat", "-A", "POSTROUTING", "-s", cfg.SubnetCIDR, "!", "-o", tapName, "-j", "MASQUERADE"}
-	dhcpIn := []string{"-A", "INPUT", "-i", tapName, "-p", "udp", "--sport", "68", "--dport", "67", "-j", "ACCEPT"}
-	dhcpOut := []string{"-A", "OUTPUT", "-o", tapName, "-p", "udp", "--sport", "67", "--dport", "68", "-j", "ACCEPT"}
-
-	if err := runCmd("iptables", forwardIn...); err != nil {
-		_ = tap.Close()
-		return nil, Config{}, fmt.Errorf("nat add forward-in rule: %w", err)
-	}
-	if err := runCmd("iptables", forwardOut...); err != nil {
-		_ = runCmd("iptables", swapAppendDelete(forwardIn)...)
-		_ = tap.Close()
-		return nil, Config{}, fmt.Errorf("nat add forward-out rule: %w", err)
-	}
-	if err := runCmd("iptables", masq...); err != nil {
-		_ = runCmd("iptables", swapAppendDelete(forwardOut)...)
-		_ = runCmd("iptables", swapAppendDelete(forwardIn)...)
-		_ = tap.Close()
-		return nil, Config{}, fmt.Errorf("nat add masquerade rule: %w", err)
-	}
-	if err := runCmd("iptables", dhcpIn...); err != nil {
-		_ = runCmd("iptables", swapAppendDelete(masq)...)
-		_ = runCmd("iptables", swapAppendDelete(forwardOut)...)
-		_ = runCmd("iptables", swapAppendDelete(forwardIn)...)
-		_ = tap.Close()
-		return nil, Config{}, fmt.Errorf("nat add dhcp input rule: %w", err)
-	}
-	if err := runCmd("iptables", dhcpOut...); err != nil {
-		_ = runCmd("iptables", swapAppendDelete(dhcpIn)...)
-		_ = runCmd("iptables", swapAppendDelete(masq)...)
-		_ = runCmd("iptables", swapAppendDelete(forwardOut)...)
-		_ = runCmd("iptables", swapAppendDelete(forwardIn)...)
-		_ = tap.Close()
-		return nil, Config{}, fmt.Errorf("nat add dhcp output rule: %w", err)
+	for _, spec := range [][]string{
+		{"-A", "FORWARD", "-i", tapName, "-j", "ACCEPT"},
+		{"-A", "FORWARD", "-o", tapName, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"},
+		{"-t", "nat", "-A", "POSTROUTING", "-s", cfg.GuestIP + "/32", "!", "-o", tapName, "-j", "MASQUERADE"},
+		{"-A", "INPUT", "-i", tapName, "-p", "udp", "--sport", "68", "--dport", "67", "-j", "ACCEPT"},
+		{"-A", "OUTPUT", "-o", tapName, "-p", "udp", "--sport", "67", "--dport", "68", "-j", "ACCEPT"},
+	} {
+		args := append([]string{"-w", "5"}, spec...)
+		args = append(args, "-m", "comment", "--comment", "kube-vm:nat:"+tapName)
+		if err := runCmd("iptables", args...); err != nil {
+			return nil, Config{}, fmt.Errorf("nat add %s: %w", strings.Join(spec, " "), err)
+		}
+		n.cleanup = append(n.cleanup, func() error {
+			if err := runCmd("iptables", swapAppendDelete(args)...); err != nil {
+				return fmt.Errorf("nat remove %s: %w", strings.Join(spec, " "), err)
+			}
+			return nil
+		})
 	}
 
 	dhcpCleanup, err := startDHCPServer(uid, tapName, cfg)
 	if err != nil {
-		_ = runCmd("iptables", swapAppendDelete(dhcpOut)...)
-		_ = runCmd("iptables", swapAppendDelete(dhcpIn)...)
-		_ = runCmd("iptables", swapAppendDelete(masq)...)
-		_ = runCmd("iptables", swapAppendDelete(forwardOut)...)
-		_ = runCmd("iptables", swapAppendDelete(forwardIn)...)
-		_ = tap.Close()
 		return nil, Config{}, err
 	}
-
-	n := &backend{ReadWriteCloser: tap}
-	// Cleanups run in reverse order, so the release log is emitted last.
-	n.cleanup = append(n.cleanup,
-		func() { log.Info("NAT backend released") },
-		dhcpCleanup,
-		func() { cleanupCmd(log, "iptables", swapAppendDelete(dhcpOut)...) },
-		func() { cleanupCmd(log, "iptables", swapAppendDelete(dhcpIn)...) },
-		func() { cleanupCmd(log, "iptables", swapAppendDelete(masq)...) },
-		func() { cleanupCmd(log, "iptables", swapAppendDelete(forwardOut)...) },
-		func() { cleanupCmd(log, "iptables", swapAppendDelete(forwardIn)...) },
-		func() { cleanupCmd(log, "ip", "addr", "del", cfg.GatewayIP+"/30", "dev", tapName) },
-		func() { cleanupCmd(log, "ip", "link", "set", "dev", tapName, "down") },
-	)
+	n.cleanup = append(n.cleanup, func() error { dhcpCleanup(); return nil })
+	ready = true
 	log.Info("NAT backend ready", "subnet", cfg.SubnetCIDR, "gateway", cfg.GatewayIP, "guest_ip", cfg.GuestIP)
 
 	return n, cfg, nil
@@ -269,12 +243,6 @@ func swapAppendDelete(rule []string) []string {
 		}
 	}
 	return out
-}
-
-func cleanupCmd(log *slog.Logger, name string, args ...string) {
-	if err := runCmd(name, args...); err != nil {
-		log.Warn("NAT cleanup command failed", "command", name+" "+strings.Join(args, " "), "error", err)
-	}
 }
 
 func runCmd(name string, args ...string) error {

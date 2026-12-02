@@ -2,13 +2,32 @@ package kubevm
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"kube-vm/control"
 	"kube-vm/virtio"
+	"kube-vm/vmm"
 )
+
+func TestFailedVMCreationClosesNetworkBackends(t *testing.T) {
+	host, peer := net.Pipe()
+	defer peer.Close()
+	defer host.Close()
+	_, err := newVMWithNetwork(vmm.Config{Devices: []virtio.DeviceConfig{&virtio.NetDevice{Backend: host}}})
+	if err == nil {
+		t.Fatal("VM without a loader started")
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("network backend not released: %v", err)
+	}
+}
 
 func TestNetworkInterfacesPayload(t *testing.T) {
 	payload := map[string]any{"nics": []any{

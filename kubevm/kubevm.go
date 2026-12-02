@@ -294,17 +294,52 @@ func Run(ctx context.Context, opts Options) error {
 	slog.Info("kube-vm server ready", "socket", opts.SocketPath, "web_port", opts.WebPort, "switch_socket", opts.SwitchSocket)
 	<-ctx.Done()
 	slog.Info("kube-vm server shutting down; stopping VMs")
+	server.stopVMs()
+	slog.Info("kube-vm server stopped")
+	return nil
+}
+
+func (server *vmServer) stopVMs() {
+	// Close admission before Wait: a start may own a NAT backend before
+	// its controller appears in vms.
 	server.mu.Lock()
-	defer server.mu.Unlock()
+	server.stopping = true
+	server.mu.Unlock()
+	server.starts.Wait()
+	server.mu.Lock()
+	vms := make([]*vmController, 0, len(server.vms))
 	for _, vm := range server.vms {
+		vms = append(vms, vm)
+	}
+	server.mu.Unlock()
+	for _, vm := range vms {
 		if vm != nil {
 			if err := vm.Shutdown(); err != nil && !errors.Is(err, vmm.ErrVMClosed) {
 				vm.logger().Error("VM shutdown failed during server stop", "error", err)
 			}
+			// A racing finishRun/stop may already own the teardown.
+			vm.mu.Lock()
+			done := vm.shutdownDone
+			vm.mu.Unlock()
+			if done != nil {
+				<-done
+			}
 		}
 	}
-	slog.Info("kube-vm server stopped")
-	return nil
+}
+
+func newVMWithNetwork(cfg vmm.Config) (*vmm.VM, error) {
+	vm, err := vmm.New(cfg)
+	if err != nil {
+		// Build already opened all TAPs and installed NAT rules, even if
+		// New failed before a device handler could take ownership.
+		for _, dev := range cfg.Devices {
+			if nic, ok := dev.(*virtio.NetDevice); ok {
+				err = errors.Join(err, nic.Backend.Close())
+			}
+		}
+	}
+	return vm, err
 }
 
 func runLocalVM(ctx context.Context, opts Options) error {
@@ -343,11 +378,15 @@ func runLocalVM(ctx context.Context, opts Options) error {
 	log := vmLogger("local")
 
 	cfg.Logger = log
-	m, err := vmm.New(cfg)
+	m, err := newVMWithNetwork(cfg)
 	if err != nil {
 		return err
 	}
-	defer m.Close()
+	defer func() {
+		if err := m.Close(); err != nil {
+			log.Error("VM cleanup failed", "error", err)
+		}
+	}()
 	if server := localMemoryBalancer(m, cfg); server != nil {
 		balanceCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -386,6 +425,8 @@ type vmServer struct {
 	defaultStart  map[string]any
 	vms           map[string]*vmController
 	starting      map[string]bool
+	starts        sync.WaitGroup
+	stopping      bool
 	provisionDisk provisionFunc
 	provisionSSH  provisionSSHFunc
 	agentic       *agentic.Manager
@@ -881,7 +922,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}
 
 	cfg.Logger = log
-	m, err := vmm.New(cfg)
+	m, err := newVMWithNetwork(cfg)
 	if err != nil {
 		log.Error("VMM creation failed", "error", err)
 		return "", fmt.Errorf("vm: start failed: %w", err)
@@ -1242,6 +1283,7 @@ type vmController struct {
 	vm                    *vmm.VM
 	egress                *egress.Filter
 	shuttingDown          bool
+	shutdownDone          chan struct{}
 	runDone               chan struct{}
 }
 
@@ -1445,6 +1487,8 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 		return nil
 	}
 	c.shuttingDown = true
+	c.shutdownDone = make(chan struct{})
+	defer close(c.shutdownDone)
 	vm := c.vm
 	if c.cancel != nil {
 		c.cancel()
@@ -1492,16 +1536,6 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 		return err
 	}
 	c.switchMu.Unlock()
-	if c.tap != "" {
-		if tapErr := virtio.RemoveTAP(c.tap); tapErr != nil {
-			if err == nil {
-				err = tapErr
-			} else {
-				c.logger().Warn("TAP cleanup failed", "tap", c.tap, "error", tapErr)
-			}
-		}
-	}
-
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.shuttingDown = false

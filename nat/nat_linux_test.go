@@ -3,8 +3,16 @@
 package nat
 
 import (
+	"errors"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func mustCIDR(t *testing.T, s string) *net.IPNet {
@@ -56,5 +64,72 @@ func TestAllocateSubnetSkipsOverlappingHostNetwork(t *testing.T) {
 func TestAllocateSubnetExhausted(t *testing.T) {
 	if _, err := allocateSubnet("vm", []*net.IPNet{mustCIDR(t, "10.249.0.0/16")}); err == nil {
 		t.Fatal("expected exhaustion error")
+	}
+}
+
+// Run with a root-owned test process to exercise actual TAP and iptables
+// lifetime. The child has a fresh network namespace, never the host firewall.
+func TestNATLifecycle(t *testing.T) {
+	const child = "KUBE_VM_TEST_NAT_NETNS"
+	if os.Getenv(child) == "" {
+		if os.Geteuid() != 0 {
+			t.Skip("requires root, /dev/net/tun and iptables")
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestNATLifecycle$")
+		cmd.SysProcAttr = &unix.SysProcAttr{Cloneflags: unix.CLONE_NEWNET}
+		for _, bin := range []string{"ip", "iptables", "iptables-save"} {
+			if _, err := exec.LookPath(bin); err != nil {
+				t.Skip(err)
+			}
+		}
+		if _, err := os.Stat("/dev/net/tun"); err != nil {
+			t.Skip(err)
+		}
+		cmd.Env = append(os.Environ(), child+"=1")
+		if out, err := cmd.CombinedOutput(); errors.Is(err, unix.EPERM) {
+			t.Skip("cannot create private network namespace")
+		} else if err != nil {
+			t.Fatalf("private namespace: %v\n%s", err, out)
+		}
+		return
+	}
+	parentNS, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(os.Getppid()), "ns/net"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ns, err := os.Readlink("/proc/self/ns/net"); err != nil || ns == parentNS {
+		t.Fatal("expected a private network namespace")
+	}
+	natLockPath = filepath.Join(t.TempDir(), "nat.lock")
+	legacy := []string{"INPUT", "-i", "tap0", "-j", "DROP"}
+	if err := runCmd("iptables", append([]string{"-A"}, legacy...)...); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{"tap0": true}
+	for range 2 {
+		n, cfg, err := OpenBackend("same-vm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen[cfg.TapName] {
+			t.Fatalf("reused TAP with potentially stale rules: %s", cfg.TapName)
+		}
+		seen[cfg.TapName] = true
+		if err := n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.Close(); err != nil {
+			t.Fatalf("second close: %v", err)
+		}
+		if _, err := net.InterfaceByName(cfg.TapName); err == nil {
+			t.Fatalf("TAP survived close: %s", cfg.TapName)
+		}
+		out, err := exec.Command("iptables-save").Output()
+		if err != nil || strings.Contains(string(out), cfg.TapName) {
+			t.Fatalf("rules survived close: %s (%v)", out, err)
+		}
+	}
+	if err := runCmd("iptables", append([]string{"-C"}, legacy...)...); err != nil {
+		t.Fatal("unowned rule was removed:", err)
 	}
 }
