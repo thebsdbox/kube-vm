@@ -480,12 +480,7 @@ func newTemplateListCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), "no saved templates")
 				return nil
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "NAME\tTYPE\tID\tSUMMARY")
-			for _, item := range templates {
-				name := strings.TrimSpace(fmt.Sprint(item["name"]))
-				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", name, item["source"], fmt.Sprint(item["id"]), templateSummary(item["payload"]))
-			}
-			return nil
+			return printTemplateTable(cmd.OutOrStdout(), templates, terminalStateColors(cmd.OutOrStdout()))
 		},
 	}
 	return cmd

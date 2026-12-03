@@ -69,16 +69,19 @@ func (l *Loader) LoadMemory(info vmm.VMInfo, mem []byte) error {
 	var in BootParams
 
 	// parse the bzImage's zeropage
+	if len(l.Kernel) < ZeropageSize {
+		return fmt.Errorf("kernel image is too small (%d bytes); not a Linux bzImage", len(l.Kernel))
+	}
 	if err := in.UnmarshalBinary(l.Kernel[:ZeropageSize]); err != nil {
-		panic(err)
+		return fmt.Errorf("parse kernel header: %w", err)
 	}
 
 	if in.Hdr.Header != SetupHeaderMagic {
-		panic("bzImage header doesn't have the magic")
+		return fmt.Errorf("kernel is not a Linux bzImage (missing HdrS header magic, %d bytes); check the kernel path", len(l.Kernel))
 	}
 
 	if in.Hdr.Xloadflags&0b1 == 0 {
-		panic("bzImage kernel doesn't have a 64-bit entrypoint at 0x200")
+		return errors.New("bzImage kernel doesn't have a 64-bit entrypoint at 0x200")
 	}
 
 	// build a clean zeropage
@@ -173,7 +176,7 @@ func (l *Loader) LoadMemory(info vmm.VMInfo, mem []byte) error {
 
 	zeropage, err := params.MarshalBinary()
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("marshal zeropage: %w", err)
 	}
 
 	// load the zeropage
