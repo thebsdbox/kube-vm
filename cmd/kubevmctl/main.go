@@ -21,9 +21,6 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
-	builderclient "github.com/thebsdbox/kube-vm-builder/pkg/client"
-	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
-	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	"kube-vm/pkg/diskimage"
 	"kube-vm/pkg/identity"
@@ -31,6 +28,10 @@ import (
 	"kube-vm/virtio"
 	"kube-vm/vmconfig"
 	"kube-vm/vmm"
+
+	builderclient "github.com/thebsdbox/kube-vm-builder/pkg/client"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
+	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 )
 
 const consoleDetachByte = 0x1d // Ctrl+]
