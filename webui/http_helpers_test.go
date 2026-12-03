@@ -418,3 +418,33 @@ func TestConsoleReadOnlyPollRequestAllowsNoAuth(t *testing.T) {
 		t.Fatal("consoleReadOnlyPollRequest returned true for read-write poll")
 	}
 }
+
+func TestParseStartRequestGuestConfig(t *testing.T) {
+	const good = `{"hostname":"web","network":{"interfaces":[{"name":"eth0","mode":"static","addresses":["10.0.0.5/24"],"gateway":"10.0.0.1"}]}}`
+	for _, tt := range []struct {
+		config string
+		valid  bool
+	}{
+		{good, true},
+		{`{"hostname":"web","unknown":true}`, false},
+		{`{"network":{"interfaces":[{"name":"eth0","mode":"static"}]}}`, false},
+	} {
+		for _, form := range []bool{false, true} {
+			body := `{"uid":"test","kernel":"/vmlinuz","guest_config":` + tt.config + `}`
+			contentType := "application/json"
+			if form {
+				body = url.Values{"uid": {"test"}, "kernel": {"/vmlinuz"}, "guest_config": {tt.config}}.Encode()
+				contentType = "application/x-www-form-urlencoded"
+			}
+			req := httptest.NewRequest("POST", "/api/v1/vms/start", strings.NewReader(body))
+			req.Header.Set("Content-Type", contentType)
+			_, payload, err := parseStartRequest(req)
+			if tt.valid != (err == nil) {
+				t.Fatalf("%s %s: err = %v", contentType, tt.config, err)
+			}
+			if tt.valid && payload["guest_config"] == nil {
+				t.Fatalf("%s: guest_config dropped: %#v", contentType, payload)
+			}
+		}
+	}
+}

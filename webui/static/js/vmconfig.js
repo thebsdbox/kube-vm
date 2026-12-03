@@ -14,7 +14,9 @@ export function defaultFormState() {
     kernel: 'bzImage', initrd: 'initramfs.cpio.gz', firmware: '', iso: '', serial_console: false,
     base_disk: '', disk_size: '', auto_cow: false, nics: [], vsock: '', 'vsock-cid': '',
     io_uring_block: false, io_uring_queue_depth: 32, snapshot: '', cow_base: '', cow_overlay: '',
-    cmdline: VIRTIO_CMDLINE, block: '', ssh_enabled: false, ssh_user: '', ssh_home: ''
+    cmdline: VIRTIO_CMDLINE, block: '', ssh_enabled: false, ssh_user: '', ssh_home: '',
+    guest_enabled: false, guest_hostname: '', guest_root: '', guest_entrypoint: '', guest_entrypoints: '',
+    guest_nameservers: '', guest_search: '', guest_params: ''
   };
 }
 
@@ -70,6 +72,169 @@ export function resizableDisks(blocks) {
 export function guestVSockPortFromCmdline(cmdline) {
   const match = String(cmdline || '').match(/(?:^|\s)ginit\.vsock_port=(\S+)/);
   return match ? match[1] : '';
+}
+
+export const GUEST_IP_MODES = ['dhcp', 'static', 'none'];
+const listItems = value => (Array.isArray(value) ? value : String(value ?? '').split(/[\s,]+/)).map(str).filter(Boolean);
+
+// splitCommand splits an entrypoint like a shell would for simple cases:
+// whitespace separates arguments, double or single quotes group them.
+export function splitCommand(text) {
+  const args = [];
+  let cur = '';
+  let quote = '';
+  let started = false;
+  for (const ch of String(text ?? '')) {
+    if (quote) {
+      if (ch === quote) quote = '';
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      started = true;
+    } else if (/\s/.test(ch)) {
+      if (started) args.push(cur);
+      cur = '';
+      started = false;
+    } else {
+      cur += ch;
+      started = true;
+    }
+  }
+  if (quote) throw new Error('Entrypoint has an unterminated quote.');
+  if (started) args.push(cur);
+  return args;
+}
+
+export function joinCommand(args) {
+  return (args || []).map(a => (a === '' || /[\s"']/.test(a) ? (a.includes('"') ? "'" + a + "'" : '"' + a + '"') : a)).join(' ');
+}
+
+function parseParams(text) {
+  const params = {};
+  for (const line of String(text ?? '').split('\n').map(str).filter(Boolean)) {
+    const eq = line.indexOf('=');
+    const key = str(eq < 0 ? line : line.slice(0, eq));
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(key)) throw new Error('Guest parameter "' + key + '" must be a key=value pair with a simple key.');
+    if (Object.hasOwn(params, key)) throw new Error('Duplicate guest parameter "' + key + '".');
+    params[key] = eq < 0 ? '' : line.slice(eq + 1).trim();
+  }
+  return params;
+}
+
+const validCIDR = value => /^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(value) || /^[0-9a-fA-F:]+\/\d{1,3}$/.test(value);
+const validIP = value => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) || (/^[0-9a-fA-F:]+$/.test(value) && value.includes(':'));
+
+// guestInterfaces maps enabled NIC rows (in device order) to guest interface
+// entries. Guest names follow device order (eth0, eth1, ...); a configured
+// MAC lets kube-vm-init match the link even when names differ.
+export function guestInterfaces(rows) {
+  return rows.filter(row => row.mode !== 'none').map((row, index) => {
+    const mode = GUEST_IP_MODES.includes(row.ip_mode) ? row.ip_mode : 'dhcp';
+    const mac = str(row.mac);
+    const iface = {name: 'eth' + index, ...(mac ? {mac: mac.toLowerCase()} : {}), mode};
+    const label = 'Interface eth' + index;
+    if (mode === 'static') {
+      const addresses = listItems(row.ip_addresses);
+      if (!addresses.length) throw new Error(label + ' needs at least one static address in CIDR form, e.g. 10.0.0.5/24.');
+      for (const address of addresses) if (!validCIDR(address)) throw new Error(label + ' address "' + address + '" must use CIDR form, e.g. 10.0.0.5/24.');
+      iface.addresses = addresses;
+      const gateway = str(row.ip_gateway);
+      if (gateway) {
+        if (!validIP(gateway)) throw new Error(label + ' gateway "' + gateway + '" is not an IP address.');
+        iface.gateway = gateway;
+      }
+    }
+    const mtu = str(row.ip_mtu);
+    if (mtu && mode !== 'none') {
+      if (!/^\d+$/.test(mtu) || Number(mtu) < 68 || Number(mtu) > 65535) throw new Error(label + ' MTU must be between 68 and 65535.');
+      iface.mtu = Number(mtu);
+    }
+    return iface;
+  });
+}
+
+// collectGuestConfig builds the guest_config document served to kube-vm-init
+// over vsock, or returns undefined when the feature is disabled.
+export function collectGuestConfig(state) {
+  if (!state.guest_enabled) return undefined;
+  const cfg = {};
+  const hostname = str(state.guest_hostname);
+  if (hostname) {
+    if (hostname.length > 64 || !hostname.split('.').every(l => /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(l))) {
+      throw new Error('Guest hostname must be a valid DNS name of at most 64 characters.');
+    }
+    cfg.hostname = hostname;
+  }
+  const root = str(state.guest_root);
+  if (root) {
+    if (!root.startsWith('/')) throw new Error('Guest root must be an absolute device path, e.g. /dev/vda.');
+    cfg.root = root;
+  }
+  const entrypoint = splitCommand(state.guest_entrypoint);
+  if (entrypoint.length) {
+    if (!entrypoint[0].startsWith('/')) throw new Error('Guest entrypoint must start with an absolute program path, e.g. /sbin/init.');
+    cfg.entrypoint = entrypoint;
+  }
+  const fallbacks = String(state.guest_entrypoints || '').split('\n').map(splitCommand).filter(argv => argv.length);
+  if (fallbacks.length > 8) throw new Error('At most eight fallback entrypoints are allowed.');
+  for (const argv of fallbacks) {
+    if (!argv[0].startsWith('/')) throw new Error('Fallback entrypoint "' + argv[0] + '" must be an absolute program path, e.g. /init.');
+  }
+  if (fallbacks.length) cfg.entrypoints = fallbacks;
+  const network = {};
+  const interfaces = guestInterfaces(state.nics || []);
+  if (interfaces.length) network.interfaces = interfaces;
+  const nameservers = listItems(state.guest_nameservers);
+  if (nameservers.length > 3) throw new Error('At most three guest nameservers are allowed.');
+  for (const ns of nameservers) if (!validIP(ns)) throw new Error('Nameserver "' + ns + '" is not an IP address.');
+  if (nameservers.length) network.nameservers = nameservers;
+  const search = listItems(state.guest_search);
+  if (search.length > 6) throw new Error('At most six DNS search domains are allowed.');
+  if (search.length) network.search = search;
+  if (Object.keys(network).length) cfg.network = network;
+  const params = parseParams(state.guest_params);
+  if (Object.keys(params).length) cfg.params = params;
+  return cfg;
+}
+
+// applyGuestConfigToState restores guest form fields from a stored document.
+function applyGuestConfigToState(state, gc) {
+  if (!gc) return;
+  state.guest_enabled = true;
+  state.guest_hostname = gc.hostname || '';
+  state.guest_root = gc.root || '';
+  state.guest_entrypoint = joinCommand(gc.entrypoint);
+  state.guest_entrypoints = (gc.entrypoints || []).map(joinCommand).join('\n');
+  const network = gc.network || {};
+  state.guest_nameservers = (network.nameservers || []).join(', ');
+  state.guest_search = (network.search || []).join(', ');
+  state.guest_params = Object.entries(gc.params || {}).map(([k, v]) => k + '=' + v).join('\n');
+  const enabled = state.nics.filter(nic => nic.mode !== 'none');
+  for (const iface of network.interfaces || []) {
+    const match = /^eth(\d+)$/.exec(iface.name || '');
+    const nic = (iface.mac && enabled.find(n => str(n.mac).toLowerCase() === String(iface.mac).toLowerCase())) || (match && enabled[Number(match[1])]);
+    if (!nic) continue;
+    nic.ip_mode = iface.mode || 'dhcp';
+    nic.ip_addresses = (iface.addresses || []).join(', ');
+    nic.ip_gateway = iface.gateway || '';
+    nic.ip_mtu = iface.mtu ? String(iface.mtu) : '';
+  }
+}
+
+// guestConfigSummary is a one-line description for summaries and details.
+export function guestConfigSummary(gc) {
+  if (!gc) return '';
+  const parts = [];
+  if (gc.hostname) parts.push('hostname ' + gc.hostname);
+  for (const iface of (gc.network && gc.network.interfaces) || []) {
+    const name = iface.name || iface.mac;
+    parts.push(name + ' ' + (iface.mode === 'static' ? (iface.addresses || []).join(' ') + (iface.gateway ? ' via ' + iface.gateway : '') : iface.mode));
+  }
+  if (gc.network && gc.network.nameservers) parts.push('dns ' + gc.network.nameservers.join(' '));
+  if (gc.root) parts.push('root ' + gc.root);
+  if (gc.entrypoint) parts.push('entrypoint ' + joinCommand(gc.entrypoint));
+  if (gc.entrypoints && gc.entrypoints.length) parts.push('fallbacks ' + gc.entrypoints.map(argv => argv[0]).join(' '));
+  return parts.join(', ');
 }
 
 export function configNICs(cfg) {
@@ -147,6 +312,7 @@ export function normalizeConfigPayload(cfg) {
       ...(cfg.ssh_access.user ? {user: str(cfg.ssh_access.user)} : {}),
       ...(cfg.ssh_access.home ? {home: str(cfg.ssh_access.home)} : {})
     }} : {}),
+    ...(cfg.guest_config && typeof cfg.guest_config === 'object' ? {guest_config: structuredClone(cfg.guest_config)} : {}),
     nics,
     tap: first.tap,
     nat: first.nat,
@@ -190,6 +356,7 @@ export function formStateFromConfig(cfg) {
   state.ssh_enabled = !!n.ssh_access;
   state.ssh_user = (n.ssh_access && n.ssh_access.user) || '';
   state.ssh_home = (n.ssh_access && n.ssh_access.home) || '';
+  applyGuestConfigToState(state, n.guest_config);
   return state;
 }
 
@@ -282,7 +449,8 @@ export function collectConfig(state, {switchEnabled = false} = {}) {
     }
     return {tap, nat: mode === 'nat', vhost: mode === 'tap-vhost', ...(mac && mode !== 'none' ? {mac} : {}), ...(useSwitch ? {switch: true} : {}), ...(tap && row.auto_tap ? {auto_tap: true} : {})};
   }).filter(nic => nic.tap || nic.nat || nic.vhost);
-  const config = normalizeConfigPayload({...state, memory_min: memoryMin === '' ? undefined : Number(memoryMin), vsock, 'vsock-cid': vsockCID, nics, io_uring_queue_depth: depth});
+  const guestConfig = collectGuestConfig(state);
+  const config = normalizeConfigPayload({...state, guest_config: guestConfig, memory_min: memoryMin === '' ? undefined : Number(memoryMin), vsock, 'vsock-cid': vsockCID, nics, io_uring_queue_depth: depth});
   if (config.nested_virtualization && config.snapshot) throw new Error('Nested virtualization cannot be combined with checkpoint restore.');
   if (config.auto_cow && config.snapshot) throw new Error('Automatic CoW cannot be combined with a checkpoint.');
   if (config.auto_cow && !(config.base_disk || config.cow_base || blockValueToList(config.block).length)) {
@@ -304,6 +472,7 @@ export function collectConfig(state, {switchEnabled = false} = {}) {
     }
     config.ssh_access = {...(user ? {user} : {}), ...(home ? {home} : {})};
   }
+  if (config.guest_config && config.snapshot) throw new Error('Guest configuration cannot be combined with a checkpoint restore.');
   if (config.nics.some(nic => nic.nat)) config.cmdline = ensureDHCPInCmdline(config.cmdline, true);
   return config;
 }
@@ -380,6 +549,7 @@ export function buildStartPayload(config, {noEncryption = false, provision = []}
   payload.activity_disk_timeout = str(config.activity_disk_timeout || '0');
   payload.wake_on_network = config.wake_on_network !== false;
   if (config.ssh_access) payload.ssh_access = config.ssh_access;
+  if (config.guest_config) payload.guest_config = config.guest_config;
   if (provision.length) payload.provision = provision;
   if (noEncryption) {
     if (!payload.snapshot) throw new Error('Plaintext checkpoint input requires a checkpoint path.');
@@ -401,6 +571,7 @@ export function configSummary(cfg) {
   if (cfg.vsock) parts.push('vsock port ' + cfg.vsock);
   if (cfg.memory_balancing) parts.push('balanced (min ' + (cfg.memory_min === undefined ? 'half' : cfg.memory_min + ' MiB') + ')');
   if (cfg.nested_virtualization) parts.push('nested virtualization');
+  if (cfg.guest_config) parts.push('guest config over vsock' + (guestConfigSummary(cfg.guest_config) ? ' (' + guestConfigSummary(cfg.guest_config) + ')' : ''));
   return parts.join(', ');
 }
 
@@ -419,6 +590,12 @@ export function configChips(cfg) {
   if (cfg.memory_balancing) chips.push({label: 'balloon'});
   if (cfg.nested_virtualization) chips.push({label: 'nested virtualization'});
   if (cfg.ssh_access) chips.push({label: 'SSH'});
+  if (cfg.guest_config) {
+    chips.push({label: 'guest config', kind: 'net'});
+    for (const iface of (cfg.guest_config.network && cfg.guest_config.network.interfaces) || []) {
+      if (iface.mode === 'static') chips.push({label: (iface.name || 'nic') + ' ' + (iface.addresses || [])[0], kind: 'net'});
+    }
+  }
   return chips;
 }
 

@@ -240,7 +240,7 @@ export default function automation(ctx) {
             bind('Command timeout (s)', 'command_timeout_sec', 'number', 600, {min: 1, max: 86400, step: 1}),
             bind('SSH host-key fingerprint', 'host_key', 'text', '', {placeholder: 'SHA256:…'})),
           bind('Trust first SSH host key for this new VM (TOFU)', 'accept_new_host_key', 'checkbox', false)),
-        field('Template overrides (JSON object)', overrides, 'e.g. {"mem":2048,"cpu":2,"mac":"{{vm.mac}}"}'),
+        field('Template overrides (JSON object)', overrides, 'e.g. {"mem":2048,"cpu":2,"mac":"{{vm.mac}}"}. A guest_config override may use {{vm.index}} for per-VM hostnames or static addresses; otherwise template hostnames get a -N suffix.'),
         h('div', {class: 'subhead'}, h('strong', null, 'Commands'), h('span', {class: 'muted small'}, 'Remote shell; a nonzero exit stops the run.')),
         commands,
         h('div', null, button('Add command', {icon: 'plus', size: 'sm', onClick: () => {

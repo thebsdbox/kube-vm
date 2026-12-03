@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"kube-vm/pkg/guestconfig"
 	"kube-vm/virtio"
 	"kube-vm/vmm"
 )
@@ -320,6 +321,63 @@ func TestBuildAttachesInitLogService(t *testing.T) {
 		t.Fatalf("unexpected log channel: %v %s", device.HostServices, cfg.SnapshotConfig.Cmdline)
 	}
 	_ = device.Backend.Close()
+}
+
+func TestBuildServesGuestConfig(t *testing.T) {
+	kernel := filepath.Join(t.TempDir(), "kernel")
+	if err := os.WriteFile(kernel, []byte("kernel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs := virtio.VSockService(func(conn net.Conn) { _ = conn.Close() })
+	guest := &guestconfig.Config{Hostname: "web", Network: &guestconfig.Network{Interfaces: []guestconfig.Interface{{Name: "eth0", Mode: "static", Addresses: []string{"10.0.0.5/24"}}}}}
+
+	// No proxy port is needed: the config service attaches its own vsock
+	// device, alongside the init log channel.
+	cfg, _, err := Build(Options{KernelPath: kernel, Cmdline: "console=hvc0", GuestConfig: guest, InitLogService: logs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := cfg.Devices[0].(*virtio.VSockDevice)
+	if device.Backend != nil || device.GuestCID != 3 || len(device.HostServices) != 2 || device.HostServices[DefaultInitLogPort] == nil {
+		t.Fatalf("device: %+v", device)
+	}
+	if CmdlinePort(cfg.SnapshotConfig.Cmdline, guestconfig.CmdlineKey) != guestconfig.DefaultPort {
+		t.Fatalf("cmdline: %s", cfg.SnapshotConfig.Cmdline)
+	}
+	host, guestConn := net.Pipe()
+	go device.HostServices[guestconfig.DefaultPort](host)
+	doc, err := io.ReadAll(guestConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served, err := guestconfig.Decode(bytes.NewReader(doc))
+	if err != nil || served.Hostname != "web" || served.Network.Interfaces[0].Addresses[0] != "10.0.0.5/24" {
+		t.Fatalf("served %q: %v", doc, err)
+	}
+
+	// An explicit port is honoured and not duplicated.
+	cfg, _, err = Build(Options{KernelPath: kernel, Cmdline: "console=hvc0 ginit.config_port=4000", GuestConfig: guest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	device = cfg.Devices[0].(*virtio.VSockDevice)
+	if strings.Count(cfg.SnapshotConfig.Cmdline, "ginit.config_port=") != 1 || len(device.HostServices) != 1 || device.HostServices[4000] == nil {
+		t.Fatalf("explicit port: %v %s", device.HostServices, cfg.SnapshotConfig.Cmdline)
+	}
+
+	for _, tt := range []struct {
+		opts Options
+		want string
+	}{
+		{Options{KernelPath: kernel, Cmdline: "ginit.config_port=0", GuestConfig: guest}, "invalid ginit.config_port"},
+		{Options{KernelPath: kernel, Cmdline: "ginit.config_port=1025", GuestConfig: guest, InitLogService: logs}, "must differ"},
+		{Options{KernelPath: kernel, GuestConfig: guest, VSOCKForwards: []string{fmt.Sprintf("%d=/run/other.sock", guestconfig.DefaultPort)}}, "guest configuration"},
+		{Options{KernelPath: kernel, GuestConfig: &guestconfig.Config{Hostname: "bad_name"}}, "invalid hostname"},
+	} {
+		if _, _, err := Build(tt.opts); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Fatalf("Build(%q) error = %v, want %q", tt.opts.Cmdline, err, tt.want)
+		}
+	}
 }
 
 func TestBuildRejectsInvalidInitLogPort(t *testing.T) {

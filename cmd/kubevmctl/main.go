@@ -23,6 +23,7 @@ import (
 
 	"kube-vm/control"
 	"kube-vm/pkg/diskimage"
+	"kube-vm/pkg/guestconfig"
 	"kube-vm/pkg/identity"
 	"kube-vm/pkg/memorycrypt"
 	"kube-vm/virtio"
@@ -498,6 +499,7 @@ func newTemplateListCmd() *cobra.Command {
 }
 
 func newTemplateSaveCmd() *cobra.Command {
+	var guestConfigPath string
 	cmd := &cobra.Command{
 		Use:   "save <name>",
 		Short: "Save the current VM configuration as a template",
@@ -520,6 +522,9 @@ func newTemplateSaveCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			payload, err := templatePayloadFromFlags()
 			if err != nil {
+				return err
+			}
+			if err := setGuestConfigPayload(payload, guestConfigPath); err != nil {
 				return err
 			}
 			if err := addMemoryPayload(cmd, payload); err != nil {
@@ -559,6 +564,7 @@ func newTemplateSaveCmd() *cobra.Command {
 	cmd.Flags().Uint64Var(&vsockCID, "vsock-cid", 0, "guest vsock CID (default 3 when enabled)")
 	cmd.Flags().Var(&blkdev, "block", "add a block device (multiple OK), append :ro for read-only")
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
+	cmd.Flags().StringVar(&guestConfigPath, "guest-config", "", guestConfigFlagUsage)
 	return cmd
 }
 
@@ -607,6 +613,7 @@ func newTemplatePromoteCmd() *cobra.Command {
 func newTemplateStartCmd() *cobra.Command {
 	var count int
 	var nestedOverride bool
+	var guestConfigPath string
 	cmd := &cobra.Command{
 		Use:   "start <name>",
 		Short: "Start one or more VMs from a saved template",
@@ -651,6 +658,13 @@ func newTemplateStartCmd() *cobra.Command {
 			if err := addMemoryPayload(cmd, payload); err != nil {
 				return err
 			}
+			if err := setGuestConfigPayload(payload, guestConfigPath); err != nil {
+				return err
+			}
+			guestConfig, err := guestconfig.FromPayload(payload["guest_config"])
+			if err != nil {
+				return fmt.Errorf("template guest_config: %w", err)
+			}
 			baseUID := uid
 			if count > 1 {
 				if baseUID == "" {
@@ -671,6 +685,15 @@ func newTemplateStartCmd() *cobra.Command {
 					request["uid"] = fmt.Sprintf("%s-%d", baseUID, i)
 					if firstUID == "" {
 						firstUID = request["uid"].(string)
+					}
+					if guestConfig != nil {
+						// Give each instance its own hostname; shared static
+						// addresses would collide.
+						instance, err := guestConfig.ForInstance(strconv.Itoa(i))
+						if err != nil {
+							return err
+						}
+						request["guest_config"] = instance
 					}
 				}
 				resp, err := controlDial(socketPath, "start", request)
@@ -701,6 +724,7 @@ func newTemplateStartCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "start VM(s) and return without attaching console")
 	registerMemoryFlags(cmd)
 	cmd.Flags().BoolVar(&nestedOverride, "nested-virtualization", false, "expose host-supported VMX/SVM for this launch (checkpoints unsupported)")
+	cmd.Flags().StringVar(&guestConfigPath, "guest-config", "", guestConfigFlagUsage+"; replaces the template's guest configuration")
 	return cmd
 }
 
@@ -726,6 +750,9 @@ func templateSummary(payload any) string {
 	}
 	if base, ok := m["base_disk"]; ok && base != nil && fmt.Sprint(base) != "" {
 		parts = append(parts, fmt.Sprintf("base=%s", filepath.Base(fmt.Sprint(base))))
+	}
+	if gc, ok := m["guest_config"]; ok && gc != nil {
+		parts = append(parts, "guest-config")
 	}
 	if len(parts) == 0 {
 		return "custom"
@@ -860,6 +887,9 @@ func printVMDetails(w io.Writer, vm control.VMDetails) {
 	fmt.Fprintf(w, "vhost_net=%t\n", vm.VhostNet)
 	fmt.Fprintf(w, "vsock_cid=%d\n", vm.VSOCKCID)
 	fmt.Fprintf(w, "vsock_port=%d\n", vm.VSOCKPort)
+	if vm.GuestConfigPort != 0 {
+		fmt.Fprintf(w, "guest_config_port=%d\n", vm.GuestConfigPort)
+	}
 	fmt.Fprintf(w, "nat_subnet=%s\n", vm.NATSubnet)
 	fmt.Fprintf(w, "nat_gateway=%s\n", vm.NATGateway)
 	fmt.Fprintf(w, "nat_guest_ip=%s\n", vm.NATGuestIP)
@@ -917,6 +947,7 @@ func newStartCmd() *cobra.Command {
 	var noEncryption bool
 	var ioUring bool
 	var ioUringQueueDepth int
+	var guestConfigPath string
 	cmd := &cobra.Command{
 		Use:     "start [uid]",
 		Aliases: []string{"run"},
@@ -983,6 +1014,9 @@ func newStartCmd() *cobra.Command {
 			if access != nil {
 				payload["ssh_access"] = access
 			}
+			if err := setGuestConfigPayload(payload, guestConfigPath); err != nil {
+				return err
+			}
 			resp, err := controlDial(socketPath, "start", payload)
 			if err != nil {
 				return err
@@ -1033,6 +1067,7 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().Var(&cowblk, "cow-block", "add a writable copy-on-write block device as BASE=OVERLAY (multiple OK)")
 	provisioning.register(cmd)
 	sshAccess.register(cmd)
+	cmd.Flags().StringVar(&guestConfigPath, "guest-config", "", guestConfigFlagUsage)
 	cmd.Flags().BoolVar(&noEncryption, "no-encryption", false, "select plaintext --snapshot input; encrypted input still requires authentication; future encryption remains enabled")
 	return cmd
 }
@@ -1686,5 +1721,23 @@ func (*flagStrings) Type() string {
 
 func (fs *flagStrings) Set(s string) error {
 	*fs = append(*fs, s)
+	return nil
+}
+
+const guestConfigFlagUsage = "JSON guest configuration served to kube-vm-init over vsock (network, DNS, hostname, root, entrypoint and fallback entrypoints)"
+
+// setGuestConfigPayload loads a --guest-config file into payload.
+func setGuestConfigPayload(payload map[string]any, path string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	if snapshot, _ := payload["snapshot"].(string); strings.TrimSpace(snapshot) != "" {
+		return fmt.Errorf("--guest-config cannot be combined with --snapshot")
+	}
+	cfg, err := guestconfig.LoadFile(path)
+	if err != nil {
+		return err
+	}
+	payload["guest_config"] = cfg
 	return nil
 }

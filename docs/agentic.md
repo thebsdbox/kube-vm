@@ -135,9 +135,12 @@ kubevmctl agent delete review          # the audit trail is kept
 ```
 
 `kubevmctl agent catalog` lists the agents, the variables they read and the
-presets. `create` also accepts `--template`, `--payload-file`, `--mem`,
-`--cpu`, `--ssh-user`, `--workdir`, `--transport`, `--egress-mode open` and
-`--allow-private`.
+presets. `create` also accepts `--template`, `--payload-file`,
+`--guest-config`, `--mem`, `--cpu`, `--ssh-user`, `--workdir`, `--transport`,
+`--egress-mode open` and `--allow-private`. A
+[guest configuration](running.md#guest-configuration-over-vsock) (from the
+template or `--guest-config`) may set the hostname, DNS, root and
+entrypoints; the session's NAT interface must stay on DHCP.
 
 ## Prompt runs
 
