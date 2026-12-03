@@ -131,6 +131,63 @@ func TestInspectRestoredBytesAreNotCurrentDifferences(t *testing.T) {
 	}
 }
 
+func appendInspectionRecord(b []byte, index, payload uint64) []byte {
+	record := make([]byte, 8+4096)
+	binary.LittleEndian.PutUint64(record, index)
+	binary.LittleEndian.PutUint64(record[8:], payload)
+	return append(b, record...)
+}
+
+func TestInspectGrownOverlay(t *testing.T) {
+	data := bytes.Repeat([]byte{'a'}, 8193)
+	base, overlay := makeInspectionOverlay(t, data, func(storage *virtio.COWStorage) {
+		if _, err := storage.WriteAt([]byte("z"), 8192); err != nil {
+			t.Fatal(err)
+		}
+		if err := storage.Grow(16384); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := storage.WriteAt([]byte("new"), 12288); err != nil {
+			t.Fatal(err)
+		}
+	})
+	report, err := Inspect(context.Background(), base, overlay, InspectOptions{BlocksOnly: true, IncludeBlocks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := report.Storage
+	if s.LogicalSize != 16384 || s.ResizeRecords != 1 || s.Records != 2 || s.UniqueClusters != 2 || s.HistoricalSize != 2*4096 ||
+		s.TouchedBytes != 2*4096 || s.DifferentBytes != 4 || s.ChangedClusters != 2 {
+		t.Fatalf("unexpected summary: %+v", s)
+	}
+	if len(s.Blocks) != 2 || s.Blocks[0].Cluster != 2 || s.Blocks[0].Length != 4096 || s.Blocks[1].Cluster != 3 || s.Blocks[1].FirstRecord != 2 {
+		t.Fatalf("unexpected history: %+v", s.Blocks)
+	}
+	baseHandle, err := os.Open(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer baseHandle.Close()
+	overlayHandle, err := os.Open(overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer overlayHandle.Close()
+	info, _ := overlayHandle.Stat()
+	disk, _, err := parseInspectionOverlay(context.Background(), baseHandle, overlayHandle, int64(len(data)), info.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]byte, 16384)
+	copy(want, data)
+	want[8192] = 'z'
+	copy(want[12288:], "new")
+	got := make([]byte, len(want))
+	if n, err := disk.ReadAt(got, 0); n != len(want) || err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("grown logical read: n=%d err=%v", n, err)
+	}
+}
+
 func TestInspectRejectsMalformedInputsWithoutRepair(t *testing.T) {
 	base, overlay := makeInspectionOverlay(t, make([]byte, 4096), nil)
 	header, err := os.ReadFile(overlay)
@@ -148,8 +205,28 @@ func TestInspectRejectsMalformedInputsWithoutRepair(t *testing.T) {
 			return b
 		}},
 		{"version", func(b []byte) []byte {
-			binary.LittleEndian.PutUint32(b[16:], 2)
+			binary.LittleEndian.PutUint32(b[16:], 3)
 			return b
+		}},
+		{"resize-in-version-1", func(b []byte) []byte {
+			return appendInspectionRecord(b, cowResizeRecord, 8192)
+		}},
+		{"resize-shrinks", func(b []byte) []byte {
+			binary.LittleEndian.PutUint32(b[16:], 2)
+			return appendInspectionRecord(b, cowResizeRecord, 2048)
+		}},
+		{"resize-unaligned", func(b []byte) []byte {
+			binary.LittleEndian.PutUint32(b[16:], 2)
+			return appendInspectionRecord(b, cowResizeRecord, 8193)
+		}},
+		{"unknown-metadata", func(b []byte) []byte {
+			binary.LittleEndian.PutUint32(b[16:], 2)
+			return appendInspectionRecord(b, cowMetadataRecord|2, 8192)
+		}},
+		{"cluster-before-resize", func(b []byte) []byte {
+			binary.LittleEndian.PutUint32(b[16:], 2)
+			b = appendInspectionRecord(b, 1, 0)
+			return appendInspectionRecord(b, cowResizeRecord, 8192)
 		}},
 		{"cluster-zero", func(b []byte) []byte {
 			binary.LittleEndian.PutUint32(b[20:], 0)

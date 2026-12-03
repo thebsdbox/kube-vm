@@ -521,6 +521,13 @@ func blockDeviceFromSpec(spec string, readOnly bool) (_ *virtio.BlockDevice, err
 	if overlayPath != "" && readOnly {
 		return nil, fmt.Errorf("kube-vm: block device %q cannot use overlay in read-only mode", spec)
 	}
+	minSize, err := BlockSpecSize(spec)
+	if err != nil {
+		return nil, fmt.Errorf("kube-vm: block device %q: %w", spec, err)
+	}
+	if minSize != 0 && overlayPath == "" {
+		return nil, fmt.Errorf("kube-vm: block device %q uses size= without a copy-on-write overlay", spec)
+	}
 
 	var stg virtio.BlockStorage
 	ro := readOnly
@@ -592,6 +599,11 @@ func blockDeviceFromSpec(spec string, readOnly bool) (_ *virtio.BlockDevice, err
 		return nil, fmt.Errorf("kube-vm: unsupported block storage scheme %q", u.Scheme)
 	}
 
+	if cow, ok := stg.(*virtio.COWStorage); ok && minSize != 0 {
+		if err := growCOWToMinimum(cow, minSize); err != nil {
+			return nil, fmt.Errorf("kube-vm: block device %q: %w", spec, err)
+		}
+	}
 	size, err := stg.Size()
 	if err != nil {
 		return nil, fmt.Errorf("kube-vm: block capacity %q: %w", spec, err)
@@ -599,10 +611,30 @@ func blockDeviceFromSpec(spec string, readOnly bool) (_ *virtio.BlockDevice, err
 	if size < 0 {
 		return nil, fmt.Errorf("kube-vm: negative block capacity for %q", spec)
 	}
-	return &virtio.BlockDevice{
+	device := &virtio.BlockDevice{
 		Storage: stg, ReadOnly: ro,
 		Metrics: virtio.NewBlockMetrics(spec, uint64(size), ro),
-	}, nil
+	}
+	if _, ok := stg.(*virtio.COWStorage); ok && !ro {
+		device.ConfigChange = &virtio.BlockConfigChange{}
+	}
+	return device, nil
+}
+
+// growCOWToMinimum treats a spec's size= as a minimum, so relaunching a VM
+// whose overlay was grown further (for example live) keeps the larger size.
+func growCOWToMinimum(cow *virtio.COWStorage, size int64) error {
+	if base := cow.BaseSize(); size < base {
+		return fmt.Errorf("disk size %d is smaller than the base image (%d bytes)", size, base)
+	}
+	current, err := cow.Size()
+	if err != nil {
+		return err
+	}
+	if size <= current {
+		return nil
+	}
+	return cow.Grow(size)
 }
 
 func localBlockPath(u *url.URL) string {

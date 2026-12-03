@@ -190,6 +190,13 @@ preserve `mlock` guards. See [memory encryption](lifecycle.md#memory-encryption-
   Read-only and explicitly configured CoW blocks are preserved. The option is
   reusable in saved configurations and cannot be combined with snapshots.
   See [Automatic per-VM CoW disks](storage.md#automatic-per-vm-cow-disks).
+
+  Optional `disk_size` (for example `"10G"`, or a JSON number of bytes) makes
+  the base disk's overlay, or else the VM's only writable CoW block, at least
+  that large; the guest sees a disk bigger than its base image. Form posts
+  accept the same `disk_size` field. It is reusable in saved configurations and
+  cannot be combined with snapshots. See
+  [Growing CoW disks](storage.md#growing-cow-disks).
   - With `snapshot`, strict boolean `"no_encryption":true` selects plaintext
     input only; it is invalid without a snapshot. Encrypted input is rejected,
     not read without authentication. This operation-only flag must not be
@@ -213,6 +220,18 @@ preserve `mlock` guards. See [memory encryption](lifecycle.md#memory-encryption-
   service returns 501, and lifecycle/storage conflicts return 409. Base images,
   external overlays, raw disks, snapshots, configurations and unrecognized
   files are preserved. Cleanup failures retain the VM entry for retry.
+- `POST /api/v1/vms/disk-resize` grows a writable copy-on-write disk. Send
+  `{"uid":"guest","size":"10G"}`, where `size` is a size string or a JSON number
+  of bytes. Add `"disk":1` (a zero-based block index) when the VM has several
+  CoW disks. It returns
+  `{"ok":true,"uid":"guest","disk_resize":{"uid":"guest","disk":0,"block":"cow:...&size=10737418240","previous_bytes":3221225472,"size_bytes":10737418240,"live":true}}`.
+  `live` is `true` when a running guest was notified, and `false` when a stopped
+  VM's overlay grew for its next start. Requires an exact UID. Malformed or
+  unknown fields and invalid sizes return 400. Unknown VMs, shrinking, paused,
+  starting or stopping VMs, and shared overlays return 409. An unsupported
+  service returns 501. The guest filesystem must still be grown inside the
+  guest. The web UI exposes this as **Grow disk** on a machine's **Storage**
+  tab. See [Growing CoW disks](storage.md#growing-cow-disks).
 - `GET /api/v1/vms/init-logs?uid=<uid>&after=<seq>` returns records
   kube-vm-init sent over vsock as
   `{"ok":true,"uid":"guest","init_logs":{"enabled":true,"port":1025,"started":"...","entries":[...],"dropped":0,"next":12}}`.

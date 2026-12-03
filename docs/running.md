@@ -77,6 +77,24 @@ Catalog `--base-disk` already supplies automatic overlays. See
 [Automatic per-VM CoW disks](storage.md#automatic-per-vm-cow-disks) for paths,
 reuse, templates and provisioning constraints.
 
+### Growing copy-on-write disks
+
+A CoW disk can be larger than its base image. Set the size at launch with
+`--disk-size` (also accepted by `template save`), or grow a running or stopped
+VM's disk later:
+
+```sh
+./bin/kubevmctl start vm1 --detach --base-disk ubuntu.img --disk-size 10G
+./bin/kubevmctl disk resize vm1 --size 20G
+```
+
+Running guests see the new capacity immediately. Stopped VMs see it on their
+next start. Paused VMs must be resumed first. Grow the guest filesystem
+afterwards, for example with `resize2fs /dev/vda` inside the guest. The web UI
+offers **Disk size** in the create form and **Grow disk** on a machine's
+**Storage** tab. See [Growing CoW disks](storage.md#growing-cow-disks) for
+disk selection, size syntax and format compatibility.
+
 ### Automatic memory balancing
 
 ```sh
@@ -488,6 +506,9 @@ Examples:
   --initrd ./initrd.cpio.gz \
   --cow-block /var/lib/kube-vm/base.img=/var/lib/kube-vm/vm1.overlay
 
+# Grow that VM's copy-on-write disk to 10GiB (then run resize2fs in the guest)
+./bin/kube-vmctl disk resize abc123 --size 10G
+
 # List VMs and their current state
 ./bin/kube-vmctl list
 
@@ -527,7 +548,7 @@ For an executable path containing spaces, use an explicitly quoted shell
 expression or pass it through `sh -c`.
 
 Existing-VM commands (`stop`, `delete`, `pause`, `resume`, `status`, `examine`, `console`,
-`ssh`, `save`, and `restore`) accept a full UID or a unique leading prefix,
+`ssh`, `save`, `restore`, and `disk resize`) accept a full UID or a unique leading prefix,
 either positionally or through `--uid` where supported. For example,
 `kube-vmctl stop f` targets the only VM whose UID begins with `f`. If several
 UIDs match, the command lists the matches and refuses to act until more

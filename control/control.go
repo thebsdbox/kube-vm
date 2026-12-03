@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"kube-vm/pkg/guestlog"
 	"kube-vm/pkg/memorycrypt"
 	"kube-vm/virtio"
+	"kube-vm/vmconfig"
 )
 
 const consoleHistoryLimit = 500
@@ -103,6 +105,53 @@ type pauseOptionsHandler interface {
 	PauseWithOptions(uid string, options PauseOptions) error
 }
 
+// DiskResizeResult describes a grown copy-on-write disk.
+type DiskResizeResult struct {
+	UID           string `json:"uid"`
+	Disk          int    `json:"disk"`
+	Block         string `json:"block"`
+	PreviousBytes int64  `json:"previous_bytes"`
+	SizeBytes     int64  `json:"size_bytes"`
+	// Live reports that a running guest was notified of the new capacity.
+	Live bool `json:"live"`
+}
+
+// DiskResizeHandler grows a VM's writable copy-on-write disk. disk is a
+// zero-based block index, or -1 to select the VM's only CoW disk.
+type DiskResizeHandler interface {
+	ResizeDisk(uid string, disk int, size int64) (DiskResizeResult, error)
+}
+
+// ParseDiskResizeOptions reads the optional zero-based "disk" block index
+// (default -1, meaning the only CoW disk) and the required "size", given as a
+// string such as "10G" or a number of bytes.
+func ParseDiskResizeOptions(payload map[string]any) (disk int, size int64, err error) {
+	disk = -1
+	if value, present := payload["disk"]; present && value != nil {
+		var n float64
+		switch value := value.(type) {
+		case float64:
+			n = value
+		case int:
+			n = float64(value)
+		default:
+			return 0, 0, errors.New("disk must be a nonnegative block index")
+		}
+		if n < 0 || n != math.Trunc(n) || n > math.MaxInt32 {
+			return 0, 0, errors.New("disk must be a nonnegative block index")
+		}
+		disk = int(n)
+	}
+	size, err = vmconfig.ParseDiskSizeValue(payload["size"])
+	if err != nil {
+		return 0, 0, fmt.Errorf("size: %w", err)
+	}
+	if size == 0 {
+		return 0, 0, errors.New("size is required")
+	}
+	return disk, size, nil
+}
+
 // VMSummary describes a running VM instance.
 type VMSummary struct {
 	MemoryBalloon virtio.BalloonStatus `json:"memory_balloon"`
@@ -175,6 +224,7 @@ type Request struct {
 // Response is sent back over the control socket.
 type Response struct {
 	MemoryKeys *memorycrypt.Status `json:"memory_keys,omitempty"`
+	DiskResize *DiskResizeResult   `json:"disk_resize,omitempty"`
 	InitLogs   *guestlog.Snapshot  `json:"init_logs,omitempty"`
 	Stats      *StatsSnapshot      `json:"stats,omitempty"`
 	Configs    []map[string]any    `json:"configs,omitempty"`
@@ -385,6 +435,24 @@ func handleRequest(req Request, handler Handler) Response {
 			return Response{Error: err.Error()}
 		}
 		return Response{OK: true, UID: uid}
+
+	case "disk-resize":
+		h, ok := handler.(DiskResizeHandler)
+		if !ok {
+			return Response{Error: "disk resizing is not supported by this daemon; upgrade kube-vm"}
+		}
+		if uid == "" {
+			return Response{Error: "disk-resize action requires a uid"}
+		}
+		disk, size, err := ParseDiskResizeOptions(req.Payload)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		result, err := h.ResizeDisk(uid, disk, size)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{OK: true, UID: uid, State: handler.Status(uid), DiskResize: &result, Message: "vm disk resized"}
 
 	case "pause":
 		opts, err := ParsePauseOptions(req.Payload)

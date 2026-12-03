@@ -23,6 +23,10 @@ a Unix-socket daemon, a CLI and an optional browser UI.
   networking, and optional guest Unix-socket forwarding over vsock.
 - **Automatic CoW disks:** opt in with `kubevmctl start --auto-cow` or the web
   launch checkbox to keep custom base images unchanged without choosing overlay paths.
+- **Growable CoW disks:** give a guest a disk larger than its base image with
+  `--disk-size 10G`, or grow running and stopped VMs with
+  `kubevmctl disk resize` or the web UI. See
+  [Growing CoW disks](docs/storage.md#growing-cow-disks).
 - **Image workflow:** build ext4 root disks from Docker images with a separate
   privileged builder; optionally sign and download artifacts.
 - **Control and visibility:** use `kube-vmctl` or the authenticated web UI for

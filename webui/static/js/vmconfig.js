@@ -5,19 +5,67 @@ export const VIRTIO_CMDLINE = 'console=hvc0 root=/dev/vda reboot=t';
 export const SERIAL_CMDLINE = 'console=ttyS0 root=/dev/vda reboot=t';
 export const MAX_PROVISION_ENTRIES = 128;
 export const MAX_PROVISION_BYTES = 4 * 1024 * 1024;
+export const MAX_DISK_SIZE = 2 ** 50;
 
 export function defaultFormState() {
   return {
     uid: '', mem: '1024', cpu: '1', nested_virtualization: false, memory_balancing: false, memory_min: '',
     activity_timeout: '0', activity_disk_timeout: '0', wake_on_network: true,
     kernel: 'bzImage', initrd: 'initramfs.cpio.gz', firmware: '', iso: '', serial_console: false,
-    base_disk: '', auto_cow: false, nics: [], vsock: '', 'vsock-cid': '',
+    base_disk: '', disk_size: '', auto_cow: false, nics: [], vsock: '', 'vsock-cid': '',
     io_uring_block: false, io_uring_queue_depth: 32, snapshot: '', cow_base: '', cow_overlay: '',
     cmdline: VIRTIO_CMDLINE, block: '', ssh_enabled: false, ssh_user: '', ssh_home: ''
   };
 }
 
 const str = v => String(v ?? '').trim();
+
+// parseDiskSize mirrors vmconfig.ParseDiskSize: bytes or K/M/G/T/P binary
+// suffixes (optionally followed by i and/or B), in positive multiples of 512.
+export function parseDiskSize(value) {
+  const text = str(value);
+  const invalid = new Error('Invalid disk size "' + text + '"; use bytes or a suffix such as 10G.');
+  let number = text.toUpperCase().replace(/B$/, '');
+  const binary = number.endsWith('I');
+  if (binary) number = number.slice(0, -1);
+  let shift = 0;
+  const unit = number ? 'KMGTP'.indexOf(number.slice(-1)) : -1;
+  if (unit >= 0) {
+    shift = 10 * (unit + 1);
+    number = number.slice(0, -1);
+  } else if (binary) {
+    throw invalid;
+  }
+  if (!/^(?:\d+\.?\d*|\.\d+)$/.test(number) || Number(number) <= 0) throw invalid;
+  const bytes = Number(number) * 2 ** shift;
+  if (bytes > MAX_DISK_SIZE) throw new Error('Disk size "' + text + '" exceeds the ' + MAX_DISK_SIZE + ' byte limit.');
+  if (!Number.isInteger(bytes) || bytes % 512 !== 0) throw new Error('Disk size "' + text + '" must be a whole multiple of 512 bytes.');
+  return bytes;
+}
+
+// resizableDisks lists a VM's writable copy-on-write blocks, keeping their
+// configured block index ({index, base, overlay}).
+export function resizableDisks(blocks) {
+  if (!Array.isArray(blocks)) return [];
+  return blocks.flatMap((raw, index) => {
+    const spec = str(raw);
+    const q = spec.indexOf('?');
+    if (spec.endsWith(':ro') || q < 0) return [];
+    let base = spec.slice(0, q).replace(/^(?:cow|file):/, '');
+    if (base.startsWith('//')) {
+      if (!base.startsWith('///')) return [];
+      base = base.slice(2);
+    }
+    const overlay = new URLSearchParams(spec.slice(q + 1)).get('overlay') || '';
+    if (!base || !overlay || /^[a-z][a-z0-9+.-]*:/i.test(base)) return [];
+    try {
+      base = decodeURIComponent(base);
+    } catch (_) {
+      return [];
+    }
+    return [{index, base, overlay}];
+  });
+}
 
 export function guestVSockPortFromCmdline(cmdline) {
   const match = String(cmdline || '').match(/(?:^|\s)ginit\.vsock_port=(\S+)/);
@@ -93,6 +141,7 @@ export function normalizeConfigPayload(cfg) {
     iso: str(cfg.iso),
     serial_console: !!cfg.serial_console,
     base_disk: str(cfg.base_disk),
+    ...(str(cfg.disk_size) && str(cfg.disk_size) !== '0' ? {disk_size: str(cfg.disk_size)} : {}),
     auto_cow: cfg.auto_cow === true,
     ...(cfg.ssh_access ? {ssh_access: {
       ...(cfg.ssh_access.user ? {user: str(cfg.ssh_access.user)} : {}),
@@ -126,7 +175,7 @@ export function nicMode(nic) {
 export function formStateFromConfig(cfg) {
   const n = normalizeConfigPayload(cfg || {});
   const state = defaultFormState();
-  for (const key of ['uid', 'mem', 'cpu', 'activity_timeout', 'activity_disk_timeout', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block']) {
+  for (const key of ['uid', 'mem', 'cpu', 'activity_timeout', 'activity_disk_timeout', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'disk_size', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block']) {
     state[key] = n[key] || (key === 'activity_timeout' || key === 'activity_disk_timeout' ? '0' : '');
   }
   state.memory_balancing = n.memory_balancing;
@@ -239,6 +288,13 @@ export function collectConfig(state, {switchEnabled = false} = {}) {
   if (config.auto_cow && !(config.base_disk || config.cow_base || blockValueToList(config.block).length)) {
     throw new Error('Automatic CoW requires a base disk, CoW base or local block image.');
   }
+  if (config.disk_size) {
+    parseDiskSize(config.disk_size);
+    if (config.snapshot) throw new Error('Disk size cannot be combined with a checkpoint.');
+    if (!hasFreshDisk(config)) {
+      throw new Error('Disk size requires a base disk or a copy-on-write disk.');
+    }
+  }
   if (state.ssh_enabled) {
     const user = str(state.ssh_user);
     const home = str(state.ssh_home);
@@ -297,7 +353,7 @@ export function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-const START_STRING_FIELDS = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
+const START_STRING_FIELDS = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'disk_size', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
 
 // buildStartPayload converts a run configuration into the JSON accepted by
 // POST /api/v1/vms/start.
@@ -339,6 +395,7 @@ export function configSummary(cfg) {
   if (cfg.cow_base && (cfg.cow_overlay || cfg.auto_cow)) parts.push('cow ' + cfg.cow_base + ' -> ' + (cfg.cow_overlay || 'automatic per-VM overlay'));
   else if (cfg.block) parts.push('block ' + blockValueToList(cfg.block).length);
   if (cfg.auto_cow) parts.push('automatic CoW');
+  if (cfg.disk_size) parts.push('disk ' + cfg.disk_size);
   if (cfg.serial_console) parts.push('ttyS0');
   if (cfg.io_uring_block) parts.push('io_uring depth ' + (cfg.io_uring_queue_depth || 32));
   if (cfg.vsock) parts.push('vsock port ' + cfg.vsock);
@@ -356,6 +413,7 @@ export function configChips(cfg) {
   for (const nic of nics) chips.push({label: nic.nat ? 'NAT' : 'TAP ' + nic.tap + (nic.vhost ? ' · vhost' : '') + (nic.switch ? ' · switch' : ''), kind: 'net'});
   if (cfg.base_disk) chips.push({label: String(cfg.base_disk).replace(/^.*\/base-disks\//, ''), kind: 'disk'});
   if (cfg.auto_cow) chips.push({label: 'auto CoW', kind: 'disk'});
+  if (cfg.disk_size) chips.push({label: 'disk ' + cfg.disk_size, kind: 'disk'});
   if (cfg.cow_base) chips.push({label: 'CoW', kind: 'disk'});
   if (cfg.snapshot) chips.push({label: 'checkpoint', kind: 'warn'});
   if (cfg.memory_balancing) chips.push({label: 'balloon'});

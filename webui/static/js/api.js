@@ -87,3 +87,9 @@ export const qs = params => {
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') out.set(k, String(v));
   return out.toString();
 };
+
+// resizeDisk grows a VM's copy-on-write disk to size bytes. disk is the
+// zero-based block index, or omitted to select the VM's only CoW disk.
+export function resizeDisk(uid, disk, size) {
+  return api('/api/v1/vms/disk-resize', {method: 'POST', json: {uid, ...(Number.isInteger(disk) && disk >= 0 ? {disk} : {}), size}});
+}

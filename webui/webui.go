@@ -26,21 +26,23 @@ import (
 
 // Service provides the VM operations used by the web UI.
 type Service struct {
-	Automations         *automation.Manager
-	Agentic             *agentic.Manager
-	TLSCert, TLSKey     string
-	BuilderSocket       string
-	SwitchEnabled       bool
-	ListSwitchPorts     func(context.Context) ([]switchclient.Port, error)
-	SetSwitchPort       func(ctx context.Context, uid string, nicIndex int, connected bool, guestMAC string) error
-	Start               func(uid string, payload map[string]any) (string, error)
-	Stop                func(uid string) error
-	Delete              func(uid string) error
-	Pause               func(uid string) error
-	PauseWithOptions    func(uid string, options control.PauseOptions) error
-	Resume              func(uid string) error
-	SetActivityTimeout  func(uid string, timeout time.Duration) error
-	SetActivityOptions  func(uid string, options control.ActivityOptions) error
+	Automations        *automation.Manager
+	Agentic            *agentic.Manager
+	TLSCert, TLSKey    string
+	BuilderSocket      string
+	SwitchEnabled      bool
+	ListSwitchPorts    func(context.Context) ([]switchclient.Port, error)
+	SetSwitchPort      func(ctx context.Context, uid string, nicIndex int, connected bool, guestMAC string) error
+	Start              func(uid string, payload map[string]any) (string, error)
+	Stop               func(uid string) error
+	Delete             func(uid string) error
+	Pause              func(uid string) error
+	PauseWithOptions   func(uid string, options control.PauseOptions) error
+	Resume             func(uid string) error
+	SetActivityTimeout func(uid string, timeout time.Duration) error
+	SetActivityOptions func(uid string, options control.ActivityOptions) error
+	// ResizeDisk grows a VM's writable CoW disk; disk -1 selects the only one.
+	ResizeDisk          func(uid string, disk int, size int64) (control.DiskResizeResult, error)
 	Save                func(uid, path string) error
 	Restore             func(uid, path string) error
 	SaveWithOptions     func(uid, path string, opts control.SnapshotOptions) error
@@ -346,6 +348,44 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "activity_timeout": options.Timeout.String(),
 			"activity_disk_timeout": options.DiskTimeout.String(), "wake_on_network": options.WakeOnNetwork})
+	}))
+
+	mux.HandleFunc("/api/v1/vms/disk-resize", api(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			return
+		}
+		var request struct {
+			UID  string `json:"uid"`
+			Disk any    `json:"disk"`
+			Size any    `json:"size"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil || strings.TrimSpace(request.UID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "expected VM uid, size and optional disk index"})
+			return
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "expected exactly one JSON object"})
+			return
+		}
+		disk, size, err := control.ParseDiskResizeOptions(map[string]any{"disk": request.Disk, "size": request.Size})
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if svc.ResizeDisk == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "disk resizing is not available"})
+			return
+		}
+		result, err := svc.ResizeDisk(strings.TrimSpace(request.UID), disk, size)
+		if err != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": result.UID, "disk_resize": result})
 	}))
 
 	mux.HandleFunc("/api/v1/disks/base", api(func(w http.ResponseWriter, r *http.Request) {

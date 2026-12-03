@@ -88,6 +88,8 @@ Append `:ro` to force read-only for file/mem specs.
 Copy-on-write block specs are also supported through the canonical `cow:` form:
 
 - `cow:/path/base.img?overlay=/path/vm.overlay`
+- `cow:/path/base.img?overlay=/path/vm.overlay&size=10G` (grow the guest-visible
+  disk to at least 10GiB; see [Growing CoW disks](#growing-cow-disks))
 
 This keeps the base image unchanged and redirects guest writes into the overlay file.
 
@@ -128,12 +130,76 @@ supported raw ext4 base; a provisioned relaunch of the same UID gets a new
 `.provision-N` overlay and leaves the earlier one untouched. Provisioning several writable CoW disks remains
 ambiguous unless an explicit catalog base is selected.
 
+To make an automatic overlay larger than its base, add `--disk-size`; see
+[Growing CoW disks](#growing-cow-disks).
+
 For the API, send boolean `auto_cow: true` with `base_disk`, a local `block`
 list, or `cow_base` without `cow_overlay`. Paths and allocation happen in the
 daemon, not in the browser or CLI. Failed custom-image launches remove newly
 allocated overlays after closing their disk handles, without deleting an
 overlay that existed before the request. Existing base-disk lifecycle behavior
 is preserved. Guest data and older CoW records are not encrypted.
+
+### Growing CoW disks
+
+A copy-on-write disk can be larger than its base image. For example, a 3GiB
+base can appear to the guest as a 10GiB disk. The extra space reads as zeros
+and uses no host storage until the guest writes it. Disks can only grow. The
+base image is never modified.
+
+Set the size when launching:
+
+```sh
+./bin/kube-vmctl start vm1 --base-disk ubuntu.img --disk-size 10G --detach
+./bin/kube-vmctl template save ubuntu --base-disk ubuntu.img --disk-size 10G
+./bin/kube-vmctl start vm2 --kernel ./bzImage --cow-block /images/root.img=/vms/vm2.overlay --disk-size 20G
+```
+
+`--disk-size` (API/template field `disk_size`) targets the base disk's overlay
+when `--base-disk` is set, and otherwise the VM's only writable CoW block. That
+includes blocks made writable by `--auto-cow`. Sizes are bytes or `K`, `M`, `G`,
+`T` or `P` suffixes, which are powers of 1024 (`10G` and `10GiB` both mean
+10×2³⁰ bytes). They must be multiples of 512 bytes, up to 1PiB. The size is a
+minimum: relaunching the same UID with a smaller or no `--disk-size` keeps an
+already grown overlay. It cannot be combined with checkpoint restore. To grow
+one of several CoW blocks, add `size=` to its block spec, as shown above.
+
+Grow an existing VM's disk:
+
+```sh
+./bin/kube-vmctl disk resize vm1 --size 10G
+./bin/kube-vmctl disk resize vm1 --disk 1 --size 20G --json
+```
+
+In the web UI, open the machine's **Storage** tab and use **Grow disk**, or set
+**Disk size** under **Storage** in the create form. The API endpoint is
+`POST /api/v1/vms/disk-resize`.
+
+- **Running VMs** grow live. kube-vm sends a virtio-blk configuration-change
+  interrupt, and the guest kernel picks up the new capacity immediately.
+- **Stopped VMs** grow their overlay file on the host. The guest sees the new
+  size on its next start.
+- **Paused VMs** and VMs that are starting or stopping are rejected; resume or
+  wait first. A stopped VM's overlay cannot be resized while another running VM
+  uses it.
+- Disks are selected by their zero-based index in the configured block list,
+  as with `disk inspect --disk`. With a single CoW disk the index is optional.
+
+kube-vm grows the disk, not the filesystem on it. Afterwards, grow the guest
+filesystem inside the guest. For the default raw ext4 root disk, which has no
+partition table, run `resize2fs /dev/vda`; this works while the filesystem is
+mounted. Partitioned images need `growpart` first, and XFS uses `xfs_growfs`.
+No host tool resizes the filesystem: go-diskfs cannot resize ext4, and growing
+from the host would conflict with a mounted guest filesystem.
+
+Ungrown overlays keep CoW format version 1. The first grow records a resize in
+the overlay log and upgrades its header to version 2. Older kube-vm releases
+cannot open grown overlays, so upgrade every daemon that may open them first.
+Checkpoints flatten the full grown size, so a 10GiB disk produces a 10GiB disk
+image even if most of it was never written. `disk inspect` reports the grown
+logical size; its JSON output also counts `resize_records`. If a large
+`resize2fs` enables ext4 features the inspector does not parse, such as
+`meta_bg`, use `disk inspect --blocks-only`.
 
 ### Deleting stopped VMs
 
