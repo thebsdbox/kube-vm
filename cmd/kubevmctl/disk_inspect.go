@@ -16,8 +16,9 @@ import (
 )
 
 func newDiskCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "disk", Short: "Inspect local disk evidence without mounting or modifying it"}
+	cmd := &cobra.Command{Use: "disk", Short: "Inspect CoW disk evidence or grow VM disks"}
 	cmd.AddCommand(newDiskInspectCmd())
+	cmd.AddCommand(newDiskResizeCmd())
 	return cmd
 }
 

@@ -312,6 +312,7 @@ export default function create(ctx) {
     ['storage', 'Storage', section('storage', 'Storage', 'Disks, copy-on-write overlays and checkpoints.',
       field('Base disk', baseDisk, 'Images published by the builder into the base-disks directory.'),
       baseDiskStatus,
+      field('Disk size', text('disk_size', {class: 'mono', placeholder: 'base image size'}), 'Grow the copy-on-write root disk to at least this size, e.g. 10G. Then run resize2fs /dev/vda in the guest.'),
       flag('toggle', 'auto_cow', 'Automatic copy-on-write', 'Give this VM a private managed overlay on top of the base disk, CoW base or block image.'),
       h('div', {class: 'grid-2'}, field('CoW base', text('cow_base', {class: 'mono'})), field('CoW overlay', text('cow_overlay', {class: 'mono'}))),
       field('Additional block devices', block, 'One path per line (or comma separated).'),

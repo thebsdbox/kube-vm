@@ -21,9 +21,14 @@ type provisionSSHFunc func(string, string, []diskimage.Entry, diskimage.SSHAcces
 
 func buildStartConfig(opts vmconfig.Options, provisioned bool, build func(vmconfig.Options) (vmm.Config, vmnet.Config, error)) (vmm.Config, vmnet.Config, func(), error) {
 	var disks []virtio.BlockStorage
-	if provisioned {
+	if observe := opts.OnBlockDevice; provisioned || observe != nil {
 		opts.OnBlockDevice = func(device *virtio.BlockDevice) {
-			disks = append(disks, device.Storage)
+			if provisioned {
+				disks = append(disks, device.Storage)
+			}
+			if observe != nil {
+				observe(device)
+			}
 		}
 	}
 	var once sync.Once

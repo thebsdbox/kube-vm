@@ -150,7 +150,7 @@ func Inspect(ctx context.Context, basePath, overlayPath string, options InspectO
 			return nil, err
 		}
 		ref := disk.clusters[cluster]
-		if _, err := base.ReadAt(before[:ref.Length], ref.Offset); err != nil {
+		if _, err := disk.readBase(before[:ref.Length], ref.Offset); err != nil {
 			return nil, err
 		}
 		if _, err := overlay.ReadAt(after[:ref.Length], ref.dataOffset); err != nil {
@@ -174,7 +174,7 @@ func Inspect(ctx context.Context, basePath, overlayPath string, options InspectO
 		if err != nil {
 			return nil, fmt.Errorf("inspect base filesystem (use --blocks-only for block analysis): %w", err)
 		}
-		currentEntries, currentComplete, err := inspectFilesystem(ctx, disk, baseInfo, options.MaxFiles, "current", &report.Warnings)
+		currentEntries, currentComplete, err := inspectFilesystem(ctx, disk, sizedFileInfo{baseInfo, disk.size}, options.MaxFiles, "current", &report.Warnings)
 		if err != nil {
 			return nil, fmt.Errorf("inspect current filesystem (use --blocks-only for block analysis): %w", err)
 		}
@@ -197,6 +197,14 @@ func Inspect(ctx context.Context, basePath, overlayPath string, options InspectO
 	}
 	return report, nil
 }
+
+// sizedFileInfo reports a grown overlay's guest-visible size.
+type sizedFileInfo struct {
+	fs.FileInfo
+	size int64
+}
+
+func (i sizedFileInfo) Size() int64 { return i.size }
 
 func inspectFilesystem(ctx context.Context, reader io.ReaderAt, info fs.FileInfo, maxFiles int, label string, warnings *[]string) (map[string]*FileMetadata, bool, error) {
 	layout, err := checkExt4Layout(reader, false)

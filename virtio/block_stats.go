@@ -28,7 +28,7 @@ type BlockStats struct {
 // Snapshots are approximate while a request is being updated.
 type BlockMetrics struct {
 	spec          string
-	capacityBytes uint64
+	capacityBytes atomic.Uint64
 	readOnly      bool
 	readOps       atomic.Uint64
 	writeOps      atomic.Uint64
@@ -43,12 +43,21 @@ type BlockMetrics struct {
 }
 
 func NewBlockMetrics(spec string, capacityBytes uint64, readOnly bool) *BlockMetrics {
-	return &BlockMetrics{spec: spec, capacityBytes: capacityBytes, readOnly: readOnly}
+	m := &BlockMetrics{spec: spec, readOnly: readOnly}
+	m.capacityBytes.Store(capacityBytes)
+	return m
+}
+
+// SetCapacity records a new guest-visible capacity after storage growth.
+func (m *BlockMetrics) SetCapacity(capacityBytes uint64) {
+	if m != nil {
+		m.capacityBytes.Store(capacityBytes)
+	}
 }
 
 func (m *BlockMetrics) Snapshot() BlockStats {
 	return BlockStats{
-		Spec: m.spec, CapacityBytes: m.capacityBytes, ReadOnly: m.readOnly,
+		Spec: m.spec, CapacityBytes: m.capacityBytes.Load(), ReadOnly: m.readOnly,
 		ReadOps: m.readOps.Load(), WriteOps: m.writeOps.Load(), FlushOps: m.flushOps.Load(),
 		ReadBytes: m.readBytes.Load(), WriteBytes: m.writeBytes.Load(), Errors: m.errors.Load(),
 		CompletedOps: m.completedOps.Load(),

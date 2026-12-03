@@ -258,6 +258,7 @@ func Run(ctx context.Context, opts Options) error {
 				Resume:              server.Resume,
 				SetActivityTimeout:  server.SetActivityTimeout,
 				SetActivityOptions:  server.SetActivityOptions,
+				ResizeDisk:          server.ResizeDisk,
 				Save:                server.Save,
 				Restore:             server.Restore,
 				SaveWithOptions:     server.SaveWithOptions,
@@ -658,6 +659,14 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	diskSize, err := vmconfig.DiskSizeOption(payload)
+	if err != nil {
+		return "", fmt.Errorf("vm: %w", err)
+	}
+	if diskSize != 0 && asString(payload, "snapshot", "") != "" {
+		return "", errors.New("vm: disk_size is not supported with snapshot restores")
+	}
+	sizeBaseDisk := strings.TrimSpace(asString(payload, "base_disk", ""))
 	if uid == "" {
 		uid = generateUID()
 	}
@@ -759,6 +768,14 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 			return "", err
 		}
 	}
+	if diskSize != 0 {
+		blocks, err := vmconfig.ApplyDiskSize(asStringSlice(payload, "block"), sizeBaseDisk, diskSize)
+		if err != nil {
+			return "", fmt.Errorf("vm: %w", err)
+		}
+		payload["block"] = blocks
+	}
+	delete(payload, "disk_size")
 
 	s.mu.Lock()
 	if s.vms == nil {
@@ -822,6 +839,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 			return "", err
 		}
 	}
+	var blockDevices []*virtio.BlockDevice
 	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
 		UID:                  uid,
 		SnapshotPath:         asString(payload, "snapshot", ""),
@@ -852,6 +870,9 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		InitLogService:       vmc.initLogs.Serve,
 		ConsoleIn:            consoleSession,
 		ConsoleOut:           consoleSession,
+		OnBlockDevice: func(device *virtio.BlockDevice) {
+			blockDevices = append(blockDevices, device)
+		},
 	}, provisioned || autoCOW, vmconfig.Build)
 	defer func() {
 		if !started {
@@ -893,6 +914,10 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		vmc.vsockCID = 3
 	}
 	vmc.block = append([]string(nil), cfg.SnapshotConfig.BlockSpecs...)
+	if len(blockDevices) >= len(vmc.block) {
+		// Build reports BlockSpecs in order, followed by any ISO device.
+		vmc.blockDevices = blockDevices[:len(vmc.block)]
+	}
 	if netCfg.TapName != "" {
 		vmc.tap = netCfg.TapName
 	}
@@ -1273,6 +1298,7 @@ type vmController struct {
 	networkInterfaces     []control.VMNetworkInterface
 	storage               []*virtio.BlockMetrics
 	block                 []string
+	blockDevices          []*virtio.BlockDevice
 	lastError             string
 	hostCPUSec            float64
 	hostCPUPercent        float64
@@ -1543,6 +1569,7 @@ func (c *vmController) shutdown(closeVM func(*vmm.VM) error) error {
 		c.vm = nil
 		c.stoppedAt = time.Now()
 		c.closeDisks = nil
+		c.blockDevices = nil
 		c.consoleSession = nil
 		c.ctx = nil
 		c.cancel = nil
@@ -1930,6 +1957,13 @@ func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error)
 	}
 	if nestedVirtualization && strings.TrimSpace(asString(payload, "snapshot", "")) != "" {
 		return nil, errors.New("nested virtualization cannot be combined with snapshot restore")
+	}
+	diskSize, err := vmconfig.DiskSizeOption(payload)
+	if err != nil {
+		return nil, err
+	}
+	if diskSize != 0 && strings.TrimSpace(asString(payload, "snapshot", "")) != "" {
+		return nil, errors.New("disk_size cannot be combined with snapshot restore")
 	}
 	id := strings.TrimSpace(asString(item, "id", ""))
 	if id == "global-default" {

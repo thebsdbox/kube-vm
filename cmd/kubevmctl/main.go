@@ -73,6 +73,7 @@ var (
 	macAddress            string
 	switchEnabled         bool
 	baseDisk              string
+	diskSize              string
 	autoCOW               bool
 	natMode               bool
 	vhostNet              bool
@@ -393,6 +394,15 @@ func templatePayloadFromFlags() (map[string]any, error) {
 	if snapshot != "" {
 		payload["snapshot"] = snapshot
 	}
+	if size := strings.TrimSpace(diskSize); size != "" {
+		if _, err := vmconfig.ParseDiskSize(size); err != nil {
+			return nil, fmt.Errorf("--disk-size: %w", err)
+		}
+		if snapshot != "" {
+			return nil, fmt.Errorf("--disk-size cannot be combined with --snapshot")
+		}
+		payload["disk_size"] = size
+	}
 	if uid != "" {
 		payload["uid"] = uid
 	}
@@ -546,6 +556,7 @@ func newTemplateSaveCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&switchEnabled, "switch", false, "register the TAP and guest MAC with kube-vm-switch before running the VM")
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
 	cmd.Flags().BoolVar(&autoCOW, "auto-cow", false, "use copy-on-write for writable local --block images with automatic per-VM overlay paths")
+	cmd.Flags().StringVar(&diskSize, "disk-size", "", "grow the VM's copy-on-write root disk to at least this size, e.g. 10G (--base-disk overlay, or the only CoW block)")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
 	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock proxy port (0 disables unless ginit.vsock_port is set in --cmdline)")
@@ -1017,6 +1028,7 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&switchEnabled, "switch", false, "register the TAP and guest MAC with kube-vm-switch before running the VM")
 	cmd.Flags().StringVar(&baseDisk, "base-disk", "", "select a read-only base disk from /var/lib/kube-vm/base-disks; kube-vm creates a per-VM CoW overlay automatically")
 	cmd.Flags().BoolVar(&autoCOW, "auto-cow", false, "use copy-on-write for writable local --block images with automatic per-VM overlay paths")
+	cmd.Flags().StringVar(&diskSize, "disk-size", "", "grow the VM's copy-on-write root disk to at least this size, e.g. 10G (--base-disk overlay, or the only CoW block)")
 	cmd.Flags().BoolVar(&natMode, "nat", false, "attach a virtio-net device with host NAT (Linux only)")
 	cmd.Flags().BoolVar(&vhostNet, "vhost-net", false, "enable vhost-net acceleration for TAP networking (Linux only, requires -tap)")
 	cmd.Flags().Uint32Var(&vsockPort, "vsock", 0, "guest vsock proxy port (also inferred from ginit.vsock_port in --cmdline)")

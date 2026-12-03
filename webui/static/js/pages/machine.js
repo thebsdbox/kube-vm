@@ -9,6 +9,7 @@ import {AUTOCONNECT_KEY} from '../api.js';
 import {vmActionButtons, stat, card, kv, balloonStatus, vmGuestIP} from './common.js';
 import {portPanel, portEligible} from './ports.js';
 import {initLogsView} from './initlogs.js';
+import {diskResizePanel} from './diskresize.js';
 
 const TABS = [
   ['overview', 'Overview', 'dashboard'],
@@ -250,11 +251,14 @@ function storageView(uid) {
   const throughput = new LineChart({title: 'Throughput', series: [{key: 'read', label: 'Read', color: 3}, {key: 'write', label: 'Write', color: 4}], format: fmtRate, height: 160});
   const latency = new LineChart({title: 'Latency', series: [{key: 'latency', label: 'Mean', color: 5}], format: fmtMs, height: 160});
   const tbody = h('tbody');
+  const resize = diskResizePanel(uid);
   const el = h('div', {class: 'stack-lg'},
     h('div', {class: 'chart-grid'}, throughput.el, latency.el),
     h('div', {class: 'card card-flush'}, h('div', {class: 'table-wrap'}, h('table', {class: 'table'},
-      h('thead', null, h('tr', null, ['Device', 'Capacity', 'Read', 'Write', 'IOPS', 'Latency', 'Totals', 'Errors'].map(t => h('th', null, t)))), tbody))));
+      h('thead', null, h('tr', null, ['Device', 'Capacity', 'Read', 'Write', 'IOPS', 'Latency', 'Totals', 'Errors'].map(t => h('th', null, t)))), tbody))),
+    resize.el);
   return {el, update(vm) {
+    resize.update(vm);
     const pts = store.history.vm(uid);
     throughput.update(pts);
     latency.update(pts);

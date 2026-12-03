@@ -11,6 +11,22 @@ import (
 
 const defaultCOWClusterSize int64 = 4 << 10
 
+const (
+	// Version 1 overlays always expose exactly the base size. Version 2 adds
+	// metadata records to the same fixed-stride log; it is written only once an
+	// overlay is grown, so ungrown overlays stay readable by older releases.
+	cowVersionFixed     uint32 = 1
+	cowVersionResizable uint32 = 2
+
+	// Record indexes with the top bit set carry metadata instead of a cluster.
+	cowMetadataRecord uint64 = 1 << 63
+	// A resize record's payload begins with the new little-endian virtual size.
+	cowResizeRecord = cowMetadataRecord | 1
+
+	// MaxCOWDiskSize bounds the guest-visible size of a grown overlay (1 PiB).
+	MaxCOWDiskSize int64 = 1 << 50
+)
+
 var cowStorageMagic = [16]byte{'k', 'u', 'b', 'e', 'v', 'm', '-', 'c', 'o', 'w', '-', 'v', '1'}
 
 type cowStorageHeader struct {
@@ -25,13 +41,16 @@ type cowClusterRef struct {
 }
 
 // COWStorage is a copy-on-write block storage layer backed by a read-only base
-// device plus an append-only overlay file.
+// device plus an append-only overlay file. The guest-visible size starts at
+// the base size and may be grown; bytes beyond the base read as zeros.
 type COWStorage struct {
 	Base    BlockStorage
 	Overlay *os.File
 
 	mu          sync.RWMutex
+	version     uint32
 	clusterSize int64
+	baseSize    int64
 	size        int64
 	appendOff   int64
 	clusters    map[int64]cowClusterRef
@@ -66,7 +85,9 @@ func openCOWStorage(base BlockStorage, overlay *os.File, clusterSize int64) (*CO
 	cs := &COWStorage{
 		Base:        base,
 		Overlay:     overlay,
+		version:     cowVersionFixed,
 		clusterSize: clusterSize,
+		baseSize:    size,
 		size:        size,
 		clusters:    make(map[int64]cowClusterRef),
 	}
@@ -78,14 +99,77 @@ func openCOWStorage(base BlockStorage, overlay *os.File, clusterSize int64) (*CO
 		return cs, nil
 	}
 
-	if err := cs.load(); err != nil {
+	if err := cs.load(st.Size()); err != nil {
 		return nil, err
-	}
-	if cs.size != size {
-		return nil, fmt.Errorf("cow storage base size mismatch: overlay=%d base=%d", cs.size, size)
 	}
 
 	return cs, nil
+}
+
+// ValidateCOWGrowth checks a requested guest-visible size against the current
+// size. Overlays only grow, and virtio-blk capacity is in 512-byte sectors.
+func ValidateCOWGrowth(size, current int64) error {
+	switch {
+	case size < current:
+		return fmt.Errorf("cow storage cannot shrink from %d to %d bytes", current, size)
+	case size%512 != 0:
+		return fmt.Errorf("cow storage size %d is not a multiple of 512 bytes", size)
+	case size > MaxCOWDiskSize:
+		return fmt.Errorf("cow storage size %d exceeds the %d byte limit", size, MaxCOWDiskSize)
+	}
+	return nil
+}
+
+// BaseSize returns the size of the read-only base device.
+func (cs *COWStorage) BaseSize() int64 {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	return cs.baseSize
+}
+
+// Grow durably extends the guest-visible size. New space reads as zeros and is
+// allocated in the overlay only when written. Equal sizes are a no-op. Callers
+// must notify a running guest (for example via virtio config change) and grow
+// the guest filesystem separately.
+func (cs *COWStorage) Grow(size int64) (err error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if size == cs.size {
+		return nil
+	}
+	if err := ValidateCOWGrowth(size, cs.size); err != nil {
+		return err
+	}
+	if cs.version < cowVersionResizable {
+		// An upgraded header without resize records is still a valid overlay.
+		var version [4]byte
+		binary.LittleEndian.PutUint32(version[:], cowVersionResizable)
+		if _, err := cs.Overlay.WriteAt(version[:], 16); err != nil {
+			return fmt.Errorf("cow storage write header version: %w", err)
+		}
+		if err := cs.Overlay.Sync(); err != nil {
+			return fmt.Errorf("cow storage sync header version: %w", err)
+		}
+		cs.version = cowVersionResizable
+	}
+	record := make([]byte, 8+cs.clusterSize)
+	binary.LittleEndian.PutUint64(record, cowResizeRecord)
+	binary.LittleEndian.PutUint64(record[8:], uint64(size))
+	defer func() {
+		if err != nil {
+			// Keep the log consistent with the unchanged in-memory size.
+			_ = cs.Overlay.Truncate(cs.appendOff)
+		}
+	}()
+	if _, err := cs.Overlay.WriteAt(record, cs.appendOff); err != nil {
+		return fmt.Errorf("cow storage write resize record: %w", err)
+	}
+	if err := cs.Overlay.Sync(); err != nil {
+		return fmt.Errorf("cow storage sync resize record: %w", err)
+	}
+	cs.appendOff += int64(len(record))
+	cs.size = size
+	return nil
 }
 
 func (cs *COWStorage) ReadAt(p []byte, off int64) (int, error) {
@@ -115,7 +199,7 @@ func (cs *COWStorage) ReadAt(p []byte, off int64) (int, error) {
 		if ref, ok := cs.clusters[cluster]; ok {
 			n, err = cs.Overlay.ReadAt(p[total:total+int(chunk)], ref.dataOffset+clusterOff)
 		} else {
-			n, err = cs.Base.ReadAt(p[total:total+int(chunk)], curOff)
+			n, err = cs.readBaseLocked(p[total:total+int(chunk)], curOff)
 		}
 		total += n
 		if err != nil && err != io.EOF {
@@ -188,9 +272,9 @@ func (cs *COWStorage) Sync() error {
 func (cs *COWStorage) writeHeader() error {
 	h := cowStorageHeader{
 		Magic:       cowStorageMagic,
-		Version:     1,
+		Version:     cs.version,
 		ClusterSize: uint32(cs.clusterSize),
-		Size:        uint64(cs.size),
+		Size:        uint64(cs.baseSize),
 	}
 	buf := new(bytes.Buffer)
 	if err := binary.Write(buf, binary.LittleEndian, h); err != nil {
@@ -203,7 +287,9 @@ func (cs *COWStorage) writeHeader() error {
 	return nil
 }
 
-func (cs *COWStorage) load() error {
+// load replays the overlay log. The header size always records the base size;
+// version 2 resize records then set the guest-visible size.
+func (cs *COWStorage) load(overlaySize int64) error {
 	var h cowStorageHeader
 	size := int64(binary.Size(h))
 	buf := make([]byte, size)
@@ -216,37 +302,74 @@ func (cs *COWStorage) load() error {
 	if h.Magic != cowStorageMagic {
 		return fmt.Errorf("cow storage magic mismatch")
 	}
-	if h.Version != 1 {
+	if h.Version != cowVersionFixed && h.Version != cowVersionResizable {
 		return fmt.Errorf("cow storage version %d unsupported", h.Version)
 	}
 	if h.ClusterSize == 0 {
 		return fmt.Errorf("cow storage invalid cluster size 0")
 	}
+	if int64(h.Size) != cs.baseSize {
+		return fmt.Errorf("cow storage base size mismatch: overlay=%d base=%d", h.Size, cs.baseSize)
+	}
 
+	cs.version = h.Version
 	cs.clusterSize = int64(h.ClusterSize)
-	cs.size = int64(h.Size)
+	cs.size = cs.baseSize
 	cs.appendOff = size
 
-	st, err := cs.Overlay.Stat()
-	if err != nil {
-		return fmt.Errorf("cow storage stat overlay: %w", err)
-	}
 	entrySize := int64(8) + cs.clusterSize
-	for cs.appendOff < st.Size() {
-		if st.Size()-cs.appendOff < entrySize {
+	for cs.appendOff < overlaySize {
+		if overlaySize-cs.appendOff < entrySize {
 			return fmt.Errorf("cow storage overlay truncated at offset %d", cs.appendOff)
 		}
 
-		clusterBuf := make([]byte, 8)
+		clusterBuf := make([]byte, 16)
 		if _, err := cs.Overlay.ReadAt(clusterBuf, cs.appendOff); err != nil {
 			return fmt.Errorf("cow storage read record header: %w", err)
 		}
-		cluster := int64(binary.LittleEndian.Uint64(clusterBuf))
-		cs.clusters[cluster] = cowClusterRef{dataOffset: cs.appendOff + 8}
+		index := binary.LittleEndian.Uint64(clusterBuf)
+		if index&cowMetadataRecord != 0 {
+			if cs.version < cowVersionResizable || index != cowResizeRecord {
+				return fmt.Errorf("cow storage unsupported metadata record %#x at offset %d", index, cs.appendOff)
+			}
+			newSize := binary.LittleEndian.Uint64(clusterBuf[8:])
+			if newSize > uint64(MaxCOWDiskSize) {
+				return fmt.Errorf("cow storage resize record at offset %d exceeds the size limit", cs.appendOff)
+			}
+			if err := ValidateCOWGrowth(int64(newSize), cs.size); err != nil {
+				return fmt.Errorf("cow storage invalid resize record at offset %d: %w", cs.appendOff, err)
+			}
+			cs.size = int64(newSize)
+		} else {
+			cluster := int64(index)
+			if cluster >= (cs.size+cs.clusterSize-1)/cs.clusterSize {
+				return fmt.Errorf("cow storage record at offset %d has out-of-range cluster %d", cs.appendOff, cluster)
+			}
+			cs.clusters[cluster] = cowClusterRef{dataOffset: cs.appendOff + 8}
+		}
 		cs.appendOff += entrySize
 	}
 
 	return nil
+}
+
+// readBaseLocked reads guest bytes not present in the overlay. Space beyond
+// the base device (after growth) reads as zeros.
+func (cs *COWStorage) readBaseLocked(dst []byte, off int64) (int, error) {
+	n := 0
+	if off < cs.baseSize {
+		want := minInt64(int64(len(dst)), cs.baseSize-off)
+		got, err := cs.Base.ReadAt(dst[:want], off)
+		if err != nil && err != io.EOF {
+			return got, err
+		}
+		if int64(got) != want {
+			return got, io.EOF
+		}
+		n = got
+	}
+	clear(dst[n:])
+	return len(dst), nil
 }
 
 func (cs *COWStorage) readClusterLocked(cluster int64, dst []byte) error {
@@ -261,7 +384,7 @@ func (cs *COWStorage) readClusterLocked(cluster int64, dst []byte) error {
 		return nil
 	}
 
-	valid := cs.clusterDataLen(cluster)
+	valid := minInt64(cs.clusterDataLen(cluster), cs.baseSize-cluster*cs.clusterSize)
 	if valid <= 0 {
 		return nil
 	}

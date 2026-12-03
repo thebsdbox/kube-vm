@@ -12,6 +12,8 @@ import (
 	"os"
 
 	"github.com/diskfs/go-diskfs/backend"
+
+	"kube-vm/virtio"
 )
 
 // Evidence identifies the input bytes, not their provenance. The v1 overlay
@@ -38,6 +40,7 @@ type OverlaySummary struct {
 	LogicalSize     int64         `json:"logical_size_bytes"`
 	ClusterSize     int64         `json:"cluster_size_bytes"`
 	Records         uint64        `json:"records"`
+	ResizeRecords   uint64        `json:"resize_records,omitempty"`
 	UniqueClusters  uint64        `json:"unique_clusters"`
 	RepeatedWrites  uint64        `json:"repeated_cluster_writes"`
 	HistoricalSize  int64         `json:"historical_payload_bytes"`
@@ -55,10 +58,17 @@ type inspectionCluster struct {
 // inspectionDisk is independent of the writable storage opener: even an empty
 // or damaged input must never be initialized, repaired, synced or truncated.
 type inspectionDisk struct {
-	base, overlay     *os.File
-	size, clusterSize int64
-	clusters          map[uint64]*inspectionCluster
+	base, overlay               *os.File
+	baseSize, size, clusterSize int64
+	clusters                    map[uint64]*inspectionCluster
 }
+
+const (
+	// Version 2 overlays (written once a disk is grown) add metadata records,
+	// flagged by the top bit of the record index, to the version 1 log.
+	cowMetadataRecord = uint64(1) << 63
+	cowResizeRecord   = cowMetadataRecord | 1
+)
 
 func parseInspectionOverlay(ctx context.Context, base, overlay *os.File, baseSize, overlaySize int64) (*inspectionDisk, OverlaySummary, error) {
 	var summary OverlaySummary
@@ -68,8 +78,9 @@ func parseInspectionOverlay(ctx context.Context, base, overlay *os.File, baseSiz
 	}
 	var magic [16]byte
 	copy(magic[:], "kubevm-cow-v1")
-	if !bytes.Equal(header[:16], magic[:]) || binary.LittleEndian.Uint32(header[16:20]) != 1 {
-		return nil, summary, fmt.Errorf("unsupported CoW magic or version (expected kubevm-cow-v1)")
+	version := binary.LittleEndian.Uint32(header[16:20])
+	if !bytes.Equal(header[:16], magic[:]) || (version != 1 && version != 2) {
+		return nil, summary, fmt.Errorf("unsupported CoW magic or version (expected kubevm-cow-v1 version 1 or 2)")
 	}
 	clusterSize := int64(binary.LittleEndian.Uint32(header[20:24]))
 	size := binary.LittleEndian.Uint64(header[24:32])
@@ -87,45 +98,79 @@ func parseInspectionOverlay(ctx context.Context, base, overlay *os.File, baseSiz
 	disk := &inspectionDisk{
 		base:        base,
 		overlay:     overlay,
+		baseSize:    baseSize,
 		size:        baseSize,
 		clusterSize: clusterSize,
 		clusters:    make(map[uint64]*inspectionCluster),
 	}
-	summary.LogicalSize, summary.ClusterSize = baseSize, clusterSize
-	summary.Records = uint64((overlaySize - 32) / entrySize)
-	summary.HistoricalSize = int64(summary.Records) * clusterSize
-	var record [8]byte
-	for off, ordinal := int64(32), uint64(1); off < overlaySize; off, ordinal = off+entrySize, ordinal+1 {
+	var record [16]byte
+	for off, ordinal := int64(32), uint64(1); off < overlaySize; off = off + entrySize {
 		if err := ctx.Err(); err != nil {
 			return nil, summary, err
 		}
 		if _, err := overlay.ReadAt(record[:], off); err != nil {
 			return nil, summary, err
 		}
-		cluster := binary.LittleEndian.Uint64(record[:])
-		if cluster > uint64((baseSize-1)/clusterSize) {
+		cluster := binary.LittleEndian.Uint64(record[:8])
+		if cluster&cowMetadataRecord != 0 && version >= 2 {
+			grown := binary.LittleEndian.Uint64(record[8:])
+			if cluster != cowResizeRecord {
+				return nil, summary, fmt.Errorf("unsupported CoW metadata record %#x at offset %d", cluster, off)
+			}
+			if grown > uint64(virtio.MaxCOWDiskSize) || virtio.ValidateCOWGrowth(int64(grown), disk.size) != nil {
+				return nil, summary, fmt.Errorf("invalid CoW resize record at offset %d", off)
+			}
+			disk.size = int64(grown)
+			summary.ResizeRecords++
+			continue
+		}
+		if cluster > uint64((disk.size-1)/clusterSize) {
 			return nil, summary, fmt.Errorf("CoW record %d has out-of-range cluster %d", ordinal, cluster)
 		}
 		ref := disk.clusters[cluster]
 		if ref == nil {
-			length := min(clusterSize, baseSize-int64(cluster)*clusterSize)
 			ref = &inspectionCluster{
 				BlockChange: BlockChange{
 					Cluster:     cluster,
 					Offset:      int64(cluster) * clusterSize,
-					Length:      length,
 					FirstRecord: ordinal,
 				},
 			}
 			disk.clusters[cluster] = ref
-			summary.TouchedBytes += length
 		}
 		ref.dataOffset, ref.LastRecord = off+8, ordinal
 		ref.Records++
+		summary.Records++
+		ordinal++
 	}
+	for _, ref := range disk.clusters {
+		// Lengths use the final guest-visible size, so a partial final base
+		// cluster counts in full once the disk has grown past it.
+		ref.Length = min(clusterSize, disk.size-ref.Offset)
+		summary.TouchedBytes += ref.Length
+	}
+	summary.LogicalSize, summary.ClusterSize = disk.size, clusterSize
+	summary.HistoricalSize = int64(summary.Records) * clusterSize
 	summary.UniqueClusters = uint64(len(disk.clusters))
 	summary.RepeatedWrites = summary.Records - summary.UniqueClusters
 	return disk, summary, nil
+}
+
+// readBase reads original guest bytes; space beyond the base reads as zeros.
+func (d *inspectionDisk) readBase(p []byte, off int64) (int, error) {
+	clear(p)
+	if off >= d.baseSize {
+		return len(p), nil
+	}
+	want := min(int64(len(p)), d.baseSize-off)
+	n, err := d.base.ReadAt(p[:want], off)
+	if int64(n) == want {
+		return len(p), nil
+	}
+	if err == nil {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 func (d *inspectionDisk) ReadAt(p []byte, off int64) (int, error) {
@@ -142,11 +187,13 @@ func (d *inspectionDisk) ReadAt(p []byte, off int64) (int, error) {
 	for total < len(p) && off < d.size {
 		cluster := uint64(off / d.clusterSize)
 		length := min(int64(len(p)-total), d.clusterSize-off%d.clusterSize, d.size-off)
-		reader, readOff := d.base, off
+		var n int
+		var err error
 		if ref := d.clusters[cluster]; ref != nil {
-			reader, readOff = d.overlay, ref.dataOffset+off%d.clusterSize
+			n, err = d.overlay.ReadAt(p[total:total+int(length)], ref.dataOffset+off%d.clusterSize)
+		} else {
+			n, err = d.readBase(p[total:total+int(length)], off)
 		}
-		n, err := reader.ReadAt(p[total:total+int(length)], readOff)
 		total, off = total+n, off+int64(n)
 		if err != nil {
 			return total, err

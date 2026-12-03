@@ -117,6 +117,7 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 		payload["wake_on_network"] = values[0] == "true"
 	}
 	copyFormValue(payload, r, "base_disk")
+	copyFormValue(payload, r, "disk_size")
 	if values, present := r.Form["auto_cow"]; present {
 		if len(values) != 1 || (values[0] != "true" && values[0] != "false" && values[0] != "on") {
 			return "", nil, fmt.Errorf("auto_cow must be a boolean")

@@ -35,6 +35,35 @@ type BlockDevice struct {
 	// SnapshotFeatures preserves the guest-visible feature contract when a
 	// checkpoint changes the host storage implementation (for example RAM to file).
 	SnapshotFeatures *uint64
+
+	// ConfigChange, when set, is connected to the transport so the host can
+	// announce a capacity change after growing Storage.
+	ConfigChange *BlockConfigChange
+}
+
+// BlockConfigChange signals a virtio configuration change for one block
+// device. It is shared between the device configuration and its handler.
+type BlockConfigChange struct {
+	mu     sync.Mutex
+	notify func() error
+}
+
+// Attached reports whether a virtio transport can deliver notifications.
+func (c *BlockConfigChange) Attached() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.notify != nil
+}
+
+// Notify asks the guest to re-read the device configuration (capacity).
+func (c *BlockConfigChange) Notify() error {
+	c.mu.Lock()
+	notify := c.notify
+	c.mu.Unlock()
+	if notify == nil {
+		return fmt.Errorf("block device is not attached to a virtio transport")
+	}
+	return notify()
 }
 
 // BlockStorage is the basic interface to a block device's backing storage. It is
@@ -289,6 +318,14 @@ func (h *blockHandler) handle(q *virtq.Queue) error {
 		}
 	}
 	return q.WithAccess(func() error { return h.drain(q) })
+}
+
+func (h *blockHandler) SetConfigNotifier(notify func() error) {
+	if c := h.cfg.ConfigChange; c != nil {
+		c.mu.Lock()
+		c.notify = notify
+		c.mu.Unlock()
+	}
 }
 
 // SnapshotBlockStorage exposes logical bytes, not a COW overlay file.
