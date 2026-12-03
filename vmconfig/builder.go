@@ -13,6 +13,7 @@ import (
 
 	"kube-vm/os/firmware"
 	"kube-vm/os/linux"
+	"kube-vm/pkg/guestconfig"
 	"kube-vm/virtio"
 	"kube-vm/vmm"
 	"kube-vm/vmnet"
@@ -58,8 +59,12 @@ type Options struct {
 	// with the guest vsock proxy (VSOCKPort); the guest learns the host port
 	// from ginit.log_port, which defaults to DefaultInitLogPort.
 	InitLogService virtio.VSockService
-	ConsoleIn      io.Reader
-	ConsoleOut     io.Writer
+	// GuestConfig is served to kube-vm-init over virtio-vsock on host port
+	// ginit.config_port (default guestconfig.DefaultPort). It attaches a vsock
+	// device even without VSOCKPort and is ignored on snapshot restore.
+	GuestConfig *guestconfig.Config
+	ConsoleIn   io.Reader
+	ConsoleOut  io.Writer
 	// OnBlockDevice transfers access to newly opened storage for caller cleanup.
 	OnBlockDevice func(*virtio.BlockDevice)
 }
@@ -166,8 +171,37 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 			cmdline += fmt.Sprintf(" ginit.vsock_port=%d", opts.VSOCKPort)
 		}
 	}
+	interfaces := opts.NetworkInterfaces
+	if interfaces == nil && (opts.NATMode || opts.TapName != "" || opts.VhostNet || opts.MAC != "" || opts.Switch) {
+		interfaces = []virtio.NetworkConfig{{Tap: opts.TapName, NAT: opts.NATMode, Vhost: opts.VhostNet, MAC: opts.MAC, Switch: opts.Switch}}
+	}
+	var configPort uint32
+	var configService virtio.VSockService
+	var guestCfg *guestconfig.Config
+	if state == nil && opts.GuestConfig != nil {
+		var err error
+		guestCfg, err = withNATDHCP(opts.GuestConfig, interfaces)
+		if err != nil {
+			return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: %w", err)
+		}
+		service, err := guestconfig.Service(guestCfg)
+		if err != nil {
+			return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: %w", err)
+		}
+		configService = service
+		if port, present := cmdlineValue(cmdline, guestconfig.CmdlineKey); present {
+			parsed, err := strconv.ParseUint(port, 10, 32)
+			if err != nil || parsed == 0 {
+				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: invalid %s %q (must be between 1 and 4294967295)", guestconfig.CmdlineKey, port)
+			}
+			configPort = uint32(parsed)
+		} else {
+			configPort = guestconfig.DefaultPort
+			cmdline += fmt.Sprintf(" %s=%d", guestconfig.CmdlineKey, configPort)
+		}
+	}
 	var initLogPort uint32
-	if state == nil && opts.VSOCKPort != 0 && opts.InitLogService != nil {
+	if state == nil && (opts.VSOCKPort != 0 || configService != nil) && opts.InitLogService != nil {
 		if port, present := cmdlineValue(cmdline, "ginit.log_port"); present {
 			parsed, err := strconv.ParseUint(port, 10, 32)
 			if err != nil || parsed == 0 {
@@ -178,13 +212,18 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 			initLogPort = DefaultInitLogPort
 			cmdline += fmt.Sprintf(" ginit.log_port=%d", initLogPort)
 		}
-	}
-	interfaces := opts.NetworkInterfaces
-	if interfaces == nil && (opts.NATMode || opts.TapName != "" || opts.VhostNet || opts.MAC != "" || opts.Switch) {
-		interfaces = []virtio.NetworkConfig{{Tap: opts.TapName, NAT: opts.NATMode, Vhost: opts.VhostNet, MAC: opts.MAC, Switch: opts.Switch}}
+		if initLogPort == configPort {
+			return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: ginit.log_port and %s must differ (both %d)", guestconfig.CmdlineKey, configPort)
+		}
 	}
 	if hasNAT(interfaces) {
-		cmdline = ensureNATCmdline(cmdline)
+		if guestCfg != nil {
+			// The served configuration carries NAT DHCP, so the legacy
+			// cmdline flags would only duplicate it.
+			cmdline = stripNATCmdline(cmdline)
+		} else {
+			cmdline = ensureNATCmdline(cmdline)
+		}
 	}
 	if state != nil {
 		cmdline = state.Config.Cmdline
@@ -344,7 +383,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 		cfg.SnapshotConfig.VhostNet = interfaces[0].Vhost
 	}
 
-	if opts.VSOCKPort != 0 || len(opts.VSOCKForwards) != 0 {
+	if opts.VSOCKPort != 0 || len(opts.VSOCKForwards) != 0 || configService != nil {
 		cid := opts.VSOCKCID
 		if cid == 0 {
 			cid = 3
@@ -371,6 +410,16 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: vsock-connect port %d is used for guest init logs; set ginit.log_port to another port", initLogPort)
 			}
 			services = map[uint32]virtio.VSockService{initLogPort: opts.InitLogService}
+		}
+		if configService != nil {
+			if _, exists := forwards[configPort]; exists {
+				_ = backend.Close()
+				return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: vsock-connect port %d is used for the guest configuration; set %s to another port", configPort, guestconfig.CmdlineKey)
+			}
+			if services == nil {
+				services = map[uint32]virtio.VSockService{}
+			}
+			services[configPort] = configService
 		}
 		cfg.Devices = append(cfg.Devices, &virtio.VSockDevice{GuestCID: cid, Backend: backend, HostForwards: forwards, HostServices: services})
 	}
@@ -429,6 +478,17 @@ func normalizeConsoleCmdline(cmdline string, serialConsole bool) string {
 func hasCmdlineKey(cmdline, key string) bool {
 	_, found := cmdlineValue(cmdline, key)
 	return found
+}
+
+// CmdlinePort returns the vsock port named by key in cmdline, or 0 when it is
+// absent or invalid.
+func CmdlinePort(cmdline, key string) uint32 {
+	value, _ := cmdlineValue(cmdline, key)
+	port, err := strconv.ParseUint(value, 10, 32)
+	if err != nil {
+		return 0
+	}
+	return uint32(port)
 }
 
 func cmdlineValue(cmdline, key string) (string, bool) {
@@ -645,6 +705,64 @@ func localBlockPath(u *url.URL) string {
 		return u.Path
 	}
 	return u.Opaque
+}
+
+// withNATDHCP returns cfg plus a DHCP entry for every NAT NIC it does not
+// already configure, so kube-vm-init brings NAT networking up from the served
+// document instead of ip=dhcp dhcp=true. NICs are matched by MAC, else by the
+// guest name eth<index>.
+func withNATDHCP(cfg *guestconfig.Config, interfaces []virtio.NetworkConfig) (*guestconfig.Config, error) {
+	out := cfg.Clone()
+	var configured []guestconfig.Interface
+	if out.Network != nil {
+		configured = out.Network.Interfaces
+	}
+	covered := func(name, mac string) bool {
+		for _, iface := range configured {
+			if (mac != "" && strings.EqualFold(iface.MAC, mac)) || iface.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	var added []guestconfig.Interface
+	for i, nic := range interfaces {
+		name := fmt.Sprintf("eth%d", i)
+		if !nic.NAT || covered(name, nic.MAC) {
+			continue
+		}
+		iface := guestconfig.Interface{Mode: guestconfig.ModeDHCP}
+		if nic.MAC != "" {
+			iface.MAC = nic.MAC
+		} else {
+			iface.Name = name
+		}
+		added = append(added, iface)
+	}
+	if len(added) == 0 {
+		return out, nil
+	}
+	if out.Network == nil {
+		out.Network = &guestconfig.Network{}
+	}
+	out.Network.Interfaces = append(out.Network.Interfaces, added...)
+	if err := out.Normalize(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// stripNATCmdline removes the ip=dhcp and dhcp=true flags ensureNATCmdline
+// adds (and saved configurations may still carry).
+func stripNATCmdline(cmdline string) string {
+	parts := strings.Fields(cmdline)
+	kept := parts[:0]
+	for _, p := range parts {
+		if p != "ip=dhcp" && p != "dhcp=true" {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, " ")
 }
 
 func ensureNATCmdline(cmdline string) string {

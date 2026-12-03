@@ -24,6 +24,7 @@ import (
 
 	"kube-vm/control"
 	"kube-vm/pkg/agentic/egress"
+	"kube-vm/pkg/guestconfig"
 	"kube-vm/pkg/memfile"
 )
 
@@ -663,6 +664,13 @@ func (m *Manager) Create(actor string, req CreateRequest) (Session, error) {
 	}
 	if err := prepareNetwork(payload, policy); err != nil {
 		return Session{}, err
+	}
+	guestCfg, err := guestconfig.FromPayload(payload["guest_config"])
+	if err != nil {
+		return Session{}, err
+	}
+	if guestCfg.HasNonDHCPInterfaces() {
+		return Session{}, errors.New("guest_config: agent VMs need DHCP on their NAT interface; remove static or link-only interface settings")
 	}
 	payload["ssh_access"] = map[string]any{"user": req.SSHUser}
 	payload["egress"] = policyMap(policy)

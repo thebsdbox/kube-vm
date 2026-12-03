@@ -373,6 +373,93 @@ truncates lines over 8 KiB, accepts at most 8 concurrent streams, limits each
 record to 32 attributes, and replaces control and bidirectional-override
 characters before storing them. Records are not written to the daemon log.
 
+### Guest configuration over vsock
+
+The kernel command line (`hostname=`, `newroot=`, `dhcp=true`, `dns=`,
+`entrypoint=` …) keeps working unchanged. In addition, a VM can be started
+with a typed **guest configuration** that kube-vm serves to kube-vm-init over
+virtio-vsock. kube-vm appends `ginit.config_port=1026` to the command line
+(set it yourself to choose another port) and answers every guest connection to
+**CID 2, port 1026** with one JSON document before closing the stream. The
+init fetches it early in boot, overlays it on the values parsed from
+`/proc/cmdline`, then configures networking, DNS and the hostname, mounts the
+root and chroots into the entrypoint. If the document cannot be fetched
+(older daemon, no vsock), the init falls back to the command line alone.
+
+```json
+{
+  "hostname": "web-01",
+  "root": "/dev/vda",
+  "entrypoint": ["/sbin/init"],
+  "entrypoints": [["/init"], ["/bin/sh", "-l"]],
+  "network": {
+    "interfaces": [
+      {"name": "eth0", "mode": "dhcp"},
+      {"name": "eth1", "mac": "02:5a:11:20:30:40", "mode": "static",
+       "addresses": ["192.168.50.10/24", "fd00::10/64"], "gateway": "192.168.50.1", "mtu": 1450}
+    ],
+    "nameservers": ["1.1.1.1", "8.8.8.8"],
+    "search": ["lab.internal"]
+  },
+  "params": {"shirudo": "true"}
+}
+```
+
+- `mode` is `dhcp`, `static` (requires `addresses` in CIDR form; `gateway`
+  optional) or `none` (link up only). Interfaces are matched by `mac` when set,
+  otherwise by `name`.
+- NAT interfaces get their DHCP from this document instead of the command
+  line: kube-vm adds a `dhcp` entry (by MAC, else `eth<index>`) for every NAT
+  NIC the document does not already configure, and omits (or strips)
+  `ip=dhcp dhcp=true`. Guests therefore need a kube-vm-init that reads the
+  vsock configuration to get NAT networking.
+- At most 3 `nameservers` and 6 `search` domains; they are written to the
+  guest's `/etc/resolv.conf`.
+- `entrypoint` is an argument vector; the program must be an absolute path.
+- `entrypoints` lists up to 8 fallback commands. When the image's init is
+  unknown, kube-vm-init tries `entrypoint` (or the command line `entrypoint=`)
+  first, then each fallback in order, and runs the first one the kernel can
+  execute (missing files, non-executables and scripts with a missing
+  interpreter are skipped). A program that starts and later exits is not
+  retried. On the command line alone, use
+  `ginit.entrypoints=/sbin/init,/init,/bin/sh` (absolute paths, no arguments).
+- `params` are extra `key=value` options merged over the command line for init
+  extensions. Keys with typed fields (`hostname`, `newroot`, `entrypoint`,
+  `ginit.entrypoints`, `dns`, `dhcp`, `ip`) and the `ginit.*` ports are
+  rejected.
+- Unknown fields are rejected by the host; the document is limited to 64 KiB.
+  Precedence is: command line, then `params`, then typed fields.
+
+Pass the file with `kubevmctl start --guest-config FILE.json`, with
+`kube-vm --server=false --guest-config FILE.json` in local mode, as the
+`guest_config` object of `POST /api/v1/vms/start`, or use the **Guest
+configuration** section of the web UI (per-interface DHCP/static addressing is
+in the Network section). The service lives in the kube-vm process; no host
+socket file is created. A dedicated vsock device is attached even without
+`--vsock`, so these VMs cannot be checkpointed (see
+[Vsock pause behavior](#vsock-pause-behavior)); guest configuration cannot be
+combined with snapshot restore. `kubevmctl status` reports `guest_config_port`.
+
+Guest configuration is part of the saved payload, so it travels with library
+configurations and templates:
+
+- `kubevmctl template save NAME --guest-config FILE.json` stores it, and
+  `kubevmctl template start NAME [--guest-config FILE.json]` uses (or
+  replaces) it. With `--count N`, each instance gets a unique hostname
+  (`web` becomes `web-0`, `web-1`, …; for FQDNs the first label is suffixed);
+  static addresses are rejected because every instance would claim them.
+- Automations apply the same rule per node (`web-1`, `web-2`, … by node
+  index), and interfaces matched by MAC follow the fresh per-node NIC MACs.
+  To give nodes static addresses, override `guest_config` in the step with
+  `{{vm.index}}`, for example
+  `{"guest_config": {"hostname": "db-{{vm.index}}", "network": {"interfaces":
+  [{"name": "eth0", "mode": "static", "addresses": ["10.0.0.1{{vm.index}}/24"],
+  "gateway": "10.0.0.1"}]}}}`. If the NAT interface leaves DHCP, set the
+  step `host` because SSH otherwise targets the NAT lease address.
+- Agent sessions (`kubevmctl agent create --guest-config FILE.json`, or a
+  template chosen in the web UI) accept hostname, DNS, root and entrypoints,
+  but their single NAT interface must stay on DHCP so the manager can SSH in.
+
 ### Inject memory-only files over vsock
 
 With the same vsock launch configuration and an initrd containing memory-file

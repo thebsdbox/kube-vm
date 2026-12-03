@@ -167,6 +167,7 @@ export default function create(ctx) {
       tap.value = isTap() ? nic.tap : '';
       sync();
       onChange();
+      if (state.guest_enabled) renderNICs();
     });
     tap.addEventListener('input', () => {
       nic.tap = tap.value;
@@ -185,16 +186,47 @@ export default function create(ctx) {
       }
       onChange();
     });
+    const guestIP = guestIPFields(nic, i);
     const row = h('div', {class: 'nic-row'},
       h('div', {class: 'nic-index'}, 'eth' + i),
       h('div', {class: 'nic-fields'},
         field('Mode', mode),
         field('TAP name', tap, nic.auto_tap ? 'Auto-generated from the VM name' : null),
         h('div', {class: 'field'}, h('label', null, 'Guest MAC'), h('div', {class: 'input-with-addon'}, mac, gen)),
-        sw),
+        sw,
+        guestIP),
       remove);
     sync();
     return row;
+  }
+  // Guest-side addressing, delivered to kube-vm-init over vsock.
+  function guestIPFields(nic, i) {
+    if (!state.guest_enabled || nic.mode === 'none') return null;
+    const ipMode = h('select', {'aria-label': 'Interface ' + (i + 1) + ' guest addressing'},
+      h('option', {value: 'dhcp'}, 'DHCP'),
+      h('option', {value: 'static'}, 'Static address'),
+      h('option', {value: 'none'}, 'Link up only'));
+    ipMode.value = nic.ip_mode || 'dhcp';
+    const bind = (input, key) => {
+      input.value = nic[key] || '';
+      input.addEventListener('input', () => {
+        nic[key] = input.value;
+        onChange();
+      });
+      return input;
+    };
+    const addresses = bind(h('input', {type: 'text', class: 'mono', placeholder: '10.0.0.5/24', 'aria-label': 'Static addresses'}), 'ip_addresses');
+    const gateway = bind(h('input', {type: 'text', class: 'mono', placeholder: '10.0.0.1', 'aria-label': 'Gateway'}), 'ip_gateway');
+    const mtu = bind(h('input', {type: 'number', min: 68, max: 65535, placeholder: 'default', 'aria-label': 'MTU'}), 'ip_mtu');
+    const staticFields = [field('Addresses (CIDR)', addresses, 'Comma separated; IPv4 or IPv6.'), field('Gateway', gateway)];
+    const sync = () => staticFields.forEach(f => f.hidden = ipMode.value !== 'static');
+    ipMode.addEventListener('change', () => {
+      nic.ip_mode = ipMode.value;
+      sync();
+      onChange();
+    });
+    sync();
+    return h('div', {class: 'nic-guest'}, field('Guest addressing', ipMode), ...staticFields, field('MTU', mtu));
   }
   const addNIC = button('Add interface', {icon: 'plus', size: 'sm', onClick: () => {
     state.nics.push({mode: state.nics.some(n => n.mode === 'nat') ? 'tap' : 'nat', tap: '', mac: '', switch: false, auto_tap: false});
@@ -284,6 +316,41 @@ export default function create(ctx) {
   const sshFields = h('div', {class: 'grid-2'}, field('Guest user', text('ssh_user', {placeholder: 'root'})), field('Home directory', text('ssh_home', {placeholder: '/root'})));
   const sshToggle = flag('toggle', 'ssh_enabled', 'Inject SSH access', 'Install the daemon automation key for this user so automations can connect.', v => sshFields.hidden = !v);
   sshFields.hidden = !state.ssh_enabled;
+  const guestFields = h('div', {class: 'stack'},
+    h('div', {class: 'grid-2'},
+      field('Hostname', text('guest_hostname', {class: 'mono', placeholder: 'from the image'})),
+      field('Root device', text('guest_root', {class: 'mono', placeholder: '/dev/vda'}), 'Mounted and chrooted into by kube-vm-init (newroot).')),
+    h('div', {class: 'grid-2'},
+      field('Entrypoint', text('guest_entrypoint', {class: 'mono', placeholder: '/sbin/init'}), 'Program and arguments run inside the new root; quote arguments containing spaces.'),
+      field('Fallback entrypoints', (() => {
+        const area = h('textarea', {name: 'guest_entrypoints', rows: 3, class: 'mono', spellcheck: 'false', placeholder: '/sbin/init\n/init\n/bin/sh'});
+        area.value = state.guest_entrypoints;
+        area.addEventListener('input', () => {
+          state.guest_entrypoints = area.value;
+          onChange();
+        });
+        inputs.guest_entrypoints = area;
+        return area;
+      })(), 'One command per line, tried in order when the entrypoint cannot be executed.')),
+    h('div', {class: 'grid-2'},
+      field('Nameservers', text('guest_nameservers', {class: 'mono', placeholder: '1.1.1.1, 8.8.8.8'}), 'Up to three; written to /etc/resolv.conf.'),
+      field('Search domains', text('guest_search', {class: 'mono', placeholder: 'example.internal'}))),
+    field('Extra parameters', (() => {
+      const area = h('textarea', {name: 'guest_params', rows: 3, class: 'mono', spellcheck: 'false', placeholder: 'shirudo=true\nkey=value'});
+      area.value = state.guest_params;
+      area.addEventListener('input', () => {
+        state.guest_params = area.value;
+        onChange();
+      });
+      inputs.guest_params = area;
+      return area;
+    })(), 'One key=value per line; overlays matching kernel command-line options.'),
+    h('p', {class: 'muted small'}, 'Per-interface DHCP or static addressing is set in the Network section. Machines with a vsock device cannot be checkpointed.'));
+  const guestToggle = flag('toggle', 'guest_enabled', 'Deliver configuration over vsock', 'kube-vm-init fetches this from the host at boot (ginit.config_port) and applies it on top of the kernel command line.', v => {
+    guestFields.hidden = !v;
+    renderNICs();
+  });
+  guestFields.hidden = !state.guest_enabled;
   const plaintext = checkbox('Checkpoint input is unencrypted', {hint: 'Launch-only; requires a checkpoint path. Never saved.'});
   const autoConnect = checkbox('Open console after launch', {checked: localStorage.getItem(AUTOCONNECT_KEY) === '1', onChange: v => localStorage.setItem(AUTOCONNECT_KEY, v ? '1' : '0')});
 
@@ -305,7 +372,7 @@ export default function create(ctx) {
       flag('checkbox', 'nested_virtualization', 'Nested virtualization (opt in)', 'Expose host-supported VMX/SVM to the guest. Requires nested virtualization enabled in host KVM; checkpoints are unsupported.'))],
     ['boot', 'Boot', section('boot', 'Boot', 'Direct Linux boot or firmware.',
       h('div', {class: 'grid-2'}, field('Kernel', text('kernel', {class: 'mono'})), field('Initrd', text('initrd', {class: 'mono'}))),
-      field('Kernel command line', cmdline, 'NAT interfaces automatically add ip=dhcp dhcp=true.'),
+      field('Kernel command line', cmdline, 'NAT interfaces add ip=dhcp dhcp=true, or get DHCP from the guest configuration when one is set.'),
       serial,
       h('details', {class: 'disclosure'}, h('summary', null, 'Firmware & ISO'),
         h('div', {class: 'grid-2'}, field('Firmware', text('firmware', {class: 'mono', placeholder: 'OVMF.fd'}), 'Boots firmware instead of a kernel.'), field('ISO image', text('iso', {class: 'mono'})))))],
@@ -321,6 +388,7 @@ export default function create(ctx) {
       field('Resume from checkpoint', text('snapshot', {class: 'mono', placeholder: '/tmp/kube-vm/vm.snap'}), 'Restore a saved checkpoint instead of booting.'),
       plaintext)],
     ['network', 'Network', section('network', 'Network', 'Attach NAT or TAP interfaces. TAP interfaces can join the layer-2 switch.', nicHost, h('div', null, addNIC))],
+    ['guest', 'Guest config', section('guest', 'Guest configuration', 'Boot settings served to kube-vm-init over vsock: networking, DNS, hostname, root and entrypoint.', guestToggle, guestFields)],
     ['memory', 'Memory & idle', section('memory', 'Memory & idle policy', 'Reclaim resources from quiet machines.',
       flag('toggle', 'memory_balancing', 'Memory balancing (virtio-balloon)', 'Let the host reclaim unused guest memory.', v => memMin.disabled = !v),
       field('Minimum memory (MiB)', memMin, 'The balloon never shrinks the guest below this.'),
@@ -378,6 +446,7 @@ export default function create(ctx) {
     }
     memMin.disabled = !state.memory_balancing;
     sshFields.hidden = !state.ssh_enabled;
+    guestFields.hidden = !state.guest_enabled;
     // Launch-only inputs never carry over to another configuration.
     plaintext.input.checked = false;
     provisionRows = [];

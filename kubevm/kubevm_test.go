@@ -538,3 +538,35 @@ func TestNormalizeBaseDiskPayloadConvertsReadOnlyBaseDiskBlockToWritableCOW(t *t
 		t.Fatalf("block spec = %q, want cow spec rooted at %q", blocks[0], basePath)
 	}
 }
+
+func TestGuestConfigValidation(t *testing.T) {
+	for _, tt := range []struct {
+		payload map[string]any
+		want    string
+	}{
+		{map[string]any{"guest_config": map[string]any{"hostname": "web", "bogus": 1}}, "unknown field"},
+		{map[string]any{"guest_config": map[string]any{"hostname": "web"}, "snapshot": "/missing.snap"}, "guest_config is not supported"},
+	} {
+		s := &vmServer{ctx: context.Background(), vms: map[string]*vmController{}}
+		if uid, err := s.Start("guest", tt.payload); err == nil || !strings.Contains(err.Error(), tt.want) || uid != "" || len(s.vms) != 0 {
+			t.Fatalf("Start(%v): uid=%q err=%v", tt.payload, uid, err)
+		}
+	}
+	// Agentic sessions restart from their stored payload, so Start must not
+	// strip guest_config from the caller's map.
+	stored := map[string]any{"guest_config": map[string]any{"hostname": "web"}, "cow_base": 1}
+	s := &vmServer{ctx: context.Background(), vms: map[string]*vmController{}}
+	if _, err := s.Start("guest", stored); err == nil {
+		t.Fatal("Start accepted an invalid cow_base")
+	}
+	if _, ok := stored["guest_config"]; !ok {
+		t.Fatal("Start removed guest_config from the caller's payload")
+	}
+	server := &vmServer{configsPath: filepath.Join(t.TempDir(), "configs.json")}
+	if _, err := server.SaveConfig(map[string]any{"name": "bad", "payload": map[string]any{"guest_config": map[string]any{"root": "relative"}}}); err == nil {
+		t.Fatal("saved invalid guest_config")
+	}
+	if _, err := server.SaveConfig(map[string]any{"name": "ok", "payload": map[string]any{"guest_config": map[string]any{"hostname": "web"}}}); err != nil {
+		t.Fatal(err)
+	}
+}

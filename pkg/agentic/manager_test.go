@@ -456,6 +456,19 @@ func TestManagerRejectsSnapshotRestore(t *testing.T) {
 	}
 }
 
+func TestManagerRejectsStaticGuestNetwork(t *testing.T) {
+	h := newHarness(t)
+	_, err := h.m.Create("web:test", CreateRequest{
+		Name: "demo", Agents: []string{"copilot"},
+		Payload: map[string]any{"base_disk": "ubuntu-agentic", "guest_config": map[string]any{
+			"network": map[string]any{"interfaces": []any{map[string]any{"name": "eth0", "mode": "static", "addresses": []any{"10.0.2.15/24"}}}},
+		}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "agent VMs need DHCP") {
+		t.Fatalf("Create error = %v", err)
+	}
+}
+
 func TestManagerFallsBackToSSHTmpfs(t *testing.T) {
 	h := newHarness(t)
 	h.injectErr = errors.New("guest init has no memory-file support")

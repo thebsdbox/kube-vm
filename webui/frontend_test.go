@@ -2083,3 +2083,68 @@ store.stop();
 globalThis.setTimeout = realSetTimeout;
 `)
 }
+
+func TestGuestConfigFrontend(t *testing.T) {
+	runNodeModule(t, `
+import {doc, mockFetch, flush, requests, setValue, findButton, pageContext} from '@shim';
+import create from '@js/pages/create.js';
+import {defaultFormState, collectConfig, formStateFromConfig, splitCommand, buildStartPayload} from '@js/vmconfig.js';
+
+// Disabled by default: nothing is sent.
+assert.equal('guest_config' in collectConfig(defaultFormState()), false);
+assert.deepEqual(splitCommand('/bin/sh -c "echo hi there" \'a b\''), ['/bin/sh', '-c', 'echo hi there', 'a b']);
+assert.throws(() => splitCommand('/bin/sh "x'), /unterminated/);
+
+const state = {...defaultFormState(), uid: 'g', guest_enabled: true, guest_hostname: 'web', guest_root: '/dev/vda',
+  guest_entrypoint: '/sbin/init --x', guest_entrypoints: '/init\n\n/bin/sh -l', guest_nameservers: '1.1.1.1 8.8.8.8', guest_search: 'lan', guest_params: 'shirudo=true',
+  nics: [{mode: 'none'}, {mode: 'tap', tap: 'tap0', mac: '02:AA:00:00:00:01', ip_mode: 'static', ip_addresses: '10.0.0.5/24, fd00::5/64', ip_gateway: '10.0.0.1', ip_mtu: '1400'}, {mode: 'nat'}]};
+const config = collectConfig(structuredClone(state));
+assert.deepEqual(buildStartPayload(config).guest_config, {
+  hostname: 'web', root: '/dev/vda', entrypoint: ['/sbin/init', '--x'], entrypoints: [['/init'], ['/bin/sh', '-l']],
+  network: {interfaces: [
+    {name: 'eth0', mac: '02:aa:00:00:00:01', mode: 'static', addresses: ['10.0.0.5/24', 'fd00::5/64'], gateway: '10.0.0.1', mtu: 1400},
+    {name: 'eth1', mode: 'dhcp'}], nameservers: ['1.1.1.1', '8.8.8.8'], search: ['lan']},
+  params: {shirudo: 'true'}});
+// NAT DHCP travels in the guest configuration, not on the kernel command line.
+assert.doesNotMatch(config.cmdline, /ip=dhcp|dhcp=true/);
+assert.doesNotMatch(collectConfig({...structuredClone(state), cmdline: 'console=hvc0 ip=dhcp dhcp=true'}).cmdline, /dhcp/);
+assert.match(collectConfig({...structuredClone(state), guest_enabled: false}).cmdline, /ip=dhcp dhcp=true/);
+// Round trip through the library representation.
+const back = formStateFromConfig(config);
+assert.equal(back.guest_enabled, true);
+assert.equal(back.guest_entrypoint, '/sbin/init --x');
+assert.equal(back.guest_entrypoints, '/init\n/bin/sh -l');
+assert.equal(back.nics[0].ip_mode, 'static');
+assert.equal(back.nics[0].ip_addresses, '10.0.0.5/24, fd00::5/64');
+assert.equal(back.nics[1].ip_mode, 'dhcp');
+
+for (const [patch, re] of [
+  [{nics: [{mode: 'nat', ip_mode: 'static'}]}, /static address/],
+  [{nics: [{mode: 'nat', ip_mode: 'static', ip_addresses: '10.0.0.5'}]}, /CIDR/],
+  [{guest_entrypoint: 'init'}, /absolute/],
+  [{guest_entrypoints: 'sbin/init'}, /absolute/],
+  [{guest_nameservers: 'a b'}, /not an IP/],
+  [{guest_params: 'bad key=1'}, /key=value/],
+  [{snapshot: '/x.snap'}, /checkpoint/],
+]) assert.throws(() => collectConfig({...structuredClone(state), ...patch}), re);
+
+// The form section is opt-in and per-NIC addressing appears once enabled.
+mockFetch(req => req.path === '/api/v1/vms/start' ? {ok: true, uid: 'g'} : {ok: true, configs: [], disks: [], vms: []});
+const page = create(pageContext());
+doc.body.appendChild(page.el);
+await flush();
+const section = page.el.querySelector('#sec-guest');
+assert.ok(section, 'guest section');
+const label = section.querySelectorAll('label').find(l => l.textContent.includes('Deliver configuration over vsock'));
+assert.equal(label.querySelector('input').checked, false);
+findButton(page.el, 'Add interface').click();
+assert.equal(page.el.querySelector('[aria-label="Interface 1 guest addressing"]'), null);
+label.querySelector('input').click();
+assert.ok(page.el.querySelector('[aria-label="Interface 1 guest addressing"]'));
+setValue(section.querySelector('[name="guest_hostname"]'), 'web');
+findButton(page.el, 'Launch machine').click();
+await flush(20);
+const start = requests.find(r => r.path === '/api/v1/vms/start');
+assert.deepEqual(start.body.guest_config, {hostname: 'web', network: {interfaces: [{name: 'eth0', mode: 'dhcp'}]}});
+`)
+}

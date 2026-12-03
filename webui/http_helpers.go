@@ -13,6 +13,7 @@ import (
 
 	"kube-vm/control"
 	"kube-vm/pkg/diskimage"
+	"kube-vm/pkg/guestconfig"
 	"kube-vm/vmconfig"
 )
 
@@ -59,6 +60,9 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 			return "", nil, fmt.Errorf("ssh_access must be an object")
 		}
 		if _, err := diskimage.ParseSSHAccess(payload["ssh_access"]); err != nil {
+			return "", nil, err
+		}
+		if _, err := guestconfig.FromPayload(payload["guest_config"]); err != nil {
 			return "", nil, err
 		}
 		if _, err := control.ParseSnapshotOptions(payload); err != nil {
@@ -160,6 +164,17 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 			return "", nil, err
 		}
 		payload["ssh_access"] = access
+	}
+	if values, ok := r.Form["guest_config"]; ok {
+		if len(values) != 1 {
+			return "", nil, fmt.Errorf("guest_config must be one JSON object")
+		}
+		if _, err := guestconfig.FromPayload(values[0]); err != nil {
+			return "", nil, err
+		}
+		if strings.TrimSpace(values[0]) != "" {
+			payload["guest_config"] = values[0]
+		}
 	}
 	return uid, payload, nil
 }

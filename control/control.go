@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"kube-vm/pkg/guestconfig"
 	"kube-vm/pkg/guestlog"
 	"kube-vm/pkg/memorycrypt"
 	"kube-vm/virtio"
@@ -213,6 +214,8 @@ type VMDetails struct {
 	NICs                []VMNIC              `json:"nics,omitempty"`
 	NetworkInterfaces   []VMNetworkInterface `json:"network_interfaces,omitempty"`
 	Storage             []virtio.BlockStats  `json:"storage,omitempty"`
+	GuestConfig         *guestconfig.Config  `json:"guest_config,omitempty"`
+	GuestConfigPort     uint32               `json:"guest_config_port,omitempty"`
 }
 
 // Request is a JSON request sent over the control socket.

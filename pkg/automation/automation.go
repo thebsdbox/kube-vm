@@ -333,6 +333,7 @@ func (m *Manager) Start(id string) (Run, error) {
 	}
 	// Resolve all templates before creating any VM.
 	payloads := make([]map[string]any, len(d.Steps))
+	templateMACs := make([][]string, len(d.Steps))
 	catalog := m.backend.Templates()
 	for i, s := range d.Steps {
 		for _, item := range catalog {
@@ -345,6 +346,7 @@ func (m *Manager) Start(id string) (Run, error) {
 		if payloads[i] == nil {
 			return Run{}, fmt.Errorf("template %q not found", s.Template)
 		}
+		templateMACs[i] = payloadMACs(payloads[i])
 		for k, v := range s.Overrides {
 			payloads[i][k] = clone(v)
 		}
@@ -361,6 +363,12 @@ func (m *Manager) Start(id string) (Run, error) {
 		delete(payloads[i], "cow_overlay")
 		delete(payloads[i], "provision")
 		payloads[i]["ssh_access"] = map[string]any{"user": s.User}
+		// Overrides may hold {{vm.*}} variables that only expand per node.
+		if _, overridden := s.Overrides["guest_config"]; !overridden {
+			if err := prepareGuestConfig(clone(payloads[i]), s, 1, nil); err != nil {
+				return Run{}, fmt.Errorf("template %q: %w", s.Template, err)
+			}
+		}
 	}
 	r := Run{ID: fmt.Sprintf("run-%d", time.Now().UnixNano()), Definition: d, Status: "running", StartedAt: time.Now().UTC(), Variables: map[string]string{}, Nodes: []Node{}}
 	r.Variables["run.id"] = r.ID
@@ -372,7 +380,7 @@ func (m *Manager) Start(id string) (Run, error) {
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancel = cancel
 	slog.Info("Automation run started", "run", r.ID, "automation", r.Definition.Name, "vms", len(payloads))
-	go m.run(ctx, r, payloads)
+	go m.run(ctx, r, payloads, templateMACs)
 	return clone(r), nil
 }
 
@@ -418,8 +426,8 @@ func (m *Manager) update(r Run) error {
 	return errors.New("run not found")
 }
 
-func (m *Manager) run(ctx context.Context, r Run, payloads []map[string]any) {
-	err := m.provision(ctx, &r, payloads)
+func (m *Manager) run(ctx context.Context, r Run, payloads []map[string]any, templateMACs [][]string) {
+	err := m.provision(ctx, &r, payloads, templateMACs)
 	now := time.Now().UTC()
 	r.FinishedAt = &now
 	r.Status = "succeeded"
@@ -457,7 +465,7 @@ func (m *Manager) run(ctx context.Context, r Run, payloads []map[string]any) {
 	m.mu.Unlock()
 }
 
-func (m *Manager) provision(ctx context.Context, r *Run, payloads []map[string]any) error {
+func (m *Manager) provision(ctx context.Context, r *Run, payloads []map[string]any, templateMACs [][]string) error {
 	for i, s := range r.Definition.Steps {
 		for n := 1; n <= s.Count; n++ {
 			if err := ctx.Err(); err != nil {
@@ -472,6 +480,9 @@ func (m *Manager) provision(ctx context.Context, r *Run, payloads []map[string]a
 			freshNetwork(payload, s.Overrides, uid, values["vm.mac"])
 			if err := visitStrings(payload, func(value string) (string, error) { return expand(value, values) }); err != nil {
 				return err
+			}
+			if err := prepareGuestConfig(payload, s, n, templateMACs[i]); err != nil {
+				return fmt.Errorf("%s: %w", uid, err)
 			}
 			r.Nodes = append(r.Nodes, Node{UID: uid, Step: s.Name, Status: "starting", Outputs: []string{}})
 			node := &r.Nodes[len(r.Nodes)-1]

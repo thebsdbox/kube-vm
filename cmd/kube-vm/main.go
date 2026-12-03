@@ -14,6 +14,7 @@ import (
 	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	kubevm "kube-vm/kubevm"
+	"kube-vm/pkg/guestconfig"
 	"kube-vm/pkg/logging"
 	"kube-vm/switchclient"
 	"kube-vm/vmconfig"
@@ -33,6 +34,7 @@ func main() {
 	var blkdev flagStrings
 	var cowblk flagStrings
 	var vsockForwards flagStrings
+	var guestConfigPath string
 	vsockPort := uint(opts.VSOCKPort)
 	var configPath string
 	flag.StringVar(&configPath, "config", sharedconfig.DefaultPath, "protected shared JSON configuration")
@@ -59,6 +61,7 @@ func main() {
 	flag.Uint64Var(&opts.VSOCKCID, "vsock-cid", opts.VSOCKCID, "attach a virtio-vsock device with guest CID (0 disables, 1/2 reserved)")
 	flag.UintVar(&vsockPort, "vsock", vsockPort, "attach a virtio-vsock device and expose the guest socket proxy on this port (also inferred from ginit.vsock_port)")
 	flag.Var(&vsockForwards, "vsock-connect", "allow guest connections to host CID 2 at PORT=/absolute/host.sock (repeatable; local mode only)")
+	flag.StringVar(&guestConfigPath, "guest-config", "", "serve this JSON guest configuration to kube-vm-init over vsock (local mode only)")
 	flag.StringVar(&opts.SocketPath, "socket", opts.SocketPath, "path to the kube-vm control socket")
 	flag.StringVar(&opts.SwitchSocket, "switch-socket", "", "kube-vm-switch Unix socket (empty disables switch registration; usual path: "+switchclient.DefaultSocket+")")
 	flag.StringVar(&opts.WebHost, "web-host", opts.WebHost, "host to bind the web frontend")
@@ -92,6 +95,14 @@ func main() {
 	}
 	opts.VSOCKPort = uint32(vsockPort)
 	opts.VSOCKForwards = []string(vsockForwards)
+	if guestConfigPath != "" {
+		guestConfig, err := guestconfig.LoadFile(guestConfigPath)
+		if err != nil {
+			slog.Error("Invalid configuration", "error", err)
+			os.Exit(2)
+		}
+		opts.GuestConfig = guestConfig
+	}
 	if err := configureOptions(flag.CommandLine, configPath, &opts); err != nil {
 		slog.Error("Invalid configuration", "error", err)
 		os.Exit(2)
@@ -102,6 +113,10 @@ func main() {
 	}
 	if len(opts.VSOCKForwards) > 0 && opts.ServerMode {
 		slog.Error("Invalid configuration: --vsock-connect requires --server=false")
+		os.Exit(2)
+	}
+	if opts.GuestConfig != nil && (opts.ServerMode || opts.SnapshotPath != "") {
+		slog.Error("Invalid configuration: --guest-config requires --server=false without --snapshot")
 		os.Exit(2)
 	}
 	if err := vmconfig.ValidateIOUringOptions(opts.IOUring, opts.IOUringQueueDepth); err != nil {

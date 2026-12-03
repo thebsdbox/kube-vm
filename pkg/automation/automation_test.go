@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"kube-vm/control"
+	"kube-vm/pkg/guestconfig"
 )
 
 func testDefinition() Definition {
@@ -370,5 +371,67 @@ func TestFreshNetworkIdentities(t *testing.T) {
 	freshNetwork(explicit, original, "a123456789abc", "02:01:01:01:01:01")
 	if !reflect.DeepEqual(explicit, original) {
 		t.Fatal("explicit network overrides were replaced")
+	}
+}
+
+func TestGuestConfigPerNode(t *testing.T) {
+	template := map[string]any{"base_disk": "linux.ext4", "nics": []any{map[string]any{"nat": true, "mac": "02:00:00:00:00:01"}}, "guest_config": map[string]any{
+		"hostname": "node",
+		"network":  map[string]any{"interfaces": []any{map[string]any{"name": "eth0", "mac": "02:00:00:00:00:01", "mode": "dhcp"}}},
+	}}
+	var mu sync.Mutex
+	started := map[string]map[string]any{}
+	backend := testBackend(func(uid string, payload map[string]any) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		started[uid] = payload
+		return uid, nil
+	})
+	backend.Templates = func() []map[string]any {
+		return []map[string]any{{"id": "linux", "source": "template", "payload": template}}
+	}
+	manager, err := New(context.Background(), filepath.Join(t.TempDir(), "automation.json"), backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.execute = func(context.Context, Step, string, control.VMDetails, map[string]string, func(string) error) error {
+		return nil
+	}
+	def := Definition{Name: "Pool", Steps: []Step{{Name: "pool", Template: "linux", Count: 2, User: "root", AcceptNewHostKey: true, Commands: []Command{{Script: "true"}}}}}
+	saved, err := manager.Save(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := manager.Start(saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitRun(t, manager, run.ID); got.Status != "succeeded" {
+		t.Fatalf("run status = %s (%s)", got.Status, got.Error)
+	}
+	hostnames := map[string]bool{}
+	for uid, payload := range started {
+		cfg := payload["guest_config"].(*guestconfig.Config)
+		hostnames[cfg.Hostname] = true
+		nicMAC := payload["nics"].([]any)[0].(map[string]any)["mac"]
+		if cfg.Network.Interfaces[0].MAC != nicMAC || nicMAC == "02:00:00:00:00:01" {
+			t.Fatalf("%s: guest MAC %s does not follow NIC MAC %v", uid, cfg.Network.Interfaces[0].MAC, nicMAC)
+		}
+	}
+	if !hostnames["node-1"] || !hostnames["node-2"] {
+		t.Fatalf("hostnames = %v", hostnames)
+	}
+
+	template["guest_config"] = map[string]any{"network": map[string]any{"interfaces": []any{map[string]any{"name": "eth0", "mode": "static", "addresses": []any{"10.0.0.5/24"}}}}}
+	if _, err := manager.Start(saved.ID); err == nil || !strings.Contains(err.Error(), "static addresses") {
+		t.Fatalf("shared static addresses error = %v", err)
+	}
+	def.ID = saved.ID
+	def.Steps[0].Count = 1
+	if saved, err = manager.Save(def); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(saved.ID); err == nil || !strings.Contains(err.Error(), "set the step host") {
+		t.Fatalf("static NAT without host error = %v", err)
 	}
 }

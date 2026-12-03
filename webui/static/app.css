@@ -624,6 +624,7 @@ body.console-only { overflow: hidden; }
 .nic-index { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-2); font: 600 12px var(--font-mono); }
 .nic-fields { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; align-items: end; min-width: 0; }
 .nic-fields .check { align-self: center; padding-top: 16px; }
+.nic-guest { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; align-items: start; padding-top: 12px; border-top: 1px dashed var(--border); }
 .prov-head, .prov-row { display: grid; grid-template-columns: minmax(160px, 2fr) minmax(140px, 1.6fr) 80px 70px 70px 34px; gap: 8px; align-items: center; }
 .prov-head { padding: 0 2px; }
 

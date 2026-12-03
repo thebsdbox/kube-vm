@@ -10,6 +10,7 @@ import {vmActionButtons, stat, card, kv, balloonStatus, vmGuestIP} from './commo
 import {portPanel, portEligible} from './ports.js';
 import {initLogsView} from './initlogs.js';
 import {diskResizePanel} from './diskresize.js';
+import {guestConfigSummary} from '../vmconfig.js';
 
 const TABS = [
   ['overview', 'Overview', 'dashboard'],
@@ -143,8 +144,11 @@ function overviewView(uid) {
       vm.iso ? ['ISO', h('span', {class: 'mono'}, vm.iso)] : null,
       ['Command line', h('code', {class: 'mono wrap'}, vm.cmdline || '—')],
       ['Disks', (vm.block || []).length ? h('div', {class: 'mono small'}, (vm.block || []).map(b => h('div', null, baseDiskName(b)))) : 'none'],
-      ['vsock', vm.vsock_port ? 'CID ' + (vm.vsock_cid || '?') + ' · port ' + vm.vsock_port : 'disabled'],
+      ['vsock', vm.vsock_port ? 'CID ' + (vm.vsock_cid || '?') + ' · port ' + vm.vsock_port : vm.guest_config_port ? 'CID ' + (vm.vsock_cid || 3) + ' · host services only' : 'disabled'],
       vm.ssh_user ? ['SSH user', h('span', {class: 'mono'}, vm.ssh_user)] : null,
+      vm.guest_config ? ['Guest config', h('div', null,
+        h('div', {class: 'muted small'}, 'Served over vsock port ' + (vm.guest_config_port || '?')),
+        h('code', {class: 'mono wrap'}, guestConfigSummary(vm.guest_config) || 'defaults'))] : null,
       ['Idle policy', 'pause ' + (vm.activity_timeout || '0s') + ' · disk ' + (vm.activity_disk_timeout || '0s') + ' · wake ' + (vm.wake_on_network !== false ? 'on' : 'off')]
     ]));
   }, dispose() {

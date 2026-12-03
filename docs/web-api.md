@@ -185,6 +185,14 @@ preserve `mlock` guards. See [memory encryption](lifecycle.md#memory-encryption-
   not captured. The matching CLI option is `kubevmctl start
   --nested-virtualization`; the web launch checkbox is also opt-in.
 
+  Optional `guest_config` object (or, in form posts, a JSON string) is served
+  to kube-vm-init over vsock (`ginit.config_port`, default 1026): hostname,
+  root, entrypoint, fallback `entrypoints`, per-interface DHCP/static
+  networking, nameservers, search domains and extra `params`. It is validated strictly (unknown fields are
+  rejected), reusable in saved configurations, cannot be combined with
+  snapshots, and is reported back as `guest_config`/`guest_config_port` in VM
+  details. See [Guest configuration over vsock](running.md#guest-configuration-over-vsock).
+
   Set boolean `auto_cow: true` with `base_disk`, a local `block` image list, or
   `cow_base` without `cow_overlay` to have the daemon choose overlay paths.
   Read-only and explicitly configured CoW blocks are preserved. The option is

@@ -140,6 +140,11 @@ need the switch integration enabled. These names must also be unique across
 active runs; change prefixes before rerunning, or use automatic identities.
 For multi-NIC templates, set MAC variables on the intended NIC rather than a
 top-level MAC. Assign unique hostnames or application node names as well.
+A template's [guest configuration](running.md#guest-configuration-over-vsock)
+does this for you: multi-VM steps get `HOSTNAME-N` per node index and
+interfaces matched by MAC follow the per-node MACs. Override `guest_config` in
+the step with `{{vm.index}}` values for per-node static addresses, and set the
+step **Guest IP override** when the NAT interface leaves DHCP.
 
 The **K3s cluster example** creates the initial embedded-etcd control plane,
 joins two additional servers, then three agents. It assumes Linux with curl,

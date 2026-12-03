@@ -294,6 +294,7 @@ func newAgentCreateCmd() *cobra.Command {
 		sshUser, repository, workdir    string
 		hostKey, baseDiskName, template string
 		payloadFile                     string
+		guestConfigPath                 string
 		mem, cpu                        int
 		protectMemory, allowPrivate     bool
 		noAgentDomains, wait            bool
@@ -347,6 +348,9 @@ func newAgentCreateCmd() *cobra.Command {
 			}
 			if cmd.Flags().Changed("cpu") || payload["cpu"] == nil {
 				payload["cpu"] = cpu
+			}
+			if err := setGuestConfigPayload(payload, guestConfigPath); err != nil {
+				return err
 			}
 			domains, err := resolveDomains(catalog, agents, allow, presets, !noAgentDomains)
 			if err != nil {
@@ -408,6 +412,7 @@ func newAgentCreateCmd() *cobra.Command {
 	f.StringVar(&baseDiskName, "base-disk", "", "library base disk image to boot")
 	f.StringVar(&template, "template", "", "start from a saved configuration template (ID or name)")
 	f.StringVar(&payloadFile, "payload-file", "", "JSON VM start payload to extend")
+	f.StringVar(&guestConfigPath, "guest-config", "", guestConfigFlagUsage+"; agent VMs keep DHCP on their NAT interface")
 	f.IntVar(&mem, "mem", 4096, "memory in MiB")
 	f.IntVar(&cpu, "cpu", 2, "vCPUs")
 	f.BoolVar(&wait, "wait", false, "stream the provisioning log and wait until the session is ready")

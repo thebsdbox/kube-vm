@@ -30,6 +30,7 @@ import (
 	"kube-vm/pkg/agentic/egress"
 	"kube-vm/pkg/automation"
 	"kube-vm/pkg/diskimage"
+	"kube-vm/pkg/guestconfig"
 	"kube-vm/pkg/guestlog"
 	"kube-vm/pkg/memorycrypt"
 	"kube-vm/switchclient"
@@ -64,6 +65,7 @@ type Options struct {
 	VSOCKCID             uint64
 	VSOCKPort            uint32
 	VSOCKForwards        []string
+	GuestConfig          *guestconfig.Config
 	SocketPath           string
 	WebHost              string
 	WebPort              int
@@ -137,6 +139,9 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	if _, err := vmconfig.ParseVSockForwards(opts.VSOCKForwards); err != nil {
 		return err
+	}
+	if opts.GuestConfig != nil && (opts.ServerMode || opts.SnapshotPath != "") {
+		return errors.New("guest configuration requires local mode without a snapshot")
 	}
 	if err := vmconfig.ValidateIOUringOptions(opts.IOUring, opts.IOUringQueueDepth); err != nil {
 		return err
@@ -370,6 +375,7 @@ func runLocalVM(ctx context.Context, opts Options) error {
 		VSOCKPort:            opts.VSOCKPort,
 		VSOCKForwards:        opts.VSOCKForwards,
 		VSOCKSocket:          vmconfig.VSockSocketPath(opts.SocketPath, "standalone"),
+		GuestConfig:          opts.GuestConfig,
 		ConsoleIn:            os.Stdin,
 		ConsoleOut:           os.Stdout,
 	})
@@ -685,7 +691,16 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	guestConfig, err := guestconfig.FromPayload(payload["guest_config"])
+	if err != nil {
+		return "", fmt.Errorf("vm: %w", err)
+	}
+	if guestConfig != nil && asString(payload, "snapshot", "") != "" {
+		return "", errors.New("vm: guest_config is not supported with snapshot restores")
+	}
 	payload = withoutProvision(payload)
+	// Delete from the copy: callers such as agentic sessions reuse payloads.
+	delete(payload, "guest_config")
 	delete(payload, "egress")
 	if err := normalizeCOWPayload(payload); err != nil {
 		return "", err
@@ -826,6 +841,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		activityDiskTimeout:   activityOptions.DiskTimeout,
 		activityWakeOnNetwork: activityOptions.WakeOnNetwork,
 		initLogs:              guestlog.NewBuffer(guestlog.DefaultLimit),
+		guestConfig:           guestConfig,
 	}
 	consoleSession.SetOnClose(func() {
 		log.Info("Console session closed; stopping VM")
@@ -868,6 +884,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		VSOCKPort:            uint32(asInt(payload, "vsock", 0)),
 		VSOCKSocket:          vmconfig.VSockSocketPath(s.socketPath, uid),
 		InitLogService:       vmc.initLogs.Serve,
+		GuestConfig:          guestConfig,
 		ConsoleIn:            consoleSession,
 		ConsoleOut:           consoleSession,
 		OnBlockDevice: func(device *virtio.BlockDevice) {
@@ -939,9 +956,15 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 			vmc.storage = append(vmc.storage, block.Metrics)
 		}
 		if vsock, ok := device.(*virtio.VSockDevice); ok {
-			// The daemon attaches only the kube-vm-init log service in-process.
+			// In-process services are the kube-vm-init log channel and,
+			// optionally, the guest configuration.
+			if guestConfig != nil {
+				vmc.guestConfigPort = vmconfig.CmdlinePort(cfg.SnapshotConfig.Cmdline, guestconfig.CmdlineKey)
+			}
 			for port := range vsock.HostServices {
-				vmc.initLogs.SetPort(port)
+				if port != vmc.guestConfigPort {
+					vmc.initLogs.SetPort(port)
+				}
 			}
 		}
 	}
@@ -1306,6 +1329,8 @@ type vmController struct {
 	lastCPUSec            float64
 	consoleSession        *control.ConsoleSession
 	initLogs              *guestlog.Buffer
+	guestConfig           *guestconfig.Config
+	guestConfigPort       uint32
 	vm                    *vmm.VM
 	egress                *egress.Filter
 	shuttingDown          bool
@@ -1348,6 +1373,8 @@ type vmStats struct {
 	HostCPUSec          float64                      `json:"host_cpu_sec,omitempty"`
 	HostCPUPct          float64                      `json:"host_cpu_pct,omitempty"`
 	LastError           string                       `json:"last_error,omitempty"`
+	GuestConfig         *guestconfig.Config          `json:"guest_config,omitempty"`
+	GuestConfigPort     uint32                       `json:"guest_config_port,omitempty"`
 }
 
 type nicStats struct {
@@ -1409,6 +1436,8 @@ func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 		HostCPUSec:          snap.HostCPUSec,
 		HostCPUPct:          snap.HostCPUPct,
 		LastError:           snap.LastError,
+		GuestConfig:         snap.GuestConfig.Clone(),
+		GuestConfigPort:     snap.GuestConfigPort,
 		NetworkInterfaces:   append([]control.VMNetworkInterface(nil), snap.NetworkInterfaces...),
 		Storage:             append([]virtio.BlockStats(nil), snap.Storage...),
 	}
@@ -1630,6 +1659,8 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 		SSHPrivateKey:       c.sshPrivateKey,
 		SSHPublicKey:        c.sshPublicKey,
 		SSHUser:             c.sshUser,
+		GuestConfig:         c.guestConfig.Clone(),
+		GuestConfigPort:     c.guestConfigPort,
 		HostMemBytes:        uint64(c.memMiB) << 20,
 		HostCPUSec:          c.hostCPUSec,
 		HostCPUPct:          c.hostCPUPercent,
@@ -1941,6 +1972,9 @@ func (s *vmServer) saveConfigLocked(item map[string]any) (map[string]any, error)
 		if _, err := diskimage.ParseSSHAccess(value); err != nil {
 			return nil, err
 		}
+	}
+	if _, err := guestconfig.FromPayload(payload["guest_config"]); err != nil {
+		return nil, err
 	}
 	if _, err := vmconfig.AutoCOWEnabled(payload); err != nil {
 		return nil, err

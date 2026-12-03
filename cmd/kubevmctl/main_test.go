@@ -24,6 +24,7 @@ import (
 
 	"kube-vm/control"
 	"kube-vm/kubevm"
+	"kube-vm/pkg/guestconfig"
 	"kube-vm/vmconfig"
 )
 
@@ -298,6 +299,51 @@ func TestTemplateStartMultipleInstancesUsesUIDSequence(t *testing.T) {
 		if req["kernel"] != "test-kernel" {
 			t.Fatalf("started[%d].kernel = %v, want %q", i, req["kernel"], "test-kernel")
 		}
+	}
+}
+
+func TestTemplateGuestConfigPerInstance(t *testing.T) {
+	socket := startCatalogDaemon(t)
+	if _, err := saveTemplate(socket, "web", map[string]any{"kernel": "test-kernel", "guest_config": map[string]any{"hostname": "web", "entrypoints": []any{[]any{"/sbin/init"}, []any{"/init"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	oldDial, oldSocket, oldUID, oldDetach := controlDial, socketPath, uid, detach
+	t.Cleanup(func() { controlDial, socketPath, uid, detach = oldDial, oldSocket, oldUID, oldDetach })
+	var started []map[string]any
+	controlDial = func(path, action string, payload map[string]any) (control.Response, error) {
+		if action == "start" {
+			started = append(started, payload)
+			return control.Response{OK: true, UID: fmt.Sprint(payload["uid"])}, nil
+		}
+		return control.Dial(path, action, payload)
+	}
+	socketPath = socket
+	cmd := newTemplateStartCmd()
+	cmd.SetArgs([]string{"web", "--count", "2", "--detach"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	for i, req := range started {
+		cfg, err := guestconfig.FromPayload(req["guest_config"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("web-%d", i); cfg.Hostname != want || len(cfg.Entrypoints) != 2 {
+			t.Fatalf("started[%d] guest_config = %+v, want hostname %s with fallbacks", i, cfg, want)
+		}
+	}
+
+	static := filepath.Join(t.TempDir(), "static.json")
+	if err := os.WriteFile(static, []byte(`{"network":{"interfaces":[{"name":"eth0","mode":"static","addresses":["10.0.0.5/24"]}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd = newTemplateStartCmd()
+	cmd.SetArgs([]string{"web", "--count", "2", "--detach", "--guest-config", static})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "static addresses") {
+		t.Fatalf("shared static guest_config error = %v", err)
+	}
+	if err := setGuestConfigPayload(map[string]any{"snapshot": "/x.snap"}, static); err == nil {
+		t.Fatal("--guest-config accepted with a snapshot")
 	}
 }
 
