@@ -372,7 +372,7 @@ export default function create(ctx) {
       flag('checkbox', 'nested_virtualization', 'Nested virtualization (opt in)', 'Expose host-supported VMX/SVM to the guest. Requires nested virtualization enabled in host KVM; checkpoints are unsupported.'))],
     ['boot', 'Boot', section('boot', 'Boot', 'Direct Linux boot or firmware.',
       h('div', {class: 'grid-2'}, field('Kernel', text('kernel', {class: 'mono'})), field('Initrd', text('initrd', {class: 'mono'}))),
-      field('Kernel command line', cmdline, 'NAT interfaces automatically add ip=dhcp dhcp=true.'),
+      field('Kernel command line', cmdline, 'NAT interfaces add ip=dhcp dhcp=true, or get DHCP from the guest configuration when one is set.'),
       serial,
       h('details', {class: 'disclosure'}, h('summary', null, 'Firmware & ISO'),
         h('div', {class: 'grid-2'}, field('Firmware', text('firmware', {class: 'mono', placeholder: 'OVMF.fd'}), 'Boots firmware instead of a kernel.'), field('ISO image', text('iso', {class: 'mono'})))))],

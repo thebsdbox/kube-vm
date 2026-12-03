@@ -411,6 +411,10 @@ export function ensureDHCPInCmdline(cmdline, natEnabled) {
   return out.trim();
 }
 
+export function stripDHCPFromCmdline(cmdline) {
+  return str(cmdline).split(/\s+/).filter(part => part && part !== 'ip=dhcp' && part !== 'dhcp=true').join(' ');
+}
+
 export function hasFreshDisk(config) {
   return !!(config.base_disk || (config.cow_base && (config.cow_overlay || config.auto_cow)) || (config.auto_cow && blockValueToList(config.block).length));
 }
@@ -473,7 +477,10 @@ export function collectConfig(state, {switchEnabled = false} = {}) {
     config.ssh_access = {...(user ? {user} : {}), ...(home ? {home} : {})};
   }
   if (config.guest_config && config.snapshot) throw new Error('Guest configuration cannot be combined with a checkpoint restore.');
-  if (config.nics.some(nic => nic.nat)) config.cmdline = ensureDHCPInCmdline(config.cmdline, true);
+  if (config.nics.some(nic => nic.nat)) {
+    // With a guest configuration, kube-vm serves NAT DHCP over vsock instead.
+    config.cmdline = config.guest_config ? stripDHCPFromCmdline(config.cmdline) : ensureDHCPInCmdline(config.cmdline, true);
+  }
   return config;
 }
 

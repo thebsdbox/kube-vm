@@ -408,6 +408,11 @@ root and chroots into the entrypoint. If the document cannot be fetched
 - `mode` is `dhcp`, `static` (requires `addresses` in CIDR form; `gateway`
   optional) or `none` (link up only). Interfaces are matched by `mac` when set,
   otherwise by `name`.
+- NAT interfaces get their DHCP from this document instead of the command
+  line: kube-vm adds a `dhcp` entry (by MAC, else `eth<index>`) for every NAT
+  NIC the document does not already configure, and omits (or strips)
+  `ip=dhcp dhcp=true`. Guests therefore need a kube-vm-init that reads the
+  vsock configuration to get NAT networking.
 - At most 3 `nameservers` and 6 `search` domains; they are written to the
   guest's `/etc/resolv.conf`.
 - `entrypoint` is an argument vector; the program must be an absolute path.

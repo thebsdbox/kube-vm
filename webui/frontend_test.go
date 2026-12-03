@@ -2105,6 +2105,10 @@ assert.deepEqual(buildStartPayload(config).guest_config, {
     {name: 'eth0', mac: '02:aa:00:00:00:01', mode: 'static', addresses: ['10.0.0.5/24', 'fd00::5/64'], gateway: '10.0.0.1', mtu: 1400},
     {name: 'eth1', mode: 'dhcp'}], nameservers: ['1.1.1.1', '8.8.8.8'], search: ['lan']},
   params: {shirudo: 'true'}});
+// NAT DHCP travels in the guest configuration, not on the kernel command line.
+assert.doesNotMatch(config.cmdline, /ip=dhcp|dhcp=true/);
+assert.doesNotMatch(collectConfig({...structuredClone(state), cmdline: 'console=hvc0 ip=dhcp dhcp=true'}).cmdline, /dhcp/);
+assert.match(collectConfig({...structuredClone(state), guest_enabled: false}).cmdline, /ip=dhcp dhcp=true/);
 // Round trip through the library representation.
 const back = formStateFromConfig(config);
 assert.equal(back.guest_enabled, true);

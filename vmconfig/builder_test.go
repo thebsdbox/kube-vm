@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -377,6 +378,40 @@ func TestBuildServesGuestConfig(t *testing.T) {
 		if _, _, err := Build(tt.opts); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Fatalf("Build(%q) error = %v, want %q", tt.opts.Cmdline, err, tt.want)
 		}
+	}
+}
+
+func TestGuestConfigCarriesNATDHCP(t *testing.T) {
+	if got := stripNATCmdline("console=hvc0 ip=dhcp root=/dev/vda dhcp=true ip=10.0.0.2"); got != "console=hvc0 root=/dev/vda ip=10.0.0.2" {
+		t.Fatalf("stripNATCmdline = %q", got)
+	}
+	nics := []virtio.NetworkConfig{
+		{NAT: true},
+		{Switch: true},
+		{NAT: true, MAC: "02:00:00:00:00:02"},
+		{NAT: true},
+	}
+	user := &guestconfig.Config{Hostname: "web", Network: &guestconfig.Network{Interfaces: []guestconfig.Interface{
+		{Name: "eth3", Mode: guestconfig.ModeStatic, Addresses: []string{"10.0.0.5/24"}},
+	}}}
+	served, err := withNATDHCP(user, nics)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []guestconfig.Interface{
+		{Name: "eth3", Mode: guestconfig.ModeStatic, Addresses: []string{"10.0.0.5/24"}},
+		{Name: "eth0", Mode: guestconfig.ModeDHCP},
+		{MAC: "02:00:00:00:00:02", Mode: guestconfig.ModeDHCP},
+	}
+	if !reflect.DeepEqual(served.Network.Interfaces, want) {
+		t.Fatalf("served interfaces = %+v", served.Network.Interfaces)
+	}
+	if len(user.Network.Interfaces) != 1 {
+		t.Fatalf("caller config mutated: %+v", user.Network.Interfaces)
+	}
+	served, err = withNATDHCP(&guestconfig.Config{Hostname: "web"}, nics[:1])
+	if err != nil || served.Network == nil || len(served.Network.Interfaces) != 1 || served.Network.Interfaces[0].Name != "eth0" {
+		t.Fatalf("no network: %+v %v", served.Network, err)
 	}
 }
 
