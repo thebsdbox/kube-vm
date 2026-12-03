@@ -21,9 +21,6 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
-	builderclient "github.com/thebsdbox/kube-vm-builder/pkg/client"
-	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
-	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 	"kube-vm/control"
 	"kube-vm/pkg/diskimage"
 	"kube-vm/pkg/identity"
@@ -31,6 +28,10 @@ import (
 	"kube-vm/virtio"
 	"kube-vm/vmconfig"
 	"kube-vm/vmm"
+
+	builderclient "github.com/thebsdbox/kube-vm-builder/pkg/client"
+	sharedconfig "github.com/thebsdbox/kube-vm-builder/pkg/config"
+	"github.com/thebsdbox/kube-vm-builder/pkg/protocol"
 )
 
 const consoleDetachByte = 0x1d // Ctrl+]
@@ -480,12 +481,7 @@ func newTemplateListCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), "no saved templates")
 				return nil
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "NAME\tTYPE\tID\tSUMMARY")
-			for _, item := range templates {
-				name := strings.TrimSpace(fmt.Sprint(item["name"]))
-				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", name, item["source"], fmt.Sprint(item["id"]), templateSummary(item["payload"]))
-			}
-			return nil
+			return printTemplateTable(cmd.OutOrStdout(), templates, terminalStateColors(cmd.OutOrStdout()))
 		},
 	}
 	return cmd

@@ -227,6 +227,9 @@ func TestTemplateCatalogMatchesWebUIAndPromotesSavedConfig(t *testing.T) {
 	if !strings.Contains(output.String(), "TYPE") {
 		t.Errorf("CLI must display source types: %s", output.String())
 	}
+	if strings.ContainsAny(output.String(), "\t\x1b") {
+		t.Errorf("redirected CLI table must use aligned spaces without ANSI colours: %q", output.String())
+	}
 	if _, err := catalogRequest(socket, "config-delete", map[string]any{"id": "global-default"}); err == nil {
 		t.Fatal("deleted global default")
 	}
