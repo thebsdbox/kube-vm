@@ -54,6 +54,7 @@ type Service struct {
 	GlobalConfigs       func() []map[string]any
 	BaseDisks           func() []string
 	BaseDisksWithError  func() ([]string, error)
+	BootArtifacts       func() (vmconfig.BootArtifacts, error)
 	SaveConfig          func(item map[string]any) (map[string]any, error)
 	PromoteConfig       func(id string) (map[string]any, error)
 	DeleteConfig        func(id string) error
@@ -386,6 +387,27 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "uid": result.UID, "disk_resize": result})
+	}))
+
+	mux.HandleFunc("/api/v1/boot/artifacts", api(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+			return
+		}
+		if svc.BootArtifacts == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "boot artifact discovery unavailable"})
+			return
+		}
+		artifacts, err := svc.BootArtifacts()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": fmt.Sprintf("list boot artifacts: %v", err)})
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			OK bool `json:"ok"`
+			vmconfig.BootArtifacts
+		}{true, artifacts})
 	}))
 
 	mux.HandleFunc("/api/v1/disks/base", api(func(w http.ResponseWriter, r *http.Request) {

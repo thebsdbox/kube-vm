@@ -65,29 +65,39 @@ const (
 
 var le = binary.LittleEndian
 
-func (l *Loader) LoadMemory(info vmm.VMInfo, mem []byte) error {
+func (l *Loader) kernelImage() (SetupHeader, []byte, error) {
 	var in BootParams
-
-	// parse the bzImage's zeropage
 	if len(l.Kernel) < ZeropageSize {
-		return fmt.Errorf("kernel image is too small (%d bytes); not a Linux bzImage", len(l.Kernel))
+		return SetupHeader{}, nil, fmt.Errorf("kernel image is too small (%d bytes); not a Linux bzImage", len(l.Kernel))
 	}
 	if err := in.UnmarshalBinary(l.Kernel[:ZeropageSize]); err != nil {
-		return fmt.Errorf("parse kernel header: %w", err)
+		return SetupHeader{}, nil, fmt.Errorf("parse kernel header: %w", err)
 	}
 
 	if in.Hdr.Header != SetupHeaderMagic {
-		return fmt.Errorf("kernel is not a Linux bzImage (missing HdrS header magic, %d bytes); check the kernel path", len(l.Kernel))
+		return SetupHeader{}, nil, fmt.Errorf("kernel is not a Linux bzImage (missing HdrS header magic, %d bytes); check the kernel path", len(l.Kernel))
 	}
 
 	if in.Hdr.Xloadflags&0b1 == 0 {
-		return errors.New("bzImage kernel doesn't have a 64-bit entrypoint at 0x200")
+		return SetupHeader{}, nil, errors.New("bzImage kernel doesn't have a 64-bit entrypoint at 0x200")
 	}
+	koff := (1 + int(in.Hdr.SetupSects)) * 512
+	klen := int(in.Hdr.Syssize) * 16
+	if klen == 0 || koff > len(l.Kernel) || klen > len(l.Kernel)-koff {
+		return SetupHeader{}, nil, errors.New("invalid bzImage protected-mode kernel size")
+	}
+	return in.Hdr, l.Kernel[koff : koff+klen], nil
+}
 
-	// build a clean zeropage
-	params := BootParams{
-		Hdr: in.Hdr,
+func (l *Loader) LoadMemory(info vmm.VMInfo, mem []byte) error {
+	header, kernel, err := l.kernelImage()
+	if err != nil {
+		return err
 	}
+	if len(mem) < kernelAddr+len(kernel) {
+		return errors.New("can't load kernel: guest memory is too small")
+	}
+	params := BootParams{Hdr: header}
 
 	// set obligatory fields
 	params.Hdr.VidMode = 0xffff
@@ -118,6 +128,9 @@ func (l *Loader) LoadMemory(info vmm.VMInfo, mem []byte) error {
 	// append the configured cmdline
 	kargs = append(kargs, strings.Fields(l.Cmdline)...)
 	cmdline := strings.Join(kargs, " ")
+	if len(cmdline) >= mpFloatAddr-cmdlineAddr {
+		return errors.New("kernel command line is too large")
+	}
 
 	// load the cmdline ASCIIZ
 	copy(mem[cmdlineAddr:], append([]byte(cmdline), 0))
@@ -127,17 +140,20 @@ func (l *Loader) LoadMemory(info vmm.VMInfo, mem []byte) error {
 
 	if l.Initrd != nil {
 		// place initrd as high as possible
-		initrdAddrMax := int(in.Hdr.InitrdAddrMax)
+		initrdAddrMax := int(header.InitrdAddrMax)
 
 		// ...but no higher
-		if initrdAddrMax > cap(mem) {
-			initrdAddrMax = cap(mem)
+		if initrdAddrMax > len(mem) {
+			initrdAddrMax = len(mem)
 		}
 
 		initrdAddr := initrdAddrMax - len(l.Initrd)
 
 		// initrd must be page-aligned
 		initrdAddr -= initrdAddr % 0x1000
+		if initrdAddr < kernelAddr+len(kernel) {
+			return errors.New("can't load initrd: not enough guest memory above the kernel")
+		}
 
 		// load the initrd
 		copy(mem[initrdAddr:], l.Initrd)
@@ -182,18 +198,8 @@ func (l *Loader) LoadMemory(info vmm.VMInfo, mem []byte) error {
 	// load the zeropage
 	copy(mem[zeropageAddr:], zeropage)
 
-	// offset of the protected-mode kernel in the bzImage
-	koff := (1 + int(in.Hdr.SetupSects)) * 512
-
-	// length of the protected-mode kernel
-	klen := int(in.Hdr.Syssize) * 16
-
-	if memsz, minsz := cap(mem), kernelAddr+klen; memsz < minsz {
-		return errors.New("can't load kernel: guest memory is too small")
-	}
-
 	// load the protected-mode kernel
-	copy(mem[kernelAddr:], l.Kernel[koff:koff+klen])
+	copy(mem[kernelAddr:], kernel)
 
 	return nil
 }

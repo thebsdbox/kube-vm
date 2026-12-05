@@ -77,6 +77,7 @@ type Options struct {
 	SwitchSocket         string
 	TLSCert              string
 	TLSKey               string
+	DataDir              string
 	VMDir                string
 	ImageDir             string
 	LegacyImageDir       string
@@ -182,6 +183,10 @@ func Run(ctx context.Context, opts Options) error {
 		return runLocalVM(ctx, opts)
 	}
 
+	bootCatalog, err := vmconfig.OpenBootCatalog(opts.DataDir)
+	if err != nil {
+		return fmt.Errorf("initialize boot directories: %w", err)
+	}
 	server := &vmServer{
 		ctx:          ctx,
 		socketPath:   opts.SocketPath,
@@ -274,6 +279,7 @@ func Run(ctx context.Context, opts Options) error {
 				DefaultStartPayload: server.defaultStartPayload,
 				GlobalConfigs:       server.defaultConfigs,
 				BaseDisksWithError:  server.listBaseDisks,
+				BootArtifacts:       bootCatalog.List,
 				SaveConfig:          server.saveConfig,
 				PromoteConfig:       server.PromoteConfig,
 				DeleteConfig:        server.deleteConfig,
@@ -622,6 +628,17 @@ func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
 }
 
 func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
+	uki, ok := payload["uki"].(string)
+	if _, present := payload["uki"]; present && !ok {
+		return "", errors.New("vm: uki must be a path string")
+	}
+	boot := vmconfig.Options{
+		UKIPath: uki, KernelPath: asString(payload, "kernel", ""), InitrdPath: asString(payload, "initrd", ""),
+		FirmwarePath: asString(payload, "firmware", ""), SnapshotPath: asString(payload, "snapshot", ""),
+	}
+	if err := boot.ValidateUKIBoot(); err != nil {
+		return "", err
+	}
 	snapshotOptions, err := control.ParseSnapshotOptions(payload)
 	if err != nil {
 		return "", err
@@ -824,11 +841,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		startedAt:             time.Now(),
 		memMiB:                asInt(payload, "mem", 1024),
 		numCPU:                asInt(payload, "cpu", 1),
-		firmware:              asString(payload, "firmware", ""),
-		kernel:                asString(payload, "kernel", "bzImage"),
-		initrd:                asString(payload, "initrd", ""),
 		iso:                   asString(payload, "iso", ""),
-		cmdline:               asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
 		serialConsole:         asBool(payload, "serial_console", false),
 		tap:                   asString(payload, "tap", ""),
 		nat:                   asBool(payload, "nat", false),
@@ -858,16 +871,17 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	var blockDevices []*virtio.BlockDevice
 	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
 		UID:                  uid,
-		SnapshotPath:         asString(payload, "snapshot", ""),
+		SnapshotPath:         boot.SnapshotPath,
 		NoEncryption:         snapshotOptions.NoEncryption,
-		FirmwarePath:         asString(payload, "firmware", ""),
-		KernelPath:           asString(payload, "kernel", "bzImage"),
-		InitrdPath:           asString(payload, "initrd", ""),
+		FirmwarePath:         boot.FirmwarePath,
+		KernelPath:           boot.KernelPath,
+		InitrdPath:           boot.InitrdPath,
+		UKIPath:              boot.UKIPath,
 		BlockSpecs:           asStringSlice(payload, "block"),
 		ISOPath:              asString(payload, "iso", ""),
 		IOUring:              ioUring,
 		IOUringQueueDepth:    ioUringDepth,
-		Cmdline:              asString(payload, "cmdline", "console=hvc0 root=/dev/vda reboot=t"),
+		Cmdline:              asString(payload, "cmdline", ""),
 		SerialConsole:        asBool(payload, "serial_console", false),
 		MemMiB:               asInt(payload, "mem", 1024),
 		MemoryBalancing:      memoryBalancing,
@@ -908,6 +922,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	// Snapshot hardware and disk copies replace CLI/form defaults.
 	vmc.memMiB, vmc.numCPU = cfg.MemSize>>20, cfg.NumCPU
 	vmc.firmware, vmc.kernel, vmc.initrd = cfg.SnapshotConfig.FirmwarePath, cfg.SnapshotConfig.KernelPath, cfg.SnapshotConfig.InitrdPath
+	vmc.uki = cfg.SnapshotConfig.UKIPath
 	vmc.iso, vmc.cmdline, vmc.serialConsole = cfg.SnapshotConfig.ISOPath, cfg.SnapshotConfig.Cmdline, cfg.SnapshotConfig.SerialConsole
 	vmc.tap, vmc.nat, vmc.vhost = cfg.SnapshotConfig.TapName, cfg.SnapshotConfig.NATMode, cfg.SnapshotConfig.VhostNet
 	configuredNICs := cfg.SnapshotConfig.NetworkInterfaces
@@ -1302,6 +1317,7 @@ type vmController struct {
 	numCPU                int
 	firmware              string
 	kernel                string
+	uki                   string
 	initrd                string
 	iso                   string
 	cmdline               string
@@ -1351,6 +1367,7 @@ type vmStats struct {
 	NumCPU              int                          `json:"num_cpu,omitempty"`
 	Firmware            string                       `json:"firmware,omitempty"`
 	Kernel              string                       `json:"kernel,omitempty"`
+	UKI                 string                       `json:"uki,omitempty"`
 	Initrd              string                       `json:"initrd,omitempty"`
 	ISO                 string                       `json:"iso,omitempty"`
 	Cmdline             string                       `json:"cmdline,omitempty"`
@@ -1418,6 +1435,7 @@ func vmDetailsFromSnapshot(snap vmStats) control.VMDetails {
 		NumCPU:              snap.NumCPU,
 		Firmware:            snap.Firmware,
 		Kernel:              snap.Kernel,
+		UKI:                 snap.UKI,
 		Initrd:              snap.Initrd,
 		ISO:                 snap.ISO,
 		Cmdline:             snap.Cmdline,
@@ -1645,6 +1663,7 @@ func (c *vmController) snapshot(now time.Time) vmStats {
 		NumCPU:              c.numCPU,
 		Firmware:            c.firmware,
 		Kernel:              c.kernel,
+		UKI:                 c.uki,
 		Initrd:              c.initrd,
 		ISO:                 c.iso,
 		Cmdline:             c.cmdline,

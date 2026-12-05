@@ -96,9 +96,23 @@ both services; this avoids rotating tokens. Self-signed certificate trust and
 hostname/IP validation for LAN access are separate issues: the generated
 certificate must still be trusted and only covers the localhost SANs listed above.
 
-The generated layout uses `/var/lib/kube-vm/{vms,snapshots,base-disks,builder}`,
-`/run/kube-vm/control.sock`, and `/run/kube-vm-builder/builder.sock`. Optionally
-register TAP ports through a separate kube-vm-switch daemon by setting
+The generated layout uses `/var/lib/kube-vm/{vms,snapshots,base-disks,builder,kernels,ramdisks,unified-kernels}`,
+`/run/kube-vm/control.sock`, and `/run/kube-vm-builder/builder.sock`.
+
+Place a Linux bzImage in `kernels/`, an optional initrd in `ramdisks/`, or an
+x86-64 Unified Kernel Image (UKI) in `unified-kernels/`. These directories
+follow `layout.data_dir` and are also created on daemon startup, so upgrades
+do not require a configuration reset. **New Machine → Boot** shows dropdowns
+for populated directories. Pick a filename or choose **Custom path** to use an
+unlisted file; empty directories leave the path field available. Kernel and
+initrd URLs still work. Discovery never replaces a default or a saved choice.
+
+Select **Unified kernel image (UKI)** instead of a separate kernel and initrd
+to boot its embedded Linux payload. Leave the command line blank to use the
+image's `.cmdline`, or enter a replacement. **UKI direct boot does not run the
+EFI stub or verify Secure Boot signatures.** Use only trusted images.
+
+Optionally register TAP ports through a separate kube-vm-switch daemon by setting
 `"switch_socket": "/run/kube-vm-switch/control.sock"` under `kube_vm` or using
 `--switch-socket`. The empty default disables switch registration. VM disks
 and `saved-configs.json` use `kube_vm.vm_dir` (saved configs remain beside the

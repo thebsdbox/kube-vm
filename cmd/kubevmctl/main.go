@@ -210,6 +210,9 @@ func printSnapshotSummary(w io.Writer, path string, fileSize int64, snap *vmm.VM
 	fmt.Fprintf(w, "memory_bytes=%d\n", len(snap.Mem))
 	fmt.Fprintf(w, "cpus=%d\n", len(snap.CPU))
 	fmt.Fprintf(w, "kernel=%s\n", cfg.KernelPath)
+	if cfg.UKIPath != "" {
+		fmt.Fprintf(w, "uki=%s\n", cfg.UKIPath)
+	}
 	fmt.Fprintf(w, "initrd=%s\n", cfg.InitrdPath)
 	fmt.Fprintf(w, "firmware=%s\n", cfg.FirmwarePath)
 	fmt.Fprintf(w, "iso=%s\n", cfg.ISOPath)

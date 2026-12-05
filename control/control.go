@@ -192,6 +192,7 @@ type VMDetails struct {
 	NumCPU              int                  `json:"num_cpu,omitempty"`
 	Firmware            string               `json:"firmware,omitempty"`
 	Kernel              string               `json:"kernel,omitempty"`
+	UKI                 string               `json:"uki,omitempty"`
 	Initrd              string               `json:"initrd,omitempty"`
 	ISO                 string               `json:"iso,omitempty"`
 	Cmdline             string               `json:"cmdline,omitempty"`

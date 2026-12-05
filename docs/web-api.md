@@ -176,7 +176,22 @@ preserve `mlock` guards. See [memory encryption](lifecycle.md#memory-encryption-
   lowercase `true` or `false`. Protected/secret-injected VMs reject plaintext
   writes and restores even when explicitly requested. Existing live
   VSock/vhost-net checkpoint restrictions and memory-lock guards remain.
+- `GET /api/v1/boot/artifacts` lists local boot files using the same API
+  authentication as VM discovery. For example:
+  `{"ok":true,"kernels":["/var/lib/kube-vm/kernels/bzImage"],"ramdisks":[],"unified_kernels":[]}`.
+  Lists contain sorted absolute paths to immediate regular files, excluding
+  symlinks and `.sig`/`.manifest` sidecars. Responses are not cached. Directory
+  read failures return an error rather than an empty list.
 - `POST /api/v1/vms/start`
+
+  Specify `kernel` and optional `initrd` as before, or send e.g.
+  `{"uki":"/var/lib/kube-vm/unified-kernels/linux.efi"}`. Paths need not
+  be in the discovery directories. `uki` cannot be combined with `kernel`,
+  `initrd`, `firmware`, or `snapshot`. Direct boot loads the 64-bit bzImage
+  from `.linux`, with optional `.ucode` and `.initrd`. An explicit `cmdline`
+  replaces the embedded `.cmdline`; absent both, normal VM defaults apply.
+  This does not execute EFI code or check Secure Boot signatures. UKI profiles
+  are not supported.
 
   Optional strict boolean `"nested_virtualization":true` exposes the host
   KVM-supported VMX (Intel) or SVM (AMD) feature to the guest; it defaults to

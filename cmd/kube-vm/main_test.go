@@ -105,6 +105,16 @@ func TestConfigSubcommandsAndTLSStorageFlags(t *testing.T) {
 	if err := runConfig(args, &out); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"kernels", "ramdisks", "unified-kernels"} {
+		info, err := os.Stat(filepath.Join(dir, "data", name))
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+			t.Fatalf("boot directory %q: %v, %v", name, info, err)
+		}
+	}
+	kernel := filepath.Join(dir, "data", "kernels", "existing")
+	if err := os.WriteFile(kernel, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := sharedconfig.Load(path, true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -140,6 +150,9 @@ func TestConfigSubcommandsAndTLSStorageFlags(t *testing.T) {
 		if err := configureOptions(flags, path, &opts); err != nil {
 			t.Fatal(err)
 		}
+		if opts.DataDir != filepath.Join(dir, "data") {
+			t.Fatal("VM/image overrides changed the boot catalog root")
+		}
 		if explicit {
 			if opts.TLSCert != "" || opts.TLSKey != "" || opts.VMDir != "/override/vms" || opts.ImageDir != "/override/images" || opts.SnapshotDir != "/override/snapshots" || opts.MemoryKeyDir != "/override/keys" {
 				t.Fatal("explicit flags lost")
@@ -160,6 +173,9 @@ func TestConfigSubcommandsAndTLSStorageFlags(t *testing.T) {
 	}
 	if resetConfig.KubeVM.MemoryKeyDir == nil || *resetConfig.KubeVM.MemoryKeyDir != keyDir {
 		t.Fatal("reset lost memory key directory")
+	}
+	if data, err := os.ReadFile(kernel); err != nil || string(data) != "keep" {
+		t.Fatal("reset did not preserve the boot files")
 	}
 	if err := runConfig([]string{"reset", "--config", path, "--force", "--memory-key-dir", keyDir + "-other"}, &out); err == nil {
 		t.Fatal("reset accepted memory key relocation")

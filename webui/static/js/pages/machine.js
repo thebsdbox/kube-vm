@@ -139,8 +139,8 @@ function overviewView(uid) {
       : h('p', {class: 'muted small'}, 'Memory balancing is disabled for this VM.'));
     details.replaceChildren(kv([
       ['Firmware', vm.firmware ? h('span', {class: 'mono'}, vm.firmware) : 'direct Linux boot'],
-      ['Kernel', h('span', {class: 'mono'}, vm.kernel || '—')],
-      ['Initrd', h('span', {class: 'mono'}, vm.initrd || '—')],
+      vm.uki ? ['Unified kernel image', h('span', {class: 'mono'}, vm.uki)] : ['Kernel', h('span', {class: 'mono'}, vm.kernel || '—')],
+      vm.uki ? null : ['Initrd', h('span', {class: 'mono'}, vm.initrd || '—')],
       vm.iso ? ['ISO', h('span', {class: 'mono'}, vm.iso)] : null,
       ['Command line', h('code', {class: 'mono wrap'}, vm.cmdline || '—')],
       ['Disks', (vm.block || []).length ? h('div', {class: 'mono small'}, (vm.block || []).map(b => h('div', null, baseDiskName(b)))) : 'none'],

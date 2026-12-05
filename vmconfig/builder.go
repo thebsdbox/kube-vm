@@ -32,6 +32,7 @@ type Options struct {
 	RestoreTapName       string
 	FirmwarePath         string
 	KernelPath           string
+	UKIPath              string
 	InitrdPath           string
 	BlockSpecs           []string
 	ISOPath              string
@@ -88,6 +89,9 @@ func ValidateIOUringOptions(enabled bool, depth int) error {
 
 // Build creates a vmm.Config and optional network metadata from a normalized options set.
 func Build(opts Options) (vmm.Config, vmnet.Config, error) {
+	if err := opts.ValidateUKIBoot(); err != nil {
+		return vmm.Config{}, vmnet.Config{}, err
+	}
 	if opts.NestedVirtualization && (opts.Snapshot != nil || opts.SnapshotPath != "") {
 		return vmm.Config{}, vmnet.Config{}, fmt.Errorf("kube-vm: nested virtualization cannot be combined with snapshot restore")
 	}
@@ -149,10 +153,31 @@ func Build(opts Options) (vmm.Config, vmnet.Config, error) {
 	return cfg, netCfg, nil
 }
 
+func (opts Options) ValidateUKIBoot() error {
+	if opts.UKIPath != "" && (opts.KernelPath != "" || opts.InitrdPath != "" || opts.FirmwarePath != "" || opts.SnapshotPath != "" || opts.Snapshot != nil) {
+		return fmt.Errorf("uki cannot be combined with kernel, initrd, firmware or snapshot")
+	}
+	return nil
+}
+
 func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error) {
 	kernel := opts.KernelPath
-	if kernel == "" {
+	if kernel == "" && opts.UKIPath == "" {
 		kernel = "bzImage"
+	}
+	var uki *linux.Loader
+	if state == nil && opts.UKIPath != "" {
+		image, err := readURL(opts.UKIPath)
+		if err != nil {
+			return vmm.Config{}, vmnet.Config{}, err
+		}
+		uki, err = linux.ParseUKI(image)
+		if err != nil {
+			return vmm.Config{}, vmnet.Config{}, fmt.Errorf("direct-boot UKI %q: %w", opts.UKIPath, err)
+		}
+		if opts.Cmdline == "" {
+			opts.Cmdline = uki.Cmdline
+		}
 	}
 	cmdline := normalizeConsoleCmdline(opts.Cmdline, opts.SerialConsole)
 	if state == nil {
@@ -250,6 +275,9 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 			return vmm.Config{}, vmnet.Config{}, err
 		}
 		loader = &firmware.Loader{Firmware: fw}
+	} else if uki != nil {
+		uki.Cmdline = cmdline
+		loader = uki
 	} else {
 		bzImage, err := readURL(kernel)
 		if err != nil {
@@ -284,6 +312,7 @@ func build(opts Options, state *vmm.VMSnapshot) (vmm.Config, vmnet.Config, error
 			NumCPU:            numCPU,
 			FirmwarePath:      opts.FirmwarePath,
 			KernelPath:        snapshotKernel,
+			UKIPath:           opts.UKIPath,
 			InitrdPath:        opts.InitrdPath,
 			ISOPath:           opts.ISOPath,
 			Cmdline:           cmdline,
@@ -507,6 +536,9 @@ func readURL(s string) (body []byte, err error) {
 		}
 	}()
 
+	if filepath.IsAbs(s) {
+		return os.ReadFile(s)
+	}
 	u, err := url.Parse(s)
 	if err != nil {
 		return nil, err
