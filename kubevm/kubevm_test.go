@@ -539,6 +539,18 @@ func TestNormalizeBaseDiskPayloadConvertsReadOnlyBaseDiskBlockToWritableCOW(t *t
 	}
 }
 
+func TestUKIBootValidation(t *testing.T) {
+	s := &vmServer{}
+	for _, key := range []string{"kernel", "initrd", "firmware", "snapshot"} {
+		if _, err := s.Start("guest", map[string]any{"uki": "/os.efi", key: "/other"}); err == nil || !strings.Contains(err.Error(), "uki cannot be combined") {
+			t.Errorf("conflicting %s: %v", key, err)
+		}
+	}
+	if _, err := s.Start("guest", map[string]any{"uki": true}); err == nil || !strings.Contains(err.Error(), "path string") {
+		t.Errorf("invalid UKI path: %v", err)
+	}
+}
+
 func TestGuestConfigValidation(t *testing.T) {
 	for _, tt := range []struct {
 		payload map[string]any

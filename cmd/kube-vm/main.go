@@ -201,6 +201,16 @@ func runConfig(args []string, out io.Writer) error {
 	if err := sharedconfig.Bootstrap(o); err != nil {
 		return err
 	}
+	cfg, err := sharedconfig.Load(o.ConfigPath, true, false)
+	if err != nil {
+		return err
+	}
+	if cfg.Layout == nil {
+		return fmt.Errorf("configuration written without a managed data directory")
+	}
+	if _, err := vmconfig.OpenBootCatalog(cfg.Layout.DataDir); err != nil {
+		return fmt.Errorf("configuration written, but boot directories could not be initialized: %w", err)
+	}
 	fmt.Fprintln(out, "Configuration ready:", o.ConfigPath, "(restart services; trust the generated localhost certificate explicitly)")
 	return nil
 }
@@ -216,6 +226,9 @@ func configureOptions(flags *flag.FlagSet, path string, opts *kubevm.Options) er
 		return err
 	}
 	opts.LegacyImageDir = ""
+	if cfg.Layout != nil {
+		opts.DataDir = cfg.Layout.DataDir
+	}
 	if !explicit["image-dir"] {
 		_, opts.LegacyImageDir = cfg.ImageDirectories()
 	}

@@ -190,6 +190,7 @@ type SnapshotConfig struct {
 	NumCPU            int
 	FirmwarePath      string
 	KernelPath        string
+	UKIPath           string `json:",omitempty"`
 	InitrdPath        string
 	ISOPath           string
 	Cmdline           string

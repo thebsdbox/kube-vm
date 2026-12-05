@@ -74,6 +74,7 @@ func startCatalogDaemonWithWeb(t *testing.T, web bool) (string, string) {
 	root := t.TempDir()
 	opts := kubevm.DefaultOptions()
 	opts.ServerMode = true
+	opts.DataDir = filepath.Join(root, "data")
 	opts.SocketPath = filepath.Join(root, "control.sock")
 	opts.VMDir = filepath.Join(root, "data", "vms")
 	opts.ImageDir = filepath.Join(root, "data", "images")
@@ -127,6 +128,29 @@ func startCatalogDaemonWithWeb(t *testing.T, web bool) (string, string) {
 			t.Fatal("daemon socket did not become ready")
 		case <-tick.C:
 		}
+	}
+}
+
+func TestDaemonDiscoversBootArtifactsWithoutBootstrap(t *testing.T) {
+	socket, configURL := startCatalogDaemonWithWeb(t, true)
+	root := filepath.Join(filepath.Dir(socket), "data")
+	path := filepath.Join(root, "unified-kernels", "new.efi")
+	if err := os.WriteFile(path, []byte("asset"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	response, err := client.Get(strings.TrimSuffix(configURL, "/configs/global") + "/boot/artifacts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var got vmconfig.BootArtifacts
+	if err := json.NewDecoder(response.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	want := vmconfig.BootArtifacts{Kernels: []string{}, Ramdisks: []string{}, UnifiedKernels: []string{path}}
+	if response.StatusCode != http.StatusOK || !reflect.DeepEqual(got, want) {
+		t.Fatalf("boot catalog: %d %+v, want %+v", response.StatusCode, got, want)
 	}
 }
 

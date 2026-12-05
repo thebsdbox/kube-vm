@@ -102,27 +102,72 @@ export default function create(ctx) {
     baseDisk.value = current || '';
   }
   const baseDiskStatus = h('p', {class: 'muted', role: 'status', hidden: true});
-  // Newer refreshes and token changes win; stale responses never replace options.
-  let baseDiskRequest = 0;
-  function refreshBaseDisks() {
-    if (document.hidden) return;
-    const request = ++baseDiskRequest;
-    const token = getToken();
-    listBaseDisks().then(disks => {
-      if (request !== baseDiskRequest || token !== getToken()) return;
-      setBaseDisks(disks);
-      baseDiskStatus.hidden = true;
-      baseDiskStatus.textContent = '';
-    }, err => {
-      if (request !== baseDiskRequest || token !== getToken()) return;
-      baseDiskStatus.textContent = 'Could not load base disks: ' + errorText(err);
-      baseDiskStatus.hidden = false;
+
+  function bootPicker(key, label, defaultPath) {
+    const select = h('select', {'aria-label': label});
+    const input = text(key, {class: 'mono', id: 'boot-path-' + key, 'aria-label': label + ' path'});
+    const el = field(label, select);
+    el.appendChild(input);
+    let files = [], editing = false;
+    function sync() {
+      select.replaceChildren(...(key === 'kernel' ? [] : [h('option', {value: ''}, key === 'initrd' ? 'None' : 'Choose ' + label.toLowerCase())]),
+        ...(defaultPath ? [h('option', {value: defaultPath}, 'Default (' + defaultPath + ')')] : []),
+        ...files.map(path => h('option', {value: path}, path.split('/').pop())),
+        h('option', {value: 'custom'}, 'Custom path…'));
+      const current = state[key] || (key === 'kernel' ? defaultPath : '');
+      select.value = !editing && (!current || current === defaultPath || files.includes(current)) ? current : 'custom';
+      select.hidden = !files.length;
+      input.hidden = !select.hidden && select.value !== 'custom';
+      input.value = state[key];
+      el.querySelector('label').htmlFor = select.hidden ? input.id : select.id;
+    }
+    select.addEventListener('change', () => {
+      editing = select.value === 'custom';
+      if (!editing) state[key] = select.value;
+      sync();
+      if (editing) input.focus();
+      onChange();
     });
+    input.addEventListener('input', () => { editing = true; });
+    sync();
+    return {el,
+      setFiles(paths) { files = paths; sync(); }, reset() { editing = false; sync(); }};
   }
-  const onVisibility = () => { if (!document.hidden) refreshBaseDisks(); };
-  window.addEventListener('focus', refreshBaseDisks);
-  document.addEventListener('visibilitychange', onVisibility);
-  refreshBaseDisks();
+  const defaults = defaultFormState();
+  const kernels = bootPicker('kernel', 'Kernel', defaults.kernel);
+  const ramdisks = bootPicker('initrd', 'Ramdisk (initrd)', defaults.initrd);
+  const unified = bootPicker('uki', 'Unified kernel image', '');
+  const bootStatus = h('p', {class: 'muted', role: 'status', hidden: true});
+  // Both lists refresh independently; older requests cannot overwrite newer choices.
+  let catalogRequest = 0;
+  function refreshCatalogs() {
+    if (document.hidden) return;
+    const request = ++catalogRequest;
+    const token = getToken();
+    const current = () => request === catalogRequest && token === getToken();
+    async function refresh(promise, set, status, label) {
+      try {
+        const data = await promise;
+        if (!current()) return;
+        set(data);
+        status.hidden = true;
+      } catch (err) {
+        if (!current()) return;
+        status.textContent = 'Could not load ' + label + ': ' + errorText(err);
+        status.hidden = false;
+      }
+    }
+    refresh(listBaseDisks(), setBaseDisks, baseDiskStatus, 'base disks');
+    refresh(api('/api/v1/boot/artifacts'), data => {
+      if (![data.kernels, data.ramdisks, data.unified_kernels].every(Array.isArray)) throw new Error('Invalid boot catalog response');
+      kernels.setFiles(data.kernels);
+      ramdisks.setFiles(data.ramdisks);
+      unified.setFiles(data.unified_kernels);
+    }, bootStatus, 'boot files');
+  }
+  window.addEventListener('focus', refreshCatalogs);
+  document.addEventListener('visibilitychange', refreshCatalogs);
+  refreshCatalogs();
 
   // ---- NICs
   const nicHost = h('div', {class: 'nic-rows'});
@@ -287,7 +332,7 @@ export default function create(ctx) {
   // ---- form sections
   const serial = flag('toggle', 'serial_console', 'Serial console (ttyS0)', 'Use a 16550 UART instead of virtio-console (hvc0).', v => {
     const cur = String(state.cmdline || '').trim();
-    if (v && (cur === VIRTIO_CMDLINE || cur === '')) state.cmdline = SERIAL_CMDLINE;
+    if (v && (cur === VIRTIO_CMDLINE || (!cur && !state.uki_mode))) state.cmdline = SERIAL_CMDLINE;
     if (!v && cur === SERIAL_CMDLINE) state.cmdline = VIRTIO_CMDLINE;
     inputs.cmdline.value = state.cmdline;
   });
@@ -298,6 +343,27 @@ export default function create(ctx) {
     onChange();
   });
   inputs.cmdline = cmdline;
+  const splitBoot = h('div', {class: 'grid-2'}, kernels.el, ramdisks.el);
+  const ukiBoot = h('div', {class: 'stack'}, unified.el, h('p', {class: 'muted small'},
+    'Direct boot uses the embedded kernel and ramdisk. It does not execute the EFI stub or verify Secure Boot signatures.'));
+  const firmware = field('Firmware', text('firmware', {class: 'mono', placeholder: 'OVMF.fd'}), 'Boots firmware instead of a kernel.');
+  const bootMode = h('select', {'aria-label': 'Boot source'},
+    h('option', {value: 'split'}, 'Kernel and optional ramdisk / firmware'),
+    h('option', {value: 'uki'}, 'Unified kernel image (UKI)'));
+  function syncBootMode() {
+    bootMode.value = state.uki_mode ? 'uki' : 'split';
+    ukiBoot.hidden = !state.uki_mode;
+    splitBoot.hidden = firmware.hidden = state.uki_mode;
+    cmdline.placeholder = state.uki_mode ? 'Use embedded command line' : '';
+    cmdline.value = state.cmdline;
+  }
+  bootMode.addEventListener('change', () => {
+    state.uki_mode = bootMode.value === 'uki';
+    [state.cmdline, state.inactive_cmdline] = [state.inactive_cmdline, state.cmdline];
+    syncBootMode();
+    onChange();
+  });
+  syncBootMode();
   const block = h('textarea', {name: 'block', rows: 2, class: 'mono', spellcheck: 'false', placeholder: '/var/lib/kube-vm/data.img'});
   block.value = state.block;
   block.addEventListener('input', () => {
@@ -371,11 +437,11 @@ export default function create(ctx) {
       }}, fmtBytes(m * 1048576, 0)))),
       flag('checkbox', 'nested_virtualization', 'Nested virtualization (opt in)', 'Expose host-supported VMX/SVM to the guest. Requires nested virtualization enabled in host KVM; checkpoints are unsupported.'))],
     ['boot', 'Boot', section('boot', 'Boot', 'Direct Linux boot or firmware.',
-      h('div', {class: 'grid-2'}, field('Kernel', text('kernel', {class: 'mono'})), field('Initrd', text('initrd', {class: 'mono'}))),
+      field('Boot source', bootMode), splitBoot, ukiBoot, bootStatus,
       field('Kernel command line', cmdline, 'NAT interfaces add ip=dhcp dhcp=true, or get DHCP from the guest configuration when one is set.'),
       serial,
       h('details', {class: 'disclosure'}, h('summary', null, 'Firmware & ISO'),
-        h('div', {class: 'grid-2'}, field('Firmware', text('firmware', {class: 'mono', placeholder: 'OVMF.fd'}), 'Boots firmware instead of a kernel.'), field('ISO image', text('iso', {class: 'mono'})))))],
+        h('div', {class: 'grid-2'}, firmware, field('ISO image', text('iso', {class: 'mono'})))))],
     ['storage', 'Storage', section('storage', 'Storage', 'Disks, copy-on-write overlays and checkpoints.',
       field('Base disk', baseDisk, 'Images published by the builder into the base-disks directory.'),
       baseDiskStatus,
@@ -435,6 +501,8 @@ export default function create(ctx) {
   function loadState(next) {
     Object.keys(state).forEach(k => delete state[k]);
     Object.assign(state, next);
+    for (const picker of [kernels, ramdisks, unified]) picker.reset();
+    syncBootMode();
     for (const [key, input] of Object.entries(inputs)) {
       if (input.type === 'checkbox') input.checked = !!state[key];
       else input.value = state[key] ?? '';
@@ -536,7 +604,8 @@ export default function create(ctx) {
   renderProvision();
   refreshSummary();
   return {el, dispose() {
-    window.removeEventListener('focus', refreshBaseDisks);
-    document.removeEventListener('visibilitychange', onVisibility);
+    catalogRequest++;
+    window.removeEventListener('focus', refreshCatalogs);
+    document.removeEventListener('visibilitychange', refreshCatalogs);
   }};
 }

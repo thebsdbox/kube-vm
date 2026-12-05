@@ -76,6 +76,7 @@ func parseStartRequest(r *http.Request) (string, map[string]any, error) {
 	}
 	uid = strings.TrimSpace(r.FormValue("uid"))
 	copyFormValue(payload, r, "kernel")
+	copyFormValue(payload, r, "uki")
 	copyFormValue(payload, r, "initrd")
 	copyFormValue(payload, r, "firmware")
 	copyFormValue(payload, r, "iso")

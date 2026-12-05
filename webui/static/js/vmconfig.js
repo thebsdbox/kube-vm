@@ -11,7 +11,7 @@ export function defaultFormState() {
   return {
     uid: '', mem: '1024', cpu: '1', nested_virtualization: false, memory_balancing: false, memory_min: '',
     activity_timeout: '0', activity_disk_timeout: '0', wake_on_network: true,
-    kernel: 'bzImage', initrd: 'initramfs.cpio.gz', firmware: '', iso: '', serial_console: false,
+    kernel: 'bzImage', initrd: 'initramfs.cpio.gz', uki: '', uki_mode: false, inactive_cmdline: '', firmware: '', iso: '', serial_console: false,
     base_disk: '', disk_size: '', auto_cow: false, nics: [], vsock: '', 'vsock-cid': '',
     io_uring_block: false, io_uring_queue_depth: 32, snapshot: '', cow_base: '', cow_overlay: '',
     cmdline: VIRTIO_CMDLINE, block: '', ssh_enabled: false, ssh_user: '', ssh_home: '',
@@ -300,9 +300,9 @@ export function normalizeConfigPayload(cfg) {
     activity_timeout: str(cfg.activity_timeout || '0'),
     activity_disk_timeout: str(cfg.activity_disk_timeout || '0'),
     wake_on_network: cfg.wake_on_network !== false && cfg.wake_on_network !== 'false',
-    kernel: str(cfg.kernel),
-    initrd: str(cfg.initrd),
-    firmware: str(cfg.firmware),
+    ...(str(cfg.uki) ? {uki: str(cfg.uki)} : {
+      kernel: str(cfg.kernel), initrd: str(cfg.initrd), firmware: str(cfg.firmware)
+    }),
     iso: str(cfg.iso),
     serial_console: !!cfg.serial_console,
     base_disk: str(cfg.base_disk),
@@ -341,10 +341,18 @@ export function nicMode(nic) {
 export function formStateFromConfig(cfg) {
   const n = normalizeConfigPayload(cfg || {});
   const state = defaultFormState();
-  for (const key of ['uid', 'mem', 'cpu', 'activity_timeout', 'activity_disk_timeout', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'disk_size', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block']) {
+  // A partial saved boot configuration uses the same machine size as a fresh launch.
+  state.mem = n.mem || state.mem;
+  state.cpu = n.cpu || state.cpu;
+  for (const key of ['uid', 'activity_timeout', 'activity_disk_timeout', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'disk_size', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block']) {
     state[key] = n[key] || (key === 'activity_timeout' || key === 'activity_disk_timeout' ? '0' : '');
   }
   state.memory_balancing = n.memory_balancing;
+  if (n.uki) {
+    state.uki_mode = true;
+    state.uki = n.uki;
+    state.inactive_cmdline = n.serial_console ? SERIAL_CMDLINE : VIRTIO_CMDLINE;
+  }
   state.nested_virtualization = n.nested_virtualization;
   state.memory_min = n.memory_min === undefined ? '' : String(n.memory_min);
   state.wake_on_network = n.wake_on_network;
@@ -454,7 +462,9 @@ export function collectConfig(state, {switchEnabled = false} = {}) {
     return {tap, nat: mode === 'nat', vhost: mode === 'tap-vhost', ...(mac && mode !== 'none' ? {mac} : {}), ...(useSwitch ? {switch: true} : {}), ...(tap && row.auto_tap ? {auto_tap: true} : {})};
   }).filter(nic => nic.tap || nic.nat || nic.vhost);
   const guestConfig = collectGuestConfig(state);
-  const config = normalizeConfigPayload({...state, guest_config: guestConfig, memory_min: memoryMin === '' ? undefined : Number(memoryMin), vsock, 'vsock-cid': vsockCID, nics, io_uring_queue_depth: depth});
+  if (state.uki_mode && !str(state.uki)) throw new Error('Choose a unified kernel image or enter its path.');
+  if (state.uki_mode && str(state.snapshot)) throw new Error('A unified kernel image cannot be combined with checkpoint restore.');
+  const config = normalizeConfigPayload({...state, uki: state.uki_mode ? state.uki : '', guest_config: guestConfig, memory_min: memoryMin === '' ? undefined : Number(memoryMin), vsock, 'vsock-cid': vsockCID, nics, io_uring_queue_depth: depth});
   if (config.nested_virtualization && config.snapshot) throw new Error('Nested virtualization cannot be combined with checkpoint restore.');
   if (config.auto_cow && config.snapshot) throw new Error('Automatic CoW cannot be combined with a checkpoint.');
   if (config.auto_cow && !(config.base_disk || config.cow_base || blockValueToList(config.block).length)) {
@@ -477,7 +487,7 @@ export function collectConfig(state, {switchEnabled = false} = {}) {
     config.ssh_access = {...(user ? {user} : {}), ...(home ? {home} : {})};
   }
   if (config.guest_config && config.snapshot) throw new Error('Guest configuration cannot be combined with a checkpoint restore.');
-  if (config.nics.some(nic => nic.nat)) {
+  if (!config.uki && config.nics.some(nic => nic.nat)) {
     // With a guest configuration, kube-vm serves NAT DHCP over vsock instead.
     config.cmdline = config.guest_config ? stripDHCPFromCmdline(config.cmdline) : ensureDHCPInCmdline(config.cmdline, true);
   }
@@ -529,7 +539,7 @@ export function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-const START_STRING_FIELDS = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'firmware', 'iso', 'base_disk', 'disk_size', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
+const START_STRING_FIELDS = ['uid', 'mem', 'cpu', 'kernel', 'initrd', 'uki', 'firmware', 'iso', 'base_disk', 'disk_size', 'vsock', 'vsock-cid', 'snapshot', 'cow_base', 'cow_overlay', 'cmdline', 'block'];
 
 // buildStartPayload converts a run configuration into the JSON accepted by
 // POST /api/v1/vms/start.
@@ -567,7 +577,7 @@ export function buildStartPayload(config, {noEncryption = false, provision = []}
 
 export function configSummary(cfg) {
   const network = configNICs(cfg).map(nic => (nic.nat ? 'nat' : 'tap:' + nic.tap + (nic.vhost ? ' vhost' : '') + (nic.switch ? ' switch' : ''))).join(', ') || 'none';
-  const parts = ['mem ' + (cfg.mem || 'n/a') + ' MiB', 'cpu ' + (cfg.cpu || 'n/a'), network, 'kernel ' + (cfg.kernel || 'n/a')];
+  const parts = ['mem ' + (cfg.mem || 'n/a') + ' MiB', 'cpu ' + (cfg.cpu || 'n/a'), network, cfg.uki ? 'UKI ' + cfg.uki : 'kernel ' + (cfg.kernel || 'n/a')];
   if (cfg.base_disk) parts.push('base ' + String(cfg.base_disk).replace(/^.*\/base-disks\//, ''));
   if (cfg.cow_base && (cfg.cow_overlay || cfg.auto_cow)) parts.push('cow ' + cfg.cow_base + ' -> ' + (cfg.cow_overlay || 'automatic per-VM overlay'));
   else if (cfg.block) parts.push('block ' + blockValueToList(cfg.block).length);

@@ -75,6 +75,7 @@ func snapshotOptions(opts Options, state *vmm.VMSnapshot) (Options, error) {
 		NetworkUID:        identity,
 		FirmwarePath:      saved.FirmwarePath,
 		KernelPath:        saved.KernelPath,
+		UKIPath:           saved.UKIPath,
 		InitrdPath:        saved.InitrdPath,
 		Cmdline:           saved.Cmdline,
 		MemMiB:            saved.MemSize >> 20,
