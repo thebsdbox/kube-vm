@@ -1384,7 +1384,7 @@ assert.equal(content.querySelector('.machine-name .pill').textContent, 'running'
 assert.deepEqual(actionLabels(), ['Console', 'Pause', 'Checkpoint', 'Restore', 'Stop']);
 
 await openMachine('stopped-machine');
-assert.deepEqual(actionLabels(), ['Delete']);
+assert.deepEqual(actionLabels(), ['Start', 'Delete']);
 
 // Tab routes drill into one machine.
 app.navigate('/machines/alpha/metrics');

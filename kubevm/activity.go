@@ -47,7 +47,7 @@ func (s *vmServer) SetActivityTimeout(uid string, timeout time.Duration) error {
 	return s.SetActivityOptions(uid, control.ActivityOptions{Timeout: timeout, WakeOnNetwork: true})
 }
 
-func (s *vmServer) SetActivityOptions(uid string, options control.ActivityOptions) error {
+func (s *vmServer) SetActivityOptions(uid string, options control.ActivityOptions) (err error) {
 	if err := options.Validate(); err != nil {
 		return err
 	}
@@ -58,7 +58,12 @@ func (s *vmServer) SetActivityOptions(uid string, options control.ActivityOption
 		return errors.New("vm: instance is not running")
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer func() {
+		c.mu.Unlock()
+		if err == nil {
+			err = s.persistController(c)
+		}
+	}()
 	if c.vm == nil || c.shuttingDown {
 		return errors.New("vm: instance is not running")
 	}

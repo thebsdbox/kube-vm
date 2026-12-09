@@ -184,6 +184,12 @@ preserve `mlock` guards. See [memory encryption](lifecycle.md#memory-encryption-
   read failures return an error rather than an empty list.
 - `POST /api/v1/vms/start`
 
+  Send only `{"uid":"<full-uid>"}` to cold-boot a stopped VM using its saved
+  boot configuration and existing disks. Unknown, running and still-stopping
+  VMs are rejected. Inventory survives daemon restarts and host reboots;
+  recovered VMs remain stopped until explicitly started. Supplying boot
+  options retains the creation/replacement behavior.
+
   Specify `kernel` and optional `initrd` as before, or send e.g.
   `{"uki":"/var/lib/kube-vm/unified-kernels/linux.efi"}`. Paths need not
   be in the discovery directories. `uki` cannot be combined with `kernel`,

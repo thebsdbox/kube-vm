@@ -145,7 +145,7 @@ func (s *vmServer) reserveStart(uid string) (func(), error) {
 		return nil, fmt.Errorf("vm: uid already exists: VM %q is already starting", uid)
 	}
 	if vm, exists := s.vms[uid]; exists {
-		if vm == nil || !vm.isClosed() {
+		if vm == nil || !vm.fullyStopped() {
 			state := "registered"
 			if vm != nil {
 				state = vm.Status()

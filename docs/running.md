@@ -642,11 +642,35 @@ UIDs match, the command lists the matches and refuses to act until more
 characters are supplied. An exact UID always wins over longer prefix matches.
 New UIDs supplied to `start` or template launch commands are used literally.
 
-The CLI (`list`, `status`, and `examine`) and webUI report `running`, `paused`,
-or `stopped`. Stopped VMs remain visible until deleted or the daemon exits, including after
-guest shutdown, with their last configuration and uptime. Starting a new VM
-with the same UID replaces the stopped entry once cleanup completes; supply
-the desired start options or a saved configuration as usual.
+The CLI (`list`, `status`, and `examine`) and webUI report `running`, `idle`,
+`paused`, or `stopped`. VM inventory survives daemon restarts and host reboots.
+Recovered VMs are listed as stopped; they are not automatically booted.
+
+### Start stopped VMs
+
+Run `kubevmctl start <full-uid> --detach` (or `start --uid <full-uid>`) without
+boot options to cold-boot a stopped VM using its saved configuration and existing
+disks. The web UI offers **Start** on stopped machines. Wait for the previous
+instance's cleanup to finish before starting it again.
+
+This preserves provisioned disk contents, disk sizes, SSH access keys, guest
+configuration, NIC configuration and activity policy. Provisioning is not
+repeated and no new overlay is allocated. Guest RAM and CPU state are lost when
+a VM stops; use checkpoints to preserve execution state. Memory-backed disks
+remain ephemeral. A VM started from a checkpoint cold-boots from its restored
+disk copies, without rereading the original checkpoint.
+
+Supplying boot options to `start` retains the existing creation/replacement
+behavior; use this when deliberately changing the configuration. UIDs for
+`start` are literal, not prefix-matched. Unknown UIDs require boot options.
+
+Private, atomically written records are stored in `<vm-storage>/.instances/`
+(by default `/var/lib/kube-vm/vms/.instances/`, honoring `--vm-dir` and
+`KUBE_VM_VM_DIR`). Keep this directory, VM disks and referenced boot artifacts
+on persistent storage. Records contain SSH keys and guest configuration and
+must remain private. Inventory tracking applies to server-mode VMs created
+with this version; it cannot recover instances forgotten by an older daemon.
+Deleting a VM removes its inventory record as well as its managed overlays.
 
 ### Delete stopped VMs
 
