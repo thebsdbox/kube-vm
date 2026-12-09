@@ -31,14 +31,18 @@ func (s *vmServer) ResizeDisk(uid string, disk int, size int64) (control.DiskRes
 		return control.DiskResizeResult{}, fmt.Errorf("vm: unknown uid %q", uid)
 	}
 	c.mu.Lock()
+	var result control.DiskResizeResult
+	var err error
 	if c.vm != nil {
 		s.mu.Unlock()
-		defer c.mu.Unlock()
-		return c.resizeRunningDiskLocked(disk, size)
+		result, err = c.resizeRunningDiskLocked(disk, size)
+		c.mu.Unlock()
+	} else {
+		result, err = s.resizeStoppedDiskLocked(c, disk, size)
+		c.mu.Unlock()
+		s.mu.Unlock()
 	}
-	defer s.mu.Unlock()
-	defer c.mu.Unlock()
-	return s.resizeStoppedDiskLocked(c, disk, size)
+	return result, errors.Join(err, s.persistController(c))
 }
 
 func (c *vmController) resizeRunningDiskLocked(disk int, size int64) (control.DiskResizeResult, error) {

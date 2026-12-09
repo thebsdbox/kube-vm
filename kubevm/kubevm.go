@@ -192,7 +192,11 @@ func Run(ctx context.Context, opts Options) error {
 		socketPath:   opts.SocketPath,
 		switchSocket: opts.SwitchSocket,
 		configsPath:  savedConfigsPath(opts),
+		inventoryDir: filepath.Join(vmconfig.VMDirectory(), ".instances"),
 		startedAt:    time.Now(),
+	}
+	if err := server.loadInstances(); err != nil {
+		return fmt.Errorf("load VM inventory: %w", err)
 	}
 	server.defaultStart = map[string]any{
 		"mem":                   opts.MemSize,
@@ -336,6 +340,9 @@ func (server *vmServer) stopVMs() {
 			if done != nil {
 				<-done
 			}
+			if vm.runDone != nil {
+				<-vm.runDone
+			}
 		}
 	}
 }
@@ -434,6 +441,7 @@ type vmServer struct {
 	socketPath    string
 	switchSocket  string
 	configsPath   string
+	inventoryDir  string
 	startedAt     time.Time
 	defaultStart  map[string]any
 	vms           map[string]*vmController
@@ -628,6 +636,46 @@ func networkInterfaces(payload map[string]any) ([]virtio.NetworkConfig, error) {
 }
 
 func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
+	restart := uid != "" && uidOnlyPayload(payload)
+	if uid == "" {
+		uid = generateUID()
+	}
+	if err := vmconfig.ValidateStorageUID(uid); err != nil {
+		return "", err
+	}
+	release, err := s.reserveStart(uid)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	var previous *vmController
+	if restart {
+		s.mu.Lock()
+		previous = s.vms[uid]
+		s.mu.Unlock()
+		if previous == nil {
+			return "", fmt.Errorf("vm: unknown uid %q; supply boot options to create a VM", uid)
+		}
+		previous.mu.Lock()
+		payload, err = cloneStartPayload(previous.startPayload)
+		if err == nil && len(payload) != 0 {
+			payload["block"] = append([]string(nil), previous.block...)
+			payload["activity_timeout"] = previous.activityTimeout.String()
+			payload["activity_disk_timeout"] = previous.activityDiskTimeout.String()
+			payload["wake_on_network"] = previous.activityWakeOnNetwork
+		}
+		previous.mu.Unlock()
+		if err != nil {
+			return "", err
+		}
+		if len(payload) == 0 {
+			return "", errors.New("vm: no saved boot configuration for this VM")
+		}
+	}
+	return s.startVM(uid, payload, previous)
+}
+
+func (s *vmServer) startVM(uid string, payload map[string]any, previous *vmController) (string, error) {
 	uki, ok := payload["uki"].(string)
 	if _, present := payload["uki"]; present && !ok {
 		return "", errors.New("vm: uki must be a path string")
@@ -690,9 +738,6 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		return "", errors.New("vm: disk_size is not supported with snapshot restores")
 	}
 	sizeBaseDisk := strings.TrimSpace(asString(payload, "base_disk", ""))
-	if uid == "" {
-		uid = generateUID()
-	}
 	entries, err := diskimage.ParseEntries(payload["provision"])
 	if err != nil {
 		return "", errors.New("vm: invalid provisioning entries")
@@ -731,11 +776,6 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	if provisioned && asString(payload, "snapshot", "") != "" {
 		return "", errors.New("vm: provisioning is not supported with snapshots")
 	}
-	release, err := s.reserveStart(uid)
-	if err != nil {
-		return "", err
-	}
-	defer release()
 	cleanupOverlay := func() {}
 	started := false
 	defer func() {
@@ -816,9 +856,15 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	s.mu.Unlock()
 
 	if sshAccess == nil {
-		privateKeyPEM, publicKeyPEM, err = generateVMSSHKeyPair()
-		if err != nil {
-			return "", err
+		if previous != nil {
+			previous.mu.Lock()
+			privateKeyPEM, publicKeyPEM, sshUser = previous.sshPrivateKey, previous.sshPublicKey, previous.sshUser
+			previous.mu.Unlock()
+		} else {
+			privateKeyPEM, publicKeyPEM, err = generateVMSSHKeyPair()
+			if err != nil {
+				return "", err
+			}
 		}
 	}
 
@@ -871,6 +917,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	var blockDevices []*virtio.BlockDevice
 	cfg, netCfg, closeDisks, err := buildStartConfig(vmconfig.Options{
 		UID:                  uid,
+		NetworkUID:           asString(payload, "network_uid", ""),
 		SnapshotPath:         boot.SnapshotPath,
 		NoEncryption:         snapshotOptions.NoEncryption,
 		FirmwarePath:         boot.FirmwarePath,
@@ -904,7 +951,7 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		OnBlockDevice: func(device *virtio.BlockDevice) {
 			blockDevices = append(blockDevices, device)
 		},
-	}, provisioned || autoCOW, vmconfig.Build)
+	}, true, vmconfig.Build)
 	defer func() {
 		if !started {
 			closeDisks()
@@ -985,6 +1032,10 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}
 
 	cfg.Logger = log
+	vmc.startPayload, err = coldStartPayload(cfg, payload, guestConfig, egressPolicy)
+	if err != nil {
+		return "", err
+	}
 	m, err := newVMWithNetwork(cfg)
 	if err != nil {
 		log.Error("VMM creation failed", "error", err)
@@ -1031,6 +1082,11 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 	}
 
 	s.mu.Lock()
+	if err := s.storeInstance(vmc); err != nil {
+		s.mu.Unlock()
+		_ = vmc.Shutdown()
+		return "", fmt.Errorf("persist VM: %w", err)
+	}
 	s.vms[uid] = vmc
 	s.mu.Unlock()
 
@@ -1044,6 +1100,13 @@ func (s *vmServer) Start(uid string, payload map[string]any) (string, error) {
 		}()
 
 		vmc.finishRun(m.Run(vmCtx))
+		s.mu.Lock()
+		if s.vms[uid] == vmc {
+			if err := s.storeInstance(vmc); err != nil {
+				log.Error("Failed to persist stopped VM", "error", err)
+			}
+		}
+		s.mu.Unlock()
 	}()
 
 	started = true
@@ -1296,6 +1359,7 @@ func waitForConsoleSocket(ctx context.Context, socketPath string, errC <-chan er
 // readURL reads body from a file path or URL.
 // It supports file, http, and https schemes.
 type vmController struct {
+	startPayload          map[string]any
 	activityTimeout       time.Duration
 	activityDiskTimeout   time.Duration
 	activityWakeOnNetwork bool

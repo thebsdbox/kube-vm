@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
@@ -954,7 +955,7 @@ func newStartCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "start [uid]",
 		Aliases: []string{"run"},
-		Short:   "Start a VM",
+		Short:   "Start a new VM, or cold-boot a stopped VM using its saved configuration",
 		Args:    cobra.MaximumNArgs(1),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if noEncryption && strings.TrimSpace(snapshot) == "" {
@@ -1020,6 +1021,9 @@ func newStartCmd() *cobra.Command {
 			if err := setGuestConfigPayload(payload, guestConfigPath); err != nil {
 				return err
 			}
+			if uid != "" && !hasStartOptions(cmd) {
+				payload = map[string]any{"uid": uid}
+			}
 			resp, err := controlDial(socketPath, "start", payload)
 			if err != nil {
 				return err
@@ -1073,6 +1077,18 @@ func newStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&guestConfigPath, "guest-config", "", guestConfigFlagUsage)
 	cmd.Flags().BoolVar(&noEncryption, "no-encryption", false, "select plaintext --snapshot input; encrypted input still requires authentication; future encryption remains enabled")
 	return cmd
+}
+
+func hasStartOptions(cmd *cobra.Command) bool {
+	found := false
+	cmd.Flags().Visit(func(flag *pflag.Flag) {
+		switch flag.Name {
+		case "uid", "detach", "socket", "config", "builder-socket":
+		default:
+			found = true
+		}
+	})
+	return found
 }
 
 func newPauseCmd() *cobra.Command {

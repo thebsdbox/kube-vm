@@ -60,6 +60,9 @@ func (s *vmServer) Delete(uid string) error {
 	if err := vmconfig.RemoveVMOverlays(uid, c.block, protected); err != nil {
 		return fmt.Errorf("vm: delete %q storage: %w", uid, err)
 	}
+	if err := s.removeInstance(uid); err != nil {
+		return fmt.Errorf("vm: delete %q inventory: %w", uid, err)
+	}
 	delete(s.vms, uid)
 	vmLogger(uid).Info("VM deleted")
 	return nil

@@ -59,11 +59,15 @@ func effectiveVMDiskDir() string {
 	if configuredStorage.vm != "" {
 		return configuredStorage.vm
 	}
+
 	if dir := strings.TrimSpace(os.Getenv("KUBE_VM_VM_DIR")); dir != "" {
 		return dir
 	}
 	return defaultVMDiskDir
 }
+
+// VMDirectory is the persistent storage root, including legacy environment overrides.
+func VMDirectory() string { return effectiveVMDiskDir() }
 
 func ListBaseDisks(dir string) ([]string, error) {
 	if strings.TrimSpace(dir) == "" {

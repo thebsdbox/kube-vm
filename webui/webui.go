@@ -558,7 +558,7 @@ func newHandler(svc Service, token string, mgr *consoleManager) http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		if len(payload) == 0 && svc.DefaultStartPayload != nil {
+		if uid == "" && len(payload) == 0 && svc.DefaultStartPayload != nil {
 			payload = svc.DefaultStartPayload()
 		}
 		if _, _, err := control.ParseMemoryOptions(payload); err != nil {

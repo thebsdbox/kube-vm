@@ -22,6 +22,10 @@ export async function resumeVM(vm) {
   await act('/api/v1/vms/resume?' + qs({uid: vm.uid}), {method: 'POST'}, 'Resumed ' + vm.uid);
 }
 
+export async function startVM(vm) {
+  await act('/api/v1/vms/start', {method: 'POST', json: {uid: vm.uid}}, 'Started ' + vm.uid);
+}
+
 export async function deleteVM(vm) {
   const ok = await confirmDialog({title: 'Delete ' + vm.uid + '?',
     message: 'Permanently delete stopped VM ' + vm.uid + ' and its managed CoW overlays? This cannot be undone.',
@@ -98,6 +102,7 @@ export function vmActionButtons(vm, {compact = false, onDeleted} = {}) {
   const lbl = text => (compact ? '' : text);
   const out = [];
   const live = vm.state === 'running' || vm.state === 'idle';
+  if (vm.state === 'stopped') out.push(button(lbl('Start'), {icon: 'play', size, variant: 'primary', title: 'Start', ariaLabel: 'Start ' + vm.uid, onClick: () => startVM(vm)}));
   if (vm.state === 'paused') out.push(button(lbl('Resume'), {icon: 'play', size, variant: 'primary', title: 'Resume', ariaLabel: 'Resume ' + vm.uid, onClick: () => resumeVM(vm)}));
   if (live) out.push(button(lbl('Pause'), {icon: 'pause', size, title: 'Pause', ariaLabel: 'Pause ' + vm.uid, onClick: () => pauseVM(vm)}));
   if (live || vm.state === 'paused') {

@@ -8,7 +8,8 @@ a Unix-socket daemon, a CLI and an optional browser UI.
 
 - **Fast, direct boot:** choose a kernel, initrd, CPU, memory and boot arguments.
 - **VM lifecycle:** start, attach, pause in memory or on disk, save full
-  checkpoints, and restore on compatible hosts.
+  checkpoints, and restore on compatible hosts. Cold-boot stopped machines
+  with their existing disks; inventory survives daemon restarts and host reboots.
 - **Memory encryption at rest:** `--memory-key-dir` defaults to
   `/var/lib/kube-vm/keys` for daemon-wide, fail-closed encryption of RAM spills
   and complete checkpoint state streams;

@@ -72,6 +72,7 @@ func TestStartFailureDoesNotPrintUID(t *testing.T) {
 							{"name": "nginx", "payload": map[string]any{"kernel": "bzImage"}},
 						}}, nil
 					}
+
 					if dialError {
 						return control.Response{}, errors.New("start failed")
 					}
@@ -90,5 +91,37 @@ func TestStartFailureDoesNotPrintUID(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestStartStoppedUsesSavedConfiguration(t *testing.T) {
+	for _, explicitBoot := range []bool{false, true} {
+		t.Run(fmt.Sprint(explicitBoot), func(t *testing.T) {
+			resetAutoCOWFlags(t)
+			oldDial := controlDial
+			t.Cleanup(func() { controlDial = oldDial })
+			controlDial = func(_ string, action string, payload map[string]any) (control.Response, error) {
+				if action != "start" || payload["uid"] != "guest" {
+					t.Fatalf("request: %s %v", action, payload)
+				}
+				if !explicitBoot && len(payload) != 1 {
+					t.Fatalf("restart overrides saved configuration: %v", payload)
+				}
+				if explicitBoot && payload["kernel"] != "custom-kernel" {
+					t.Fatalf("creation lost explicit boot options: %v", payload)
+				}
+				return control.Response{OK: true, UID: "guest"}, nil
+			}
+			cmd := newRootCmd()
+			cmd.SetOut(&bytes.Buffer{})
+			args := []string{"start", "guest", "--detach"}
+			if explicitBoot {
+				args = append(args, "--kernel", "custom-kernel")
+			}
+			cmd.SetArgs(args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
