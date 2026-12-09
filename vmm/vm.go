@@ -674,7 +674,14 @@ func (m *VM) Run(ctx context.Context) error {
 			case kvm.ExitMMIO:
 				xd := state.MMIOExitData()
 				if _, err := m.mmio.HandleMMIO(xd.PhysAddr, xd.Data[:xd.Len], xd.IsWrite); err != nil {
-					return fmt.Errorf("vcpu mmio: %w", err)
+					// A register write the device state forbids, such as a
+					// driver tearing down queues after resetting the device
+					// during shutdown, is ignored as hardware would. It must
+					// not stop the VM.
+					if !errors.Is(err, unix.EPERM) {
+						return fmt.Errorf("vcpu mmio: %w", err)
+					}
+					m.logger().Debug("Ignored MMIO access forbidden by device state", "addr", xd.PhysAddr, "write", xd.IsWrite)
 				}
 				pendingIO = true
 				if err := ctx.Err(); err != nil {
